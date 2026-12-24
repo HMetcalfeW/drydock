@@ -490,6 +490,36 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
 	})
+	// make apply exports no INFERENCE_PROFILE of its own to the script, which refuses one beside no argument.
+	t.Run("apply runs profile.sh with no INFERENCE_PROFILE in its environment", func(t *testing.T) {
+		f := makeFixture(t)
+		writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), "#!/bin/sh\necho \"args=$# profile=${INFERENCE_PROFILE-unset}\"\n", 0o700)
+		res := f.make(t, "-s", "apply")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, "args=0 profile=unset", strings.TrimSpace(res.stdout))
+		res = f.make(t, "-s", "profile")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, "args=1 profile=mock", strings.TrimSpace(res.stdout))
+	})
+	// The second of the two would replace what the first installed.
+	t.Run("apply refuses profile and up in one command", func(t *testing.T) {
+		const refusal = "make apply does not run with make profile or make up: the second of the two would undo the first; run them one at a time"
+		for _, args := range [][]string{
+			{"apply", "profile"},
+			{"profile", "apply"},
+			{"apply", "up"},
+			{"up", "apply"},
+			{"-n", "apply", "profile"},
+			{"help", "apply", "up"},
+		} {
+			res := makeFixture(t).make(t, args...)
+			assert.NotEqual(t, 0, res.code, "%v", args)
+			assert.Contains(t, res.stderr, refusal, "%v", args)
+			assert.Empty(t, strings.TrimSpace(res.stdout), "%v: no recipe ran or was printed", args)
+		}
+		res := makeFixture(t).make(t, "-n", "profile")
+		assert.Equal(t, 0, res.code, res.stderr)
+	})
 	t.Run("help describes apply", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")
 		require.Equal(t, 0, res.code, res.stderr)

@@ -87,11 +87,17 @@ ifneq ($(filter apply,$(MAKECMDGOALS)),)
 ifneq ($(origin INFERENCE_PROFILE),file)
 $(error make apply takes its selection from ~/.config/drydock/apply.env: unset INFERENCE_PROFILE)
 endif
+ifneq ($(filter profile up,$(MAKECMDGOALS)),)
+$(error make apply does not run with make profile or make up: the second of the two would undo the first; run them one at a time)
+endif
 endif
 
 # Recipes read these as shell variables ("$$VAR"), never as Make text, so a value with shell
 # metacharacters stays one argument for the script to validate.
+# Not under make apply: its script refuses one beside no selection, the default "mock" included.
+ifeq ($(filter apply,$(MAKECMDGOALS)),)
 export INFERENCE_PROFILE
+endif
 
 TF_DIR := infra/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config

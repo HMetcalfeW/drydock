@@ -1,6 +1,8 @@
 package hack_test
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,8 +31,20 @@ exit 0`)
 	}
 	const listCase = `*"get agentgatewaymodel -o jsonpath={range"*) printf 'claude-opus-5-6\n' ;;`
 	require.Contains(t, kubectlStubBody, listCase)
+	// The agents the values declare are on the cluster, prepared and Ready.
+	var declared map[string]any
+	require.NoError(t, json.Unmarshal([]byte(agents), &declared))
+	var names []string
+	for name, agent := range declared {
+		if agent != nil {
+			names = append(names, name)
+		}
+	}
+	state := filepath.Join(f.rec, "agents.state")
+	writeFile(t, state, readyAgents(names...), 0o600)
 	f.trusted(t, "kubectl", strings.Replace(kubectlStubBody, listCase,
-		`*"get agentgatewaymodel -o jsonpath={range"*) printf '`+list.String()+`' ;;`, 1))
+		`*"get agentgatewaymodel -o jsonpath={range"*) printf '`+list.String()+`' ;;
+  *"get agents.api.kagent.dev,"*) cat "$REC/agents.state" ;;`, 1))
 	res := f.run(t, "profile.sh", []string{"openrouter"})
 	return res, f.calls(t)
 }

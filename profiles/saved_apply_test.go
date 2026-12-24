@@ -115,8 +115,8 @@ func TestSavedApplyGivesTheSameRunAsTheArgument(t *testing.T) {
 }
 
 // apply.env is read as lines of data: blank lines and # comment lines are skipped (as in install/versions.env),
-// the order of the two lines is free, and the last needs no newline. Nothing else chooses the file or the
-// selection: not INFERENCE_PROFILE (make exports it), not XDG_CONFIG_HOME, not HOME.
+// the order of the two lines is free, and the last needs no newline. Nothing else chooses the file: not
+// XDG_CONFIG_HOME, not HOME.
 func TestSavedApplyReadsTheFile(t *testing.T) {
 	t.Parallel()
 	other := func(t *testing.T, dir string) string {
@@ -139,8 +139,6 @@ func TestSavedApplyReadsTheFile(t *testing.T) {
 		{name: "the values line first", withVal: true, content: func(file string) string {
 			return "DRYDOCK_VALUES=" + file + "\nINFERENCE_PROFILE=mock\n"
 		}},
-		{name: "INFERENCE_PROFILE in the environment", content: func(string) string { return savedContent("mock") },
-			env: func(*testing.T, *sandbox) []string { return []string{"INFERENCE_PROFILE=anthropic"} }},
 		{name: "XDG_CONFIG_HOME holds another apply.env", content: func(string) string { return savedContent("mock") },
 			env: func(t *testing.T, _ *sandbox) []string {
 				t.Helper()
@@ -222,6 +220,7 @@ func TestSavedApplyRefusesABadFile(t *testing.T) {
 	const badPaths = ": DRYDOCK_VALUES must be absolute paths separated by ':'"
 	const badSelection = "INFERENCE_PROFILE in " + savedShown + " is not a selection"
 	const noSelection = savedShown + " has no INFERENCE_PROFILE line"
+	const nulByte = " holds a NUL byte; write it again as plain text"
 	tests := []struct {
 		name    string
 		content string
@@ -262,6 +261,11 @@ func TestSavedApplyRefusesABadFile(t *testing.T) {
 		{"a . component", good + "DRYDOCK_VALUES=/a/./b.yaml\n", "holds a . or .. component"},
 		{"17 files", good + "DRYDOCK_VALUES=" + strings.Repeat("/a.yaml:", 16) + "/a.yaml\n", "names more than 16 files"},
 		{"no selection is an error before a bad path", "DRYDOCK_VALUES=rel.yaml\n", line(1) + badPaths},
+		// bash's read drops a NUL byte, so each of these would otherwise be read as something else than it holds.
+		{"a NUL byte in a path", good + "DRYDOCK_VALUES=/" + savedCanary + "\x00.yaml\n", savedShown + nulByte},
+		{"a NUL byte in a key", "INFERENCE_PRO\x00FILE=mock\n", savedShown + nulByte},
+		{"a NUL byte in a comment", good + "# " + savedCanary + "\x00\n", savedShown + nulByte},
+		{"a NUL byte at the end", good + "\x00", savedShown + nulByte},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -336,6 +340,13 @@ func TestSavedApplyRefusesAnUnsafeFile(t *testing.T) {
 		{"a link to nothing", linkedFile(false), savedShown + " is a symbolic link"},
 		{"writable by the group", chmod("apply.env", 0o620), savedShown + " is writable by its group or by others"},
 		{"writable by others", chmod("apply.env", 0o602), savedShown + " is writable by its group or by others"},
+		{"not readable", func(t *testing.T, s *sandbox) {
+			t.Helper()
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file of any mode")
+			}
+			chmod("apply.env", 0o200)(t, s)
+		}, savedShown + " cannot be read; make it readable with chmod 600"},
 		{"owned by another user", func(t *testing.T, s *sandbox) {
 			t.Helper()
 			writeSaved(t, s, content)
@@ -373,8 +384,50 @@ func TestSavedApplyRefusesAnUnsafeFile(t *testing.T) {
 			res := s.run(t, savedScript, env)
 			assertRefused(t, s, res, keyring)
 			assert.Contains(t, res.output, tt.want)
+			assert.NotContains(t, res.output, s.home, "the path is printed with ~")
 		})
 	}
+}
+
+// The selection has one source too: make apply refuses an INFERENCE_PROFILE, and so does the script run with no
+// selection, which would otherwise drop it without a word. An empty one is unset.
+func TestSavedApplyRefusesASelectionFromTheEnvironment(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{
+		"no apply.env":                   "",
+		"apply.env":                      "INFERENCE_PROFILE=mock\n",
+		"apply.env that would be broken": savedCanary + "\n",
+	} {
+		for _, args := range [][]string{nil, {"--rotate-keys"}} {
+			t.Run(name+" "+strings.Join(args, " "), func(t *testing.T) {
+				t.Parallel()
+				s, env, keyring := refusedSandbox(t)
+				if content != "" {
+					writeSaved(t, s, content)
+				}
+				res := s.run(t, savedScript, append(env, "INFERENCE_PROFILE=anthropic"), args...)
+				assertRefused(t, s, res, keyring)
+				assert.Contains(t, res.output, "profile.sh: error: INFERENCE_PROFILE is set and no selection is given: with no selection it comes from "+
+					savedShown+" alone; unset INFERENCE_PROFILE, or give the selection as the argument")
+				assert.Contains(t, res.output, usageLine)
+			})
+		}
+	}
+	t.Run("an empty INFERENCE_PROFILE is unset", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		writeSaved(t, s, savedContent("mock"))
+		res := s.run(t, savedScript, append(savedEnv("mock"), "INFERENCE_PROFILE="))
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{selectionArgv(s, "mock")}, s.helmCalls(t))
+	})
+	t.Run("a selection given as the argument wins, as make profile gives it", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, savedScript, []string{"INFERENCE_PROFILE=anthropic"}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{selectionArgv(s, "mock")}, s.helmCalls(t))
+	})
 }
 
 // Two sources for one list is how a wrong file gets applied: with no selection, DRYDOCK_VALUES in the

@@ -17,9 +17,11 @@
 # As in install/versions.env, an empty line and a line that starts with # are skipped, and any other line is refused,
 # a line of spaces, an indented comment and a carriage return included. The file and its directory must be yours, not
 # links, not writable by your group or by others, and the directory outside the repository, as for aws.tfvars. A
-# DRYDOCK_VALUES set in the environment is then refused: two sources for one list is how a wrong file gets applied
-# (an empty one is unset, as everywhere here). Every refusal is exit 2, before a tool, the keyring or the cluster,
-# and no message shows the content of a line. With a selection the file is not looked at.
+# DRYDOCK_VALUES set in the environment is then refused: two sources for one list is how a wrong file gets applied.
+# So is an INFERENCE_PROFILE, which would otherwise be left out unsaid (an empty one of either is unset, as
+# everywhere here). Every refusal is exit 2, before a tool, the keyring or the cluster. A message about a line of the
+# file gives its number and never its content; the later checks of DRYDOCK_VALUES name the path they refuse,
+# whether the file or the environment gave it. With a selection the file is not looked at.
 # The apply is stateless: the release holds exactly what this run declares (the chart defaults, the profile
 # files and the deployment files, helm upgrade --reset-values), and nothing else, so a model or an agent left
 # out of the files is gone at the next run and nothing of an earlier profile survives a switch. Two keys belong
@@ -80,9 +82,16 @@
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
 # does are logged. Secrets are never deleted.
 # The run then waits for what a caller needs: the models, the gateway's filter (when orchestration.enabled is true) and,
-# in one kubectl wait and last of all, every agent the values declare. An agent that does not get Ready is named (exit
-# 1, no ready line). Before the ready line the run says which agents callers can reach and how, or that the gateway is
-# not installed.
+# last of all, every agent the values declare, ready on what this run installed. An edit of a prompt or a model moves
+# no generation of the Agent, so a Ready from before it says nothing. Before anything is changed the script reads,
+# of namespace kagent, each Agent's uid and revisions and the uid and generation of each AgentTemplate and
+# ModelConfig, those fields only and never a prompt. After the upgrade it reads them again every AGENT_POLL_SECONDS,
+# for up to AGENT_WAIT_SECONDS (10 minutes), until each agent's status is of its generation, desiredRevision is
+# latestSuccessfulRevision, Ready is True and, where its template or model changed, desiredRevision is another one.
+# kagent may make no new revision for some edits, so an agent that lacks only that after AGENT_UNCHANGED_SECONDS (60)
+# is accepted, with a line that says so. An agent that is not ready at the end is named with the reason (exit 1, no
+# ready line). Before the ready line the run says which agents callers can reach and how, or that the gateway is not
+# installed.
 # Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
 # put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. Off CI a key Secret (anthropic-api-key,
 # openrouter-api-key) that is already in the cluster is kept, so that an apply with nobody at the keychain (over SSH)
@@ -119,11 +128,11 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES AWS_PROFILE @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES INFERENCE_PROFILE AWS_PROFILE @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 # The AWS profile name is an input of the bedrock Secret's script only (put-aws-secret.sh, below): no other
-# child needs it.
-withhold_from_children AWS_PROFILE
+# child needs it. INFERENCE_PROFILE is read here only to refuse it beside no selection.
+withhold_from_children AWS_PROFILE INFERENCE_PROFILE
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
@@ -163,8 +172,12 @@ read_saved_apply() {
     fi
   done
   [ -f "$file" ] || refuse_saved "$SAVED_APPLY is not a regular file"
+  # Asked here, because bash's own message about a redirection would print the home directory.
+  [ -r "$file" ] || refuse_saved "$SAVED_APPLY cannot be read; make it readable with chmod 600"
   physical="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse_saved "cannot resolve ${SAVED_APPLY%/*}"
   tmpdir_ok "$physical" || refuse_saved "${SAVED_APPLY%/*} is not a directory you own outside the repository"
+  # read drops a NUL byte, so a line would be taken as something else than the file holds.
+  [ "$(tr -d '\0' <"$file" | wc -c)" -eq "$(wc -c <"$file")" ] || refuse_saved "$SAVED_APPLY holds a NUL byte; write it again as plain text"
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
     case "$line" in
@@ -214,6 +227,10 @@ case "$#" in
     saved=1
     if [ -n "${DRYDOCK_VALUES-}" ]; then
       log "error: DRYDOCK_VALUES is set and no selection is given: with no selection the deployment files come from $SAVED_APPLY alone; unset DRYDOCK_VALUES, or give the selection as the argument"
+      usage
+    fi
+    if [ -n "${INFERENCE_PROFILE-}" ]; then
+      log "error: INFERENCE_PROFILE is set and no selection is given: with no selection it comes from $SAVED_APPLY alone; unset INFERENCE_PROFILE, or give the selection as the argument"
       usage
     fi
     read_saved_apply
@@ -886,6 +903,31 @@ done
 unset name found
 [ "$absent" = 0 ] || exit 2
 
+# agent_state: one line for each Agent, AgentTemplate and ModelConfig of kagent, fields separated by '|': kind,
+# name, uid, generation, observedGeneration, desiredRevision, latestSuccessfulRevision, the Ready status and the
+# name of a template's model. These fields are all the script sees: no prompt and no other part of a spec.
+agent_state() {
+  kubectl -n kagent get agents.api.kagent.dev,agenttemplates.api.kagent.dev,modelconfigs.api.kagent.dev \
+    --ignore-not-found --request-timeout=30s \
+    -o 'jsonpath={range .items[*]}{.kind}|{.metadata.name}|{.metadata.uid}|{.metadata.generation}|{.status.observedGeneration}|{.status.desiredRevision}|{.status.latestSuccessfulRevision}|{.status.conditions[?(@.type=="Ready")].status}|{.spec.modelConfig.name}{"\n"}{end}'
+}
+
+# What the agents are made of now, to tell after the upgrade which of them it changed. On a first install the
+# kinds may not exist yet, which is an empty answer.
+before=""
+if [ -n "$new_agents" ]; then
+  err="$SCRATCH_HOME/agent-state.err"
+  if ! before="$(agent_state 2>"$err")"; then
+    case "$(cat "$err")" in
+      *"doesn't have a resource type"*) before="" ;;
+      *)
+        cat "$err" >&2
+        die "could not read the agents in kagent before the upgrade (kubectl's message is above); nothing was changed"
+        ;;
+    esac
+  fi
+fi
+
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
 # the models that reference it. The chart itself renders no Namespace.
 kubectl apply --server-side -f - <<NAMESPACE
@@ -1133,27 +1175,102 @@ done
 printf '%s' "$dry_run" | jq -e '.chart.values | objects' >/dev/null 2>&1 ||
   die "could not read the agents of this run from the values Helm computed; the release has been upgraded, and no agent was waited for"
 if [ "$has_gateway" = 1 ]; then
+  rebuild=""
+  [ "${DRYDOCK_PLATFORM:-kind}" != kind ] || rebuild="; make orchestration rebuilds it"
   kubectl -n kagent rollout status deployment/orchestration-filter --timeout=300s ||
-    die "the release has been upgraded, but deployment/orchestration-filter in kagent did not finish rolling out, so no agent was waited for"
+    die "the release has been upgraded, but deployment/orchestration-filter in kagent did not finish rolling out, so no agent was waited for$rebuild"
 fi
-# One wait for every declared agent. kubectl shares the timeout among the names, so after one that stays unready its
-# own message can name agents that are Ready: each is asked for.
-if [ -n "$new_agents" ]; then
-  waited=""
-  for name in $new_agents; do
-    waited="$waited agent/$name"
-  done
-  # shellcheck disable=SC2086 # one argument per agent; jq printed only plain names
-  if ! kubectl -n kagent wait --for=condition=Ready $waited --timeout=10m; then
-    unready=""
-    for name in $new_agents; do
-      ready="$(kubectl -n kagent get agent "$name" -o jsonpath="{.status.conditions[?(@.type=='Ready')].status}" 2>/dev/null || true)"
-      [ "$ready" = True ] || unready="$unready $name"
-    done
-    [ -z "$unready" ] ||
-      die "the release has been upgraded, but these agents are not Ready:$unready; see kubectl -n kagent get agent"
-    die "the release has been upgraded, but the wait for the agents failed (kubectl's message is above); see kubectl -n kagent get agent"
+
+# state_line STATE KIND NAME: the line of agent_state's answer STATE for that object, or nothing.
+state_line() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "$2|$3|"*)
+        printf '%s\n' "$line"
+        return 0
+        ;;
+    esac
+  done <<<"$1"
+}
+
+# definition STATE NAME: what the agent NAME is made of in STATE: its AgentTemplate's uid and generation, the
+# model that one names and that ModelConfig's uid and generation.
+definition() {
+  local uid="" generation="" model="" model_uid="" model_generation=""
+  IFS='|' read -r _ _ uid generation _ _ _ _ model <<<"$(state_line "$1" AgentTemplate "$2")"
+  IFS='|' read -r _ _ model_uid model_generation _ <<<"$(state_line "$1" ModelConfig "$model")"
+  printf '%s\n' "$uid $generation $model $model_uid $model_generation"
+}
+
+# judge_agent NAME: sets reason to why the agent in $state is not ready on what this run installed, or to "", and
+# only_revision to 1 when a new revision is all it lacks. The order is that of e2eguard.AgentNotReady.
+judge_agent() {
+  local uid="" generation="" observed="" desired="" latest="" ready="" old_uid="" old_desired="" earlier=0
+  reason=""
+  only_revision=0
+  IFS='|' read -r _ _ uid generation observed desired latest ready _ <<<"$(state_line "$state" Agent "$1")"
+  if [ -z "$uid" ]; then
+    reason="does not exist"
+    return 0
   fi
+  IFS='|' read -r _ _ old_uid _ _ old_desired _ <<<"$(state_line "$before" Agent "$1")"
+  if [ "$uid" = "$old_uid" ] && [ "$desired" = "$old_desired" ] &&
+    [ "$(definition "$before" "$1")" != "$(definition "$state" "$1")" ]; then
+    earlier=1
+  fi
+  if [ "$observed" != "$generation" ] || [ -z "$desired" ]; then
+    reason="not prepared yet"
+  elif [ "$earlier" = 1 ]; then
+    reason="still on the earlier version"
+    if [ "$latest" = "$desired" ] && [ "$ready" = True ]; then
+      only_revision=1
+    fi
+  elif [ "$latest" != "$desired" ]; then
+    reason="not prepared yet"
+  elif [ "$ready" != True ]; then
+    reason="not Ready"
+  fi
+}
+
+# Every declared agent, until each is ready on what this run installed. A failed read is tried again.
+AGENT_WAIT_SECONDS=600
+AGENT_UNCHANGED_SECONDS=60
+AGENT_POLL_SECONDS=5
+if [ -n "$new_agents" ]; then
+  err="$SCRATCH_HOME/agent-state.err"
+  started=$SECONDS
+  pending="$new_agents"
+  missing=""
+  told=0
+  while :; do
+    if state="$(agent_state 2>"$err")"; then
+      pending_next=""
+      missing=""
+      for name in $pending; do
+        judge_agent "$name"
+        [ -n "$reason" ] || continue
+        if [ "$only_revision" = 1 ] && [ $((SECONDS - started)) -ge "$AGENT_UNCHANGED_SECONDS" ]; then
+          log "agent $name: its definition changed and kagent made no new revision for it in ${AGENT_UNCHANGED_SECONDS}s, so this run does not wait for one"
+          continue
+        fi
+        pending_next="$pending_next $name"
+        missing="$missing${missing:+, }$name ($reason)"
+      done
+      pending="$pending_next"
+      [ -n "$pending" ] || break
+      [ "$told" = 1 ] || log "waiting for these agents, up to ${AGENT_WAIT_SECONDS}s: $missing"
+      told=1
+    fi
+    if [ $((SECONDS - started)) -ge "$AGENT_WAIT_SECONDS" ]; then
+      if [ -z "$missing" ]; then
+        cat "$err" >&2
+        die "the release has been upgraded, but the agents could not be read in ${AGENT_WAIT_SECONDS}s; see kubectl -n kagent get agent"
+      fi
+      die "the release has been upgraded, but these agents are not Ready on it after ${AGENT_WAIT_SECONDS}s: $missing; see kubectl -n kagent get agent"
+    fi
+    sleep "$AGENT_POLL_SECONDS"
+  done
 fi
 if [ "$has_gateway" = 0 ]; then
   log "the orchestration gateway is not installed, so no caller can reach an agent yet; make orchestration installs it on local kind, and docs/orchestrator.md has the steps for another cluster"
@@ -1161,7 +1278,12 @@ elif [ -z "$new_agents" ]; then
   log "the gateway is installed, and the values of this run declare no agent to call"
 else
   log "agents that callers can reach:$new_agents"
-  log "call one with hack/task.sh --agent <name> \"<task>\", or over A2A at the path /agents/kagent/<name>"
+  # hack/task.sh works on kind only.
+  if [ "${DRYDOCK_PLATFORM:-kind}" = kind ]; then
+    log "call one with hack/task.sh --agent <name> \"<task>\", or over A2A at the path /agents/kagent/<name>"
+  else
+    log "call one over A2A at the path /agents/kagent/<name>"
+  fi
   log "in Claude Code, Codex or another MCP client, ask for an agent by name or describe the task; to connect one, see docs/orchestrator.md"
 fi
 case "$profile" in

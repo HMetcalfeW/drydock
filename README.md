@@ -103,7 +103,7 @@ Then apply. Run this again after every edit:
 make apply
 ```
 
-It ends when the agent is ready and prints how to call it. Every agent you declare can be called by every caller of
+It ends when the agent is ready on what this run installed and prints how to call it. Every agent you declare can be called by every caller of
 your gateway, so read a file from someone else before you add it to `DRYDOCK_VALUES`. From the checkout:
 
 ```sh

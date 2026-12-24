@@ -171,9 +171,9 @@ func ciFixtureActive() bool { return os.Getenv(ciFixtureEnv) != "" }
 // runProfile is the one way the suite runs hack/profile.sh. A profile run applies only what its files
 // declare, so a run that passed no persona file would drop the CI fixture's personas. This helper adds them
 // to DRYDOCK_VALUES (see profileEnv). Every call site must use it; never run profile.sh by another route.
-// A run that succeeds returns once sample is Ready on what the run installed: the script waits with kubectl
-// wait, which a Ready from before the upgrade satisfies. A wait that fails marks the test and goes on, so that
-// a cleanup runs to its end.
+// A run that succeeds returns once sample is Ready on what the run installed. The script waits for that itself,
+// for every declared agent; the check here is independent of it, with the rule of e2eguard.AgentNotReady. A wait
+// that fails marks the test and goes on, so that a cleanup runs to its end.
 func runProfile(t testing.TB, timeout time.Duration, env []string, selection string) cmdResult {
 	t.Helper()
 	before, readErr := agentState(t, "sample")

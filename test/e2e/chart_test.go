@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 	"github.com/HMetcalfeW/drydock/internal/outputschema"
 )
 
@@ -529,6 +531,24 @@ func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 		card := agentCard(t, name)
 		require.Equal(t, http.StatusOK, card.status, "the control for the removal: the card is served: %s", card.body)
 		require.Equal(t, []string{"agentgateway"}, card.edge)
+	})
+	// An edit of the prompt moves no generation of the Agent, so the Ready from before it stays until kagent has
+	// compiled the change. The script's own wait has to see the new revision: runProfile waits for sample only,
+	// which this edit leaves alone, and nothing here waits before the state is read.
+	t.Run("a run with an edited prompt ends on the new revision", func(t *testing.T) {
+		const prompt = "Say hello again."
+		edited := filepath.Join(t.TempDir(), "deployment.yaml")
+		require.NoError(t, os.WriteFile(edited, bytes.Replace(doc, []byte("Say hello."), []byte(prompt), 1), 0o600))
+		before, err := agentState(t, name)
+		require.NoError(t, err)
+		require.True(t, before.Exists, "the agent of the run before")
+
+		res := runProfile(t, 6*time.Minute, append(mockEnv(t), valuesEnv+"="+edited), "mock")
+		require.Equal(t, 0, res.code, res.combined())
+		now, err := agentState(t, name)
+		require.NoError(t, err)
+		assert.Empty(t, e2eguard.AgentNotReady(before, now), "Ready on what this run installed when the script returns")
+		assert.Equal(t, prompt, jsonPath(t, nsKagent, "agenttemplate.api.kagent.dev/"+name, "{.spec.systemPrompt}"), "the edit was applied")
 	})
 	t.Run("a run without the file removes it", func(t *testing.T) {
 		res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")

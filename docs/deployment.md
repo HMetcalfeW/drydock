@@ -60,8 +60,11 @@ Then run `make apply`, and run it again after every edit of your files.
   with `#` are skipped.
 - The files it lists pass the same checks as with `make profile`.
 
-A run ends once every declared agent is ready, and the orchestration gateway's filter where the gateway is
-installed. It then prints which agents callers can reach and how to call them, or says that the gateway is not installed. It keeps a key Secret
+A run ends once the orchestration gateway's filter has rolled out, where the gateway is installed, and every
+declared agent is ready on what this run installed, not on an earlier version. It waits up to 10 minutes for the
+agents. After an edit that kagent makes no new revision for, it waits 60 seconds for one, then accepts the agent
+and says so. The run then prints which agents callers can reach and how to call them, or says that the gateway is
+not installed. It keeps a key Secret
 that the cluster already has. To rotate the keys of your saved selection, run `hack/profile.sh --rotate-keys`.
 
 `make profile` and `make up` never read `apply.env`. Use `make profile` for a one-off selection: it takes
@@ -73,8 +76,11 @@ removes their agents and models until the next `make apply`.
 | It refuses | What to do |
 |---|---|
 | there is no `apply.env` | write it, as above |
+| `make profile` or `make up` in the same command | run them one at a time |
 | `DRYDOCK_VALUES` or `INFERENCE_PROFILE` set in your shell or on the command line | `unset` it, or run `make profile` with it |
 | the file or its directory is a link, is not yours, or is writable by your group or by others | make both your own, then `chmod 700` the directory and `chmod 600` the file |
+| a file that you cannot read | `chmod 600` the file |
+| a file that holds a NUL byte | write it again as plain text |
 | a line that is not one of the two keys, an empty line or a `#` comment, or a key written twice | fix the line: the message gives its number and never its content |
 | no `INFERENCE_PROFILE` line, or a value that is not a selection | write one |
 | a `DRYDOCK_VALUES` that is empty, relative, quoted or starts with `~` or `$HOME` | write full paths, or leave the line out |
@@ -394,8 +400,8 @@ both listed and declared counts once. A run that names none, or more than 31, is
 The default list is `e2e-claude-sonnet-5-5` and `e2e-claude-haiku-5-5`, the Agents that the end-to-end tests
 apply by hand. A listed name counts toward the 31 whether or not your values declare it.
 
-`make apply` ends once every declared agent is Ready, and `hack/task.sh --agent release-notes "..."` then reaches
-it.
+`make apply` ends once every declared agent is ready on what it installed. On local kind,
+`hack/task.sh --agent release-notes "..."` then reaches it.
 
 ## The largest repository of a workspace run
 
@@ -663,8 +669,8 @@ deployment file, with only names that your values do not declare. Your list repl
 the key does not drop a carried list. The list cannot be empty: with no such name, list one agent that you
 declare, which counts once.
 
-The first apply after this upgrade restarts the orchestration gateway once and ends open connections to it, such
-as a running `make orchestrator`. Start it again.
+The first apply after this upgrade restarts the orchestration gateway once and ends open connections to it. A
+running [`make orchestrator`](orchestrator.md) reconnects by itself.
 
 ### The Claude names set an output limit
 

@@ -34,9 +34,12 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // call's kind, not by a shared counter. A `create secret generic NAME` also appends its stdin to
 // stdin.create.NAME, so a run that stores two Secrets shows which value reached which; STUB_SECRET_FAIL
 // names a Secret whose `create` fails (after it read its stdin). STUB_MISSING_CRD lists CRD names that `get crd` reports as
-// absent; STUB_WAIT_FAIL makes the agent Ready wait fail, and STUB_FILTER_ROLLOUT_FAIL the rollout wait of the
-// gateway's filter; an agent asked for by name is Ready unless STUB_NOT_READY (separated by spaces) names it, and
-// STUB_AGENT_QUERY_FAIL makes the question fail; STUB_GW_PROGRAMMED_FIRST overrides the
+// absent; STUB_FILTER_ROLLOUT_FAIL makes the rollout wait of the gateway's filter fail. The read of the agents,
+// their templates and their models answers, at its Nth call, the file state.N of the stub directory or the last one
+// before it (writeStates); with no such file, every agent of the dry run, Ready on the one revision it had before,
+// unless STUB_NOT_READY (separated by spaces) names it. STUB_STATE_FAIL (call numbers, separated by spaces) and
+// STUB_STATE_FAIL_FROM (the first of all further ones) make it fail with STUB_STATE_ERROR on stderr.
+// STUB_GW_PROGRAMMED_FIRST overrides the
 // first `get gateway inference-gateway` reply before subsequent calls return STUB_GW_PROGRAMMED
 // (default "1 True 1"); STUB_SVC_TYPE, STUB_SVC_PORTS and STUB_SVC_EXTERNAL_IPS set the fields of
 // the combined `get svc inference-gateway` jsonpath reply (the ports default to 8080 and 8081, the listener the
@@ -67,12 +70,26 @@ case "$*" in
   "-n kagent rollout status deployment/orchestration-filter "*)
     [ -z "${STUB_FILTER_ROLLOUT_FAIL-}" ] || exit 1
     exit 0 ;;
-  *"wait --for=condition=Ready agent/"*)
-    [ -z "${STUB_WAIT_FAIL-}" ] || exit 1
-    exit 0 ;;
-  "-n kagent get agent "*)
-    [ -z "${STUB_AGENT_QUERY_FAIL-}" ] || exit 1
-    case " ${STUB_NOT_READY-} " in *" $5 "*) echo False ;; *) echo True ;; esac
+  "-n kagent get agents.api.kagent.dev,"*)
+    n=$(( $(cat "$STUB_DIR/state.reads" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STUB_DIR/state.reads"
+    failed=""
+    case " ${STUB_STATE_FAIL-} " in *" $n "*) failed=1 ;; esac
+    [ -z "${STUB_STATE_FAIL_FROM-}" ] || [ "$n" -lt "$STUB_STATE_FAIL_FROM" ] || failed=1
+    [ -z "$failed" ] || { printf '%s\n' "${STUB_STATE_ERROR-Unable to connect to the server}" >&2; exit 1; }
+    i=$n
+    while [ "$i" -gt 0 ]; do
+      [ ! -f "$STUB_DIR/state.$i" ] || { cat "$STUB_DIR/state.$i"; exit 0; }
+      i=$((i - 1))
+    done
+    printf '%s' "${STUB_DRYRUN_JSON-}" |
+      "${0%/*}/jq" -r '((.chart.values.agents // {}) * (.config.agents // {})) | to_entries[] | select(.value != null) | .key' |
+      while IFS= read -r a; do
+        ready=True
+        case " ${STUB_NOT_READY-} " in *" $a "*) ready=False ;; esac
+        printf 'Agent|%s|uid-a|1|1|r1|r1|%s|\nAgentTemplate|%s|uid-t|1|||||claude-opus-5-6\n' "$a" "$ready" "$a"
+      done
+    printf 'ModelConfig|claude-opus-5-6|uid-m|1|||||\n'
     exit 0 ;;
   *"get agentgatewaymodel -o jsonpath={range"*)
     [ -z "${STUB_MODELS_FAIL-}" ] || exit 1
@@ -437,7 +454,7 @@ func unmirrored(name string) bool {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
 		"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "GITHUB_ACTIONS",
 		"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "HELM_KUBEAPISERVER", "HELM_KUBETOKEN",
-		"DRYDOCK_PLATFORM", "DRYDOCK_KUBECONFIG", "DRYDOCK_DISPOSABLE_TRUST_FILE", "DRYDOCK_DISPOSABLE_TRUST_SHA256", "DRYDOCK_KAGENT_CONFIG", "DRYDOCK_EXISTING_ADMIN_RECIPE":
+		"INFERENCE_PROFILE", "DRYDOCK_PLATFORM", "DRYDOCK_KUBECONFIG", "DRYDOCK_DISPOSABLE_TRUST_FILE", "DRYDOCK_DISPOSABLE_TRUST_SHA256", "DRYDOCK_KAGENT_CONFIG", "DRYDOCK_EXISTING_ADMIN_RECIPE":
 		return true
 	}
 	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_")
@@ -775,9 +792,8 @@ func TestProfileScript(t *testing.T) {
 				}
 				assert.GreaterOrEqual(t, gwAt, 0, "gateway Programmed checked")
 				assert.Greater(t, svcAt, gwAt, "gateway Programmed checked before inspecting svc/inference-gateway")
-				assert.Contains(t, joined, "-n kagent wait --for=condition=Ready agent/sample --timeout=10m")
-				assert.Equal(t, "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m",
-					s.allCalls(t)[len(s.allCalls(t))-1], "the agent wait is last")
+				assert.Equal(t, 2, agentReads(s.allCalls(t)), "read before the upgrade, then once after it")
+				assert.Equal(t, agentRead, s.allCalls(t)[len(s.allCalls(t))-1], "the agent wait is last")
 				assert.NotContains(t, joined, "-f "+filepath.Join(s.root, "profiles"), "no manifest directory is applied")
 			},
 		},
@@ -876,10 +892,10 @@ func TestProfileScript(t *testing.T) {
 			wantOut:   "svc/inference-gateway must be type ClusterIP (got: LoadBalancer)",
 			wantCalls: true,
 			wantHelm:  true,
-			check: func(t *testing.T, _ *sandbox, calls []string) {
+			check: func(t *testing.T, s *sandbox, calls []string) {
 				t.Helper()
 				assert.Contains(t, calls, "-n drydock-inference get svc")
-				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+				assertNoAgentWait(t, s)
 			},
 		},
 		{
@@ -890,10 +906,10 @@ func TestProfileScript(t *testing.T) {
 			wantOut:   "svc/inference-gateway must be type ClusterIP (got: none)",
 			wantCalls: true,
 			wantHelm:  true,
-			check: func(t *testing.T, _ *sandbox, calls []string) {
+			check: func(t *testing.T, s *sandbox, calls []string) {
 				t.Helper()
 				assert.Contains(t, calls, "-n drydock-inference get svc")
-				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+				assertNoAgentWait(t, s)
 			},
 		},
 		{
@@ -904,10 +920,10 @@ func TestProfileScript(t *testing.T) {
 			wantOut:   "svc/inference-gateway must not set externalIPs (got: 203.0.113.10)",
 			wantCalls: true,
 			wantHelm:  true,
-			check: func(t *testing.T, _ *sandbox, calls []string) {
+			check: func(t *testing.T, s *sandbox, calls []string) {
 				t.Helper()
 				assert.Contains(t, calls, "-n drydock-inference get svc")
-				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+				assertNoAgentWait(t, s)
 			},
 		},
 		{
@@ -918,10 +934,10 @@ func TestProfileScript(t *testing.T) {
 			wantOut:   "failed to read svc/inference-gateway",
 			wantCalls: true,
 			wantHelm:  true,
-			check: func(t *testing.T, _ *sandbox, calls []string) {
+			check: func(t *testing.T, s *sandbox, calls []string) {
 				t.Helper()
 				assert.Contains(t, calls, "-n drydock-inference get svc")
-				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+				assertNoAgentWait(t, s)
 			},
 		},
 		{
@@ -939,9 +955,10 @@ func TestProfileScript(t *testing.T) {
 		},
 		{
 			name:      "agent never becomes ready",
-			env:       []string{"STUB_WAIT_FAIL=1"},
+			env:       []string{"STUB_NOT_READY=sample"},
 			args:      []string{"mock"},
 			wantExit:  1,
+			wantOut:   "these agents are not Ready on it after 1s: sample (not Ready)",
 			wantCalls: true,
 			wantHelm:  true,
 		},
@@ -950,6 +967,7 @@ func TestProfileScript(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSandbox(t)
+			shortAgentWait(t, s, 1, 30, 1) // the case whose agent never gets ready waits this long
 			res := s.run(t, script, tt.env, tt.args...)
 			calls := s.calls(t)
 			assert.Equal(t, tt.wantExit, res.exit, res.output)
@@ -1361,7 +1379,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		assert.Contains(t, manifest, "  secretKey: "+b64(canarySecretKey)+"\n")
 		assert.Contains(t, manifest, "  sessionToken: "+b64(canaryToken)+"\n")
 		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status deployment/mock-llm")
-		assert.Equal(t, "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m", all[len(all)-1])
+		assert.Equal(t, agentRead, all[len(all)-1])
 		assert.Contains(t, res.output, "profile bedrock ready")
 		assert.Contains(t, res.output, "billed to the AWS account")
 		s.assertNoCanary(t, res.output)
@@ -1726,9 +1744,6 @@ func TestProfileScriptBedrock(t *testing.T) {
 // the namespace, to find one the values of the run do not declare. It asks nothing before Helm.
 const modelsQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}`
 
-// agentWait is the last command of every install.
-const agentWait = "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m"
-
 const openrouterReady = "profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored"
 
 // conditionCall is the recorded kubectl line that reads one condition of one AgentgatewayModel.
@@ -1804,7 +1819,7 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 				waitDone = max(waitDone, at)
 			}
 		}
-		assert.Equal(t, agentWait, all[len(all)-1], "the agent wait is last")
+		assert.Equal(t, agentRead, all[len(all)-1], "the agent wait is last")
 		assert.Less(t, waitDone, len(all)-1, "every model is ready before the agent wait")
 		assert.Contains(t, res.output, openrouterReady)
 		assert.NotContains(t, res.output, secretValue)
@@ -1829,7 +1844,7 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 		res := s.run(t, script, openrouterEnv(aliases[0], "STUB_MODELS_FAIL=1"), "openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Contains(t, res.output, "could not list the AgentgatewayModels")
-		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+		assertNoAgentWait(t, s)
 		assert.NotContains(t, res.output, " ready")
 	})
 
@@ -1845,7 +1860,8 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 	t.Run("an agent that never becomes ready fails the run, with no ready line", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		res := s.run(t, script, openrouterEnv(aliases[0], "STUB_WAIT_FAIL=1"), "openrouter")
+		shortAgentWait(t, s, 1, 30, 1)
+		res := s.run(t, script, openrouterEnv(aliases[0], "STUB_NOT_READY=sample"), "openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.NotContains(t, res.output, openrouterReady)
 	})
@@ -2329,7 +2345,7 @@ func assertAwaited(t *testing.T, all []string, models []string) {
 			waitDone = max(waitDone, at)
 		}
 	}
-	assert.Equal(t, agentWait, all[len(all)-1], "the agent wait is last")
+	assert.Equal(t, agentRead, all[len(all)-1], "the agent wait is last")
 	assert.Less(t, waitDone, len(all)-1, "every model is ready before the agent wait")
 }
 
@@ -2693,7 +2709,8 @@ func TestProfileScriptCombination(t *testing.T) {
 	t.Run("an agent that never becomes ready fails the run, with no ready line", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		res := s.run(t, script, bothKeysEnv(models, "STUB_WAIT_FAIL=1"), "anthropic,openrouter")
+		shortAgentWait(t, s, 1, 30, 1)
+		res := s.run(t, script, bothKeysEnv(models, "STUB_NOT_READY=sample"), "anthropic,openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.NotContains(t, res.output, anthropicOpenRouterReady)
 		assert.NotContains(t, res.output, " ready")
@@ -3855,7 +3872,7 @@ func TestProfileScriptDryRun(t *testing.T) {
 		assert.NotContains(t, joined, "claude-sonnet-5-5", "a model the values null is neither awaited nor expected")
 		all := s.allCalls(t)
 		assert.Greater(t, indexOf(all, "kubectl "+conditionCall("alpha-1", "Accepted")), indexOf(all, "kubectl "+modelsQuery), "awaited after the cluster was asked")
-		assert.Equal(t, agentWait, all[len(all)-1])
+		assert.Equal(t, agentRead, all[len(all)-1])
 	})
 
 	t.Run("a decision model needs port 8081; none, and it does not", func(t *testing.T) {
@@ -4027,7 +4044,7 @@ func TestProfileScriptStrayModels(t *testing.T) {
 				assert.Equal(t, 1, res.exit, res.output)
 				assert.Contains(t, res.output, "AgentgatewayModels that the values of this run do not declare are installed after the upgrade")
 				assert.Contains(t, res.output, ":"+" "+tt.wantNames+"; "+deleteLine+tt.wantNames)
-				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready", "stops before the agent wait")
+				assertNoAgentWait(t, s)
 				assert.NotContains(t, res.output, " ready")
 			})
 		}
@@ -4075,7 +4092,7 @@ func TestProfileScriptStrayModels(t *testing.T) {
 		assert.NotContains(t, res.output, "delete them with", "a delete does nothing to a model that is already being deleted")
 		assert.NotContains(t, res.output, "installed after the upgrade")
 		assert.Greater(t, strings.Count(strings.Join(s.allCalls(t), "\n"), modelsQuery), 1, "it was listed again before the report")
-		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready", "stops before the agent wait")
+		assertNoAgentWait(t, s)
 		assert.NotContains(t, res.output, " ready")
 	})
 

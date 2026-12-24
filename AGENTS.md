@@ -620,12 +620,15 @@ like the Anthropic key:
   `DRYDOCK_VALUES=<absolute paths separated by ':'>` (optional). The file is data, never sourced: no quotes, no `~`
   or `$HOME`, and only empty lines and lines that start with `#` besides the two keys. The file and its directory
   must be yours, not links, not writable by your group or by others, and the directory outside the repository. A
-  `DRYDOCK_VALUES` given beside it, or an `INFERENCE_PROFILE` given to `make apply`, is refused. The files it lists
+  `DRYDOCK_VALUES` or `INFERENCE_PROFILE` given beside it is refused, and `make apply` is refused beside `profile`
+  or `up`. The files it lists
   pass the checks above. `make profile` never reads it, and still defaults to `mock`. Like the deployment files it
   names, it decides what a run installs and which key is billed.
 - After the upgrade and its other checks, every run waits for the rollout of `orchestration-filter` (when the
-  gateway is installed) and for every declared agent to be `Ready`, then prints which agents callers can reach and
-  how to call them. An agent that is not `Ready` in 10 minutes is named, and the run exits 1.
+  gateway is installed) and for every declared agent to be ready on what the run installed, not on a `Ready` left
+  from before the upgrade (the rule of `internal/e2eguard`'s `AgentNotReady`; an agent whose changed definition
+  gets no new revision from kagent in 60 seconds is accepted and logged), then prints which agents callers can
+  reach and how to call them. An agent that is not ready in 10 minutes is named, and the run exits 1.
 - `make profile` and `make apply` apply what the run declares: the chart defaults, the profile files and the
   deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is, off CI, a
   lookup by name of each key Secret, then the presence check of each key the run reads (which never

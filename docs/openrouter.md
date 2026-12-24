@@ -562,7 +562,7 @@ resilience upgrade commands in these docs (the others pass `--reset-then-reuse-v
 
 **Change a model's level you took from the example.** Edit your copy of the file. A run applies only its own files,
 so the file is the one place where a level lasts, and a level that you set on a running release by hand
-lasts only until the next `make profile`.
+lasts only until the next `make apply` or `make profile`.
 
 **Cost and latency.** On a billed profile a level can raise both, on every agent turn that uses the model.
 For Opus at `high` that is expected and unverified. For the four `xhigh` models the
@@ -577,8 +577,8 @@ the whole token limit on reasoning and return no answer ([2026-12-21 check](#liv
 explicit (a later file can use `null` to switch off a level that an earlier file set). This does not change a
 level that an agent states. Two ways:
 
-- In a deployment file, with `DRYDOCK_VALUES` set for the command. This lasts: every `make profile` that
-  reads the file applies it.
+- In a deployment file, named in `apply.env` or in `DRYDOCK_VALUES` for the command. This lasts: every
+  `make apply` or `make profile` that reads the file applies it.
 
   ```yaml
   models:
@@ -587,8 +587,8 @@ level that an agent states. Two ways:
   ```
 
 - On the running release with `--set models.<alias>.reasoningEffort=null` (the upgrade command in the chart
-  README). This lasts only until the next `make profile`, which drops everything you set by hand, so only a
-  deployment file lasts.
+  README). This lasts only until the next `make apply` or `make profile`, which drops everything you set by
+  hand, so only a deployment file lasts.
 
 After either, read the level back:
 
