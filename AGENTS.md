@@ -16,7 +16,7 @@ filter's sweep removes
 those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
 per-caller identity. The CLI and agents that users define are planned, not built.
 drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
-`drydock` by `make profile` (see "Helm chart" below).
+`drydock` by `make profile` or `make apply` (see "Helm chart" below).
 
 ## Workflow
 
@@ -244,7 +244,8 @@ credentials in `drydock-inference/bedrock-credentials` go too: run `make profile
 drydock prefers pinned Kubernetes CRDs and `charts/drydock` (see "Helm chart" above) over custom
 orchestration code or per-persona runners. Planned M2 features mentioned below (the `drydock` CLI,
 `drydock.yaml`, the persona catalog and user-defined agents) are not built yet; these constraints
-apply to chart changes now and to that work when built. Rules for declarative work:
+apply to chart changes now and to that work when built. `make apply` and its `apply.env` are a stopgap that
+the planned CLI replaces. Rules for declarative work:
 
 - Prefer native kagent and agentgateway CRD fields over custom orchestration code, but treat
   `install/crd-schemas/` as proving shape only (`hack/crdschemas/main.go` strips descriptions and
@@ -459,7 +460,8 @@ bash's own `~` expansion, not with `id`). After that every child of the script r
 fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
-is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: `apply.env`, the default path of the bedrock
+private values file,
 `aws.tfvars` (`bedrock_account`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
@@ -559,7 +561,8 @@ credentials. The Anthropic key:
   and changes nothing. To replace a key, run `hack/secret.sh set NAME`, then `hack/profile.sh --rotate-keys
   SELECTION` with the same `DRYDOCK_*` settings as the apply, which reads and stores every key of the selection
   ([`docs/deployment.md`](docs/deployment.md#a-server-that-nobody-sits-at) has the way for a server that nobody
-  sits at). `make profile` has no such flag, so it does not pick up a key that changed only in the
+  sits at). With no `SELECTION` it rotates the keys of the saved one. Neither `make apply` nor `make profile` has
+  such a flag, so they do not pick up a key that changed only in the
   keyring. Revoking a key at the provider and changing it in the keyring does not change the copy in the cluster;
   the rotate command does. CI makes no lookup and stores every key on every run. The Bedrock credentials expire,
   so every run makes them again.
@@ -612,7 +615,18 @@ like the Anthropic key:
   ([`docs/deployment.md`](docs/deployment.md), [`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)).
   A deployment file has full chart authority (it can set `orchestration.filterImage` and
   `allowedSubjects`), so read a file from anyone else, a persona file included, before you list it.
-- `make profile` applies what the run declares: the chart defaults, the profile files and the
+- `make apply` runs `hack/profile.sh` with no selection, and the script then reads
+  `<your home directory>/.config/drydock/apply.env`: `INFERENCE_PROFILE=<selection>` (required) and
+  `DRYDOCK_VALUES=<absolute paths separated by ':'>` (optional). The file is data, never sourced: no quotes, no `~`
+  or `$HOME`, and only empty lines and lines that start with `#` besides the two keys. The file and its directory
+  must be yours, not links, not writable by your group or by others, and the directory outside the repository. A
+  `DRYDOCK_VALUES` given beside it, or an `INFERENCE_PROFILE` given to `make apply`, is refused. The files it lists
+  pass the checks above. `make profile` never reads it, and still defaults to `mock`. Like the deployment files it
+  names, it decides what a run installs and which key is billed.
+- After the upgrade and its other checks, every run waits for the rollout of `orchestration-filter` (when the
+  gateway is installed) and for every declared agent to be `Ready`, then prints which agents callers can reach and
+  how to call them. An agent that is not `Ready` in 10 minutes is named, and the run exits 1.
+- `make profile` and `make apply` apply what the run declares: the chart defaults, the profile files and the
   deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is, off CI, a
   lookup by name of each key Secret, then the presence check of each key the run reads (which never
   prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the

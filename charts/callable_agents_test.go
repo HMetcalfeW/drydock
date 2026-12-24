@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -345,4 +346,76 @@ func TestCallableAgentsNullAgent(t *testing.T) {
 		args := noListArgs(t, "-f", valuesFile(t, declaredAgents(1)), "-f", valuesFile(t, "agents:\n  agent-00: null\n"))
 		assertRefused(t, "/agents/agent-00", args...)
 	})
+}
+
+// Helm drops a key of the chart that a file sets to null, so a bare "agents:" line reaches the templates
+// with no agents map at all, and takes the chart's own sample with it.
+func TestCallableAgentsWithoutAnAgentsMap(t *testing.T) {
+	t.Parallel()
+	const bare, empty = "agents:\n", "agents: {}\n"
+	const later = "agents:\n  later:\n    harness: kagent\n    models:\n      - use: claude-haiku-5-5\n    prompt:\n      text: hi\n"
+	for _, tc := range []struct {
+		name   string
+		files  []string
+		agents []string // the agents the files declare, sorted
+	}{
+		{"a bare agents line", []string{bare}, nil},
+		{"an empty agents map keeps sample", []string{empty}, []string{"sample"}},
+		{"a bare line after a file with agents drops them too", []string{declaredAgents(1), bare}, nil},
+		{"a later file with agents overrides a bare line", []string{bare, declaredAgents(1)}, []string{"agent-00", "sample"}},
+		{"a later file does not bring back what a bare line dropped", []string{declaredAgents(1), bare, later}, []string{"later", "sample"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := mockArgs()
+			for _, f := range tc.files {
+				args = append(args, "-f", valuesFile(t, f))
+			}
+			quota := strconv.Itoa(len(tc.agents) + 4 + 20)
+			check := func(t *testing.T, docs []rendered) {
+				t.Helper()
+				text := func(kind string) []string {
+					var out []string
+					for _, d := range docs {
+						if str(d.obj, "kind") == kind {
+							out = append(out, str(d.obj, "metadata", "name"))
+						}
+					}
+					slices.Sort(out)
+					return out
+				}
+				assert.Equal(t, tc.agents, text("Agent"))
+				assert.Equal(t, tc.agents, text("AgentTemplate"))
+				assert.Equal(t, quota, at(t, named(t, docs, "ResourceQuota", agentQuota), "spec", "hard", "count/agents.api.kagent.dev"))
+			}
+
+			t.Run("gateway off", func(t *testing.T) {
+				t.Parallel()
+				check(t, parseDocs(t, renderOK(t, args...)))
+			})
+			t.Run("gateway on with one listed name", func(t *testing.T) {
+				t.Parallel()
+				on := append(noListArgs(t, args...), "-f", valuesFile(t, listOf("by-hand")),
+					"--set", "orchestration.decisionModel=jev-1-14")
+				docs := parseDocs(t, renderOK(t, on...))
+				check(t, docs)
+				assertCallable(t, docs, append([]string{"by-hand"}, tc.agents...)...)
+				env := envOf(t, docs)
+				require.Contains(t, env, "DRYDOCK_DECISIONS_MODEL")
+				if tc.agents == nil {
+					assert.NotContains(t, env, "DRYDOCK_AGENT_DEFINITIONS")
+					assert.NotContains(t, env, "DRYDOCK_AGENT_DESCRIPTIONS")
+					assert.NotContains(t, env, "DRYDOCK_WORKSPACE_AGENTS")
+				} else {
+					assert.Equal(t, tc.agents, envNames(t, env, "DRYDOCK_AGENT_DEFINITIONS"))
+				}
+			})
+			if tc.agents == nil {
+				t.Run("gateway on with nothing listed", func(t *testing.T) {
+					t.Parallel()
+					assertRefused(t, tooManyOrNone, noListArgs(t, args...)...)
+				})
+			}
+		})
+	}
 }

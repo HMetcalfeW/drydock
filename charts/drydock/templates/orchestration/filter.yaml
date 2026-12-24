@@ -126,7 +126,7 @@ spec:
 {{- /* The definitions are the allowed agents the release declares. Each carries its drydock model name and that model's provider type, and nothing else: no region, model ID, base URL or Secret name. An allowed name that is not declared is left out; with none left the variable is absent. toJson sorts the keys. */}}
 {{- $definitions := dict }}
 {{- range $callable }}
-{{- $agent := get $.Values.agents . }}
+{{- $agent := get ($.Values.agents | default dict) . }}
 {{- if and (kindIs "map" $agent) $agent.models }}
 {{- $use := (index $agent.models 0).use }}
 {{- $model := get $.Values.models $use }}
@@ -206,7 +206,7 @@ spec:
 {{- /* The descriptions of the allowed agents the chart declares, for suggest_agent's choices. An allowed name that is not declared, or has no description, is left out. */}}
 {{- $descriptions := dict }}
 {{- range $callable }}
-{{- $agent := get $.Values.agents . }}
+{{- $agent := get ($.Values.agents | default dict) . }}
 {{- if and (kindIs "map" $agent) $agent.description }}
 {{- $_ := set $descriptions . $agent.description }}
 {{- end }}

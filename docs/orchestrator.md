@@ -10,9 +10,9 @@ through the other.
 `make up` installs a private gateway on the local kind cluster (`make orchestration`,
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
-caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`,
-`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `finding-check`,
-`threat-model` and the e2e suite's two. The gateway's Service stays a ClusterIP.
+caller. Every agent that your values declare is callable ([Admit it](deployment.md#admit-it)). It writes
+`orchestration.allowedAgents` only when the release holds no list, with the two Agents that the end-to-end tests
+apply by hand. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
@@ -84,7 +84,7 @@ running while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERT
 the Codex CLI with `CODEX_CA_CERTIFICATE` set to that file. The printed lines show both. The Codex app
 reads neither variable.
 
-A port-forward binds one gateway pod, so a Helm upgrade that replaces the pod (`make profile`,
+A port-forward binds one gateway pod, so a Helm upgrade that replaces the pod (`make apply`, `make profile`,
 `make orchestration`) ends it. `make orchestrator` starts it again on the same port, waiting 1, 2, 4 and then
 8 seconds between tries and logging one line for each, so a harness reconnects without a restart. It
 stops with a message after five quick failures in a row (a cluster that is down, a Service that is gone: run
@@ -1196,8 +1196,9 @@ ordinary agent on one OpenRouter model, which your deployment file must declare 
 
 Install them the way [`security-review.md`](security-review.md#install-the-agents) installs `security-review`:
 apply the `openrouter` profile (or `anthropic,openrouter`) with your deployment file and the overlays.
-`make profile` applies exactly the files of its run, so list them in `DRYDOCK_VALUES` every time, before your
-deployment file, which can then rebind them, for example
+An apply takes exactly the files of its run, so list them in `DRYDOCK_VALUES` (on its line in
+[`apply.env`](deployment.md#apply-with-one-command), or with every `make profile`), before your deployment file,
+which can then rebind them, for example
 `DRYDOCK_VALUES=$PWD/charts/drydock/personas/general-fast.yaml:$PWD/charts/drydock/personas/general-deep.yaml:$HOME/.config/drydock/deployment.yaml`.
 A run that does not list them removes them, so switching to `anthropic` or `mock` needs no extra step; a run that
 lists them without a file that declares their models is refused before anything changes.

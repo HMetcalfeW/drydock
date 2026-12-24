@@ -255,7 +255,7 @@ inference/gateway.yaml, which always renders.
 {{- if hasKey .Values.models "claude-subscription" -}}
 {{- fail "models.claude-subscription: the name is reserved for the subscription ModelConfig" -}}
 {{- end -}}
-{{- if hasKey .Values.agents "subscription-probe" -}}
+{{- if hasKey (.Values.agents | default dict) "subscription-probe" -}}
 {{- fail "agents.subscription-probe: the name is reserved for the subscription Agent" -}}
 {{- end -}}
 {{- /* The selfhosted rules hold for every declared provider, as the schema's do, so a skipped schema cannot let one through: modelIds lands in a CEL string literal and baseURL receives the prompt and the key. Messages name the key and never echo the value. */ -}}

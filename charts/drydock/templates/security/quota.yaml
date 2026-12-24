@@ -18,4 +18,4 @@ metadata:
   namespace: kagent
 spec:
   hard:
-    count/agents.api.kagent.dev: {{ add (len .Values.agents) 4 (.Values.orchestration.maxRuns | default 20) | quote }}
+    count/agents.api.kagent.dev: {{ add (len (.Values.agents | default dict)) 4 (.Values.orchestration.maxRuns | default 20) | quote }}

@@ -85,8 +85,9 @@ keeps the older filter image, which does not know the list.
    holds at most 32 repositories. Several may name one Secret. The names of your private repositories are
    private too, so keep this file out of any public repository.
 
-4. Run `make profile` with your usual `INFERENCE_PROFILE` and all your `DRYDOCK_VALUES` files, this one
-   included. Your deployment files hold the whole list: `make profile` carries the rest of `orchestration`
+4. Run [`make apply`](deployment.md#apply-with-one-command) with this file listed in `apply.env`, or run
+   `make profile` with your usual `INFERENCE_PROFILE` and all your `DRYDOCK_VALUES` files, this one
+   included. Your deployment files hold the whole list: an apply carries the rest of `orchestration`
    over from the release, but not this list, so a repository that no file lists is removed. Helm merges the
    lists of several files, so a later file can add a repository but not remove one. If the gateway
    refuses a run right after that, wait a minute: its filter may still be restarting.
@@ -154,7 +155,7 @@ token on GitHub.
 To stop using a repository, remove its entry first: it is the fastest way to stop use. If the token leaked, start
 with step 2 instead: whoever holds it does not need the gateway.
 
-1. Remove its entry from your deployment file and run `make profile` as in step 4 of [Set up](#set-up). Once the
+1. Remove its entry from your deployment file and apply as in step 4 of [Set up](#set-up). Once the
    gateway's filter has restarted with the new list, the gateway starts no new run on the private repository, and
    it refuses to continue a run made on it (`permission_denied`, nothing is sent). `list_sessions` no longer
    lists those runs. `list_runs` still does, without their repository.

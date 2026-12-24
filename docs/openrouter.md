@@ -360,6 +360,8 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
   deployment file of `bedrock,openrouter`. Set the variable for the one
   command and do not export it. An exported file reaches every `make profile` run, so one written for
   `bedrock` would reach an `openrouter` run, and the install would fail on a provider with no type.
+  [`make apply`](deployment.md#apply-with-one-command) takes the files from `apply.env` and refuses to run
+  with the variable set.
 - It may hold 1 to 16 absolute paths separated by `:`. The script prints
   `applying the deployment file after the profile files, the last one winning: <path>`, with "files" and
   the paths separated by spaces when there are several. They go to Helm as `-f`, after the profile files

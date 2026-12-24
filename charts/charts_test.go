@@ -3111,7 +3111,7 @@ subjects:
 			}
 			// The Agent quota follows the release's agents and orchestration.maxRuns.
 			if rel == "templates/security/quota.yaml" {
-				quota := `    count/agents.api.kagent.dev: {{ add (len .Values.agents) 4 (.Values.orchestration.maxRuns | default 20) | quote }}`
+				quota := `    count/agents.api.kagent.dev: {{ add (len (.Values.agents | default dict)) 4 (.Values.orchestration.maxRuns | default 20) | quote }}`
 				assert.Equal(t, 1, strings.Count(text, quota))
 				text = strings.Replace(text, quota, "", 1)
 			}

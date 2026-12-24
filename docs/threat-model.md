@@ -71,13 +71,14 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    namespace. Keep the other rights that go around the network rules, read Secrets or issue tokens to
    administrators too.
    ([The list](#who-can-reach-the-controller))
-10. **Run `make orchestration` after every upgrade.** `make profile` keeps the older filter, which does not
-    know the newer checks and limits. (R12)
+10. **Run `make orchestration` after every upgrade.** `make apply` and `make profile` keep the older filter, which
+    does not know the newer checks and limits. (R12)
 11. **Replace a provider key with `--rotate-keys`.** Off CI an apply keeps a key Secret that is already in the
     cluster. So revoking a key at the provider and changing it in the keyring does not change the copy in the
-    cluster. Store the new key with `hack/secret.sh set`, then run `hack/profile.sh --rotate-keys` with your
-    usual selection and the same `DRYDOCK_*` settings as your applies, which replaces that copy. `make profile`
-    has no such flag. On a server that nobody sits at, see
+    cluster. Store the new key with `hack/secret.sh set`, then run `hack/profile.sh --rotate-keys`, which replaces
+    that copy. It reads your selection from `apply.env`. Without that file, give your usual selection and the same
+    `DRYDOCK_*` settings as your applies. `make apply` and `make profile` have no such flag. On a server that
+    nobody sits at, see
     [the by-hand way](deployment.md#a-server-that-nobody-sits-at).
 
 ## Words on this page
@@ -112,7 +113,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | The files of uploaded folders | The snapshot store's temporary volume, then the run agent and its saved sessions, and your model provider |
 | Callers' tokens | In each request. They last at least 10 minutes. With a long time limit, `hack/task.sh` asks for a token that lasts a little longer than the task may |
 | The gateway's TLS key | A Kubernetes Secret |
-| Your [deployment files](deployment.md) (`DRYDOCK_VALUES`) | Your machine. They control the whole chart: who is admitted, which agents exist and can be called, which private repositories they may read and which filter image runs |
+| Your [deployment files](deployment.md) (`DRYDOCK_VALUES`), and [`apply.env`](deployment.md#apply-with-one-command), which names them for `make apply` | Your machine. They control the whole chart: who is admitted, which agents exist and can be called, which private repositories they may read and which filter image runs |
 | Callers' requests, sessions and results | kagent's database and Substrate's object store, inside the cluster |
 | The right to create and run agents | The controller and the Kubernetes API |
 | Your money | Every model call on a live profile is billed |
@@ -404,6 +405,7 @@ that something else has prepared.
 | `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` | `hack/task.sh` and `hack/pr-review.sh` send a fresh token and your task or files to the HTTPS address that they name. `drydock-snapshot --send` sends your folder and the token you give it there, and does not print the address first (`TestNewGateway_Refuses` (`internal/snapshot/send_test.go`) shows only that it takes a bare HTTPS address and needs the CA). When `DRYDOCK_GATEWAY_URL` is set, both scripts print the address before they ask for a token, but they do not wait for you to read it. Script: `TestGatewayClientsSayWhereTheyConnect` (`hack/gateway_announce_test.go`). Leave both variables unset for `hack/task.sh` on local kind. `make orchestrator-config` prints a registration for the address in `DRYDOCK_GATEWAY_URL`. Once your assistant has that registration, it keeps sending tokens and messages there, also after you unset the variable |
 | `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key, and `bedrock` to your AWS account |
 | `DRYDOCK_VALUES` | Names deployment files, which control the whole chart. Every agent that they declare is open to every caller (C13). Read a file from someone else before you use it |
+| `~/.config/drydock/apply.env` | `make apply` (`hack/profile.sh` with no selection) reads it. It names the selection, and so which key is billed, and the deployment files, which control the whole chart. The file and its directory must be yours, not links, not writable by your group or by others, and the directory outside the repository. It is read as data and never run. The files it names pass the same checks as `DRYDOCK_VALUES`, and a `DRYDOCK_VALUES` set beside it is refused. Script: `TestSavedApplyRefusesAnUnsafeFile` (`profiles/saved_apply_test.go`), `TestSavedApplyRefusesABadFile` (`profiles/saved_apply_test.go`), `TestSavedApplyDeploymentFilesKeepTheirChecks` (`profiles/saved_apply_test.go`) and `TestSavedApplyRefusesDeploymentFilesFromTheEnvironment` (`profiles/saved_apply_test.go`) |
 | `DRYDOCK_PLATFORM`, `DRYDOCK_KUBECONFIG`, `DRYDOCK_DISPOSABLE_TRUST_FILE`, `DRYDOCK_DISPOSABLE_TRUST_SHA256`, `DRYDOCK_KAGENT_CONFIG` | Point the installation scripts at another cluster, or at other settings for kagent |
 | The files in `~/.config/drydock` | They name the existing cluster that the scripts trust (`cluster-trust.json`). `hack/aws.sh` keeps its inputs, its state and its saved plans there. `aws_account_id` in `aws.tfvars` also names the account whose invoke role the `bedrock` profile assumes |
 | `MAKEFLAGS`, `MAKEFILES`, and `LD_PRELOAD` on Linux | They act before a script starts, so no script can defend against them. The first two control `make`. To avoid those, run `hack/profile.sh` directly |

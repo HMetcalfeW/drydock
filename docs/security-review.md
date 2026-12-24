@@ -126,10 +126,10 @@ way, with its own overlay and name:
 Expect `claude-opus-5-6`. These commands install and inspect the agents. They send no task. If an agent
 does not become ready, run `make diag`.
 
-These installs last only until the next `make profile`. A profile run applies exactly the files of its
-own run, so a persona stays installed only when a deployment file holds it, and a switch to another
-selection drops the rest. To keep the agents, list their persona files in `DRYDOCK_VALUES`, before your
-deployment file if you have one, so that your file can rebind them:
+These installs last only until the next apply (`make apply` or `make profile`) that does not list them. An
+apply takes exactly the files of its own run, so a persona stays installed only when a deployment file holds it,
+and a switch to another selection drops the rest. To keep the agents, list their persona files in
+`DRYDOCK_VALUES`, before your deployment file if you have one, so that your file can rebind them:
 
 ```sh
 make profile INFERENCE_PROFILE=anthropic \

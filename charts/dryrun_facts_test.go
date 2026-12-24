@@ -138,6 +138,8 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 		tc{name: "two agents at max on one model and one at a kagent level", args: append(append(openrouterArgs(), personaArgs("security-audit-max")...),
 			"--set-json", `agents.sample.models=[{"use":"deepseek-v4-pro","reasoningEffort":"max"}]`,
 			"--set-json", `agents.extra={"harness":"kagent","models":[{"use":"kimi-k3-1-pro","reasoningEffort":"high"}],"prompt":{"text":"p"}}`)},
+		tc{name: "a bare agents line, which declares no agent", args: []string{"-f", valuesFile(t, "agents:\n")}},
+		tc{name: "an empty agents map, which keeps sample", args: []string{"-f", valuesFile(t, "agents: {}\n")}},
 	)
 	for _, c := range all {
 		t.Run(c.name, func(t *testing.T) {

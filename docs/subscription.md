@@ -103,9 +103,10 @@ This protection has limits, and you accept them by turning this mode on:
    under `agents`, so only `orchestration.allowedAgents` admits it. Add it to that list in your
    [deployment file](deployment.md#admit-it). Helm replaces lists, so keep every name you still call that your
    values do not declare (`AGENTS` in `hack/local-gateway.sh` lists what `make up` writes). Then run
-   `make profile` with your usual `INFERENCE_PROFILE` and all your
-   `DRYDOCK_VALUES` files, this one included. If the gateway refuses the agent right after that, wait a
-   minute and try again: its filter may still be restarting.
+   [`make apply`](deployment.md#apply-with-one-command) with this file listed in `apply.env`, or
+   `make profile` with your usual `INFERENCE_PROFILE` and all your `DRYDOCK_VALUES` files, this one included.
+   If the gateway refuses the agent right after that, wait a minute and try again: its filter may still be
+   restarting.
 5. Send a task:
 
    ```sh

@@ -23,7 +23,8 @@ make up
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/<name>.yaml
                                       for each name in $INFERENCE_PROFILE: one name, or openrouter with one Claude
                                       backend, as anthropic,openrouter, then -f for each file of $DRYDOCK_VALUES
-                                      (the layers: "The drydock chart")
+                                      (the layers: "The drydock chart"; make apply takes both from
+                                      ~/.config/drydock/apply.env)
                                       (gateway, models (three by default), mock, a ModelConfig for each model, Agent
                                       sample, orchestrator ServiceAccount, read-only Role and NetworkPolicies), then
                                       waits for readiness
@@ -82,6 +83,7 @@ check an agentgateway security advisory against this build too.
 | Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey` and `sessionToken` (agentgateway's names). `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials` creates it. On a workstation the values come from `aws sts assume-role` into the invoke role, with your AWS sign-in. In CI they come from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, all three required. The script records when they expire, if it knows, as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`. The chart never creates the Secret |
 | Private repository Secrets | The Secrets that `orchestration.privateRepositories` names, in `kagent`, key `authorization`, value `Basic ` and the base64 of `x-access-token:<token>`. The operator creates them. The chart never creates one. See [`private-repos.md`](private-repos.md) |
 | Deployment file | `$DRYDOCK_VALUES`: 1 to 16 absolute paths separated by `:`, read under every selection. Unset or empty means no file, except under `bedrock`, which falls back to `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored). The script prints the files it applies. They go to Helm as `-f` after the profile files, in the order written, and the last wins. Each must be an absolute path, a regular file that is yours, not a link, and not writable by its group or others. Under a selection that names `bedrock`, every file must also be outside the repository and every git work tree. Under the others, a file inside a work tree, this repository included, is accepted if git tracks it there as a regular file (modified is fine), and an untracked or ignored file there is refused. A comma in a path is refused, because Helm's `-f` would split it. Outside `bedrock`, the file checks run right after the list is split, before any tool or keyring read. A selection that names `openrouter` with no file exits 2 before the keyring. See [`deployment.md`](deployment.md), [`openrouter.md`](openrouter.md#use-your-own-deployment-file) and the tracked example `examples/openrouter-deployment.yaml`, which nothing reads unless you pass it. `bedrock,openrouter` follows the `bedrock` rule, so its files may also carry `providers.openrouter` keys |
+| Saved selection | `<your home directory>/.config/drydock/apply.env`, read only when `hack/profile.sh` gets no selection, as under `make apply`: `INFERENCE_PROFILE=<selection>` and, when there are deployment files, `DRYDOCK_VALUES=<paths>`. It is data, never sourced. The file and its directory must be yours, not links, not writable by your group or others, and the directory outside the repository. A `DRYDOCK_VALUES` set beside it is refused. See [`deployment.md`](deployment.md#apply-with-one-command) |
 | Mock Bedrock routes | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE), `POST /model/<id>/converse` (JSON) and `POST /model/<id>/converse-stream` (AWS's binary event stream). Each verifies the SigV4 signature, the session token's expiry and the models the session allows, and refuses with 403 and an AWS-shaped body ([`docs/bedrock.md`](bedrock.md#what-is-proved-where)). They accept only credentials the test suite issues. The Messages route answers 400 to a request with no `max_tokens`, or whose tool calls and results do not pair up, as Anthropic's API does. `/stats` counts them under `bedrock`, apart from `chat_completions`: `bedrock.messages` for the Messages route and `bedrock.converse`, left out until the first one, for the other two. The other `bedrock` keys cover all three. `bedrock.rejected` counts the refusals and `bedrock.rejections` counts them by AWS error type. `bedrock.last` also records the latest request's `thinking.type` as `thinking`, its `output_config.effort` as `effort`, and `budget_tokens: true` when `thinking.budget_tokens` arrived (on Converse, inside `additionalModelRequestFields`). Each is left out when absent or of another JSON type |
 | Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted). It requires exactly one `Authorization` header, with a fixed placeholder bearer value. It answers 400 to `"plugins": null`, as OpenRouter does. Any other path under `/api/v1/` gets a 404, counted as `other_paths`. It records no header value and no message content. `/stats` counts the route under `openrouter`, apart from `chat_completions`. The counts are: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as JSON `null` or an empty array), and whether `tools` arrived. It also records the `reasoning_effort` string of the latest request, as `reasoning_effort` in `openrouter.last`. The field is left out when the key is absent, empty or not a string. It records the `effort` of a `reasoning` object the same way, as `reasoning` |
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
@@ -192,8 +194,8 @@ slugs, and moves `sample` if it wants to: the example moves it onto `deepseek-v4
 `make task` answers through OpenRouter. The profile files hold disjoint keys, so the order in which the
 script passes them does not matter.
 
-`make profile` applies exactly what the run declares, apart from the two carried keys (see "The drydock
-chart" below), so a switch away leaves no OpenRouter model:
+An apply (`make apply` or `make profile`) takes exactly what the run declares, apart from the two carried keys
+(see "The drydock chart" below), so a switch away leaves no OpenRouter model:
 nothing in the new run's files declares one. The script has no removal code. A deployment file
 that serves a model through a provider type the selection does not name (an OpenRouter model under `mock`
 or `anthropic`, for example) is refused before any change and before the keyring: by the chart's schema
@@ -331,7 +333,8 @@ then OpenRouter. Each Secret takes one call of `put-secret.sh` (or `put-aws-secr
 calls finish before Helm runs. `profile.sh` never holds a key. Each helper reads its own key and
 pipes it to kubectl on stdin. Off CI a key Secret that is already in the cluster is kept: the script looks it
 up by name before it touches the keyring, and reads a key only when its Secret is missing. `--rotate-keys`,
-before the selection, reads and stores every key of the selection; `make profile` has no such flag. CI stores
+before the selection, reads and stores every key of the selection (with no selection, of the saved one); neither
+`make apply` nor `make profile` has such a flag. CI stores
 every key on every run, and the Bedrock credentials are made on every run. For example, `anthropic,openrouter`
 with neither Secret shows two macOS keychain prompts. Before the first read, the script prints one line that
 names the keys and the number of prompts to expect.
@@ -706,7 +709,12 @@ API CRDs are still installed by their own scripts before the chart.
   `hack/profile.sh` creates it first, and also creates the Secret of each live backend the selection
   names (`anthropic-api-key`, `openrouter-api-key`): off CI only when that Secret is absent, or with
   `--rotate-keys`. Objects in `kagent` name that namespace literally.
-- **Install.** `make profile` runs
+- **Inputs.** `make profile` passes `$INFERENCE_PROFILE` (`mock` by default) to `hack/profile.sh`, and the
+  deployment files come from `DRYDOCK_VALUES`. `make apply` passes no selection, so the script reads both from
+  [`apply.env`](deployment.md#apply-with-one-command). It exits 2 before any tool, keyring or cluster call when
+  that file is missing or malformed, or when `DRYDOCK_VALUES` is set beside it, and `make` refuses an
+  `INFERENCE_PROFILE` given to `make apply`.
+- **Install.** The script runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
   --force-conflicts --reset-values -f <carry> -f charts/drydock/profiles/<name>.yaml`. `<carry>` is a
   private file that holds only `orchestration` (without `decisionModel` and `privateRepositories`) and
@@ -730,8 +738,10 @@ API CRDs are still installed by their own scripts before the chart.
   not declare, naming the `kubectl delete` command. Then it waits for
   the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
   generation. It refuses a data-plane Service that is not `ClusterIP` or that sets `externalIPs`.
-  Last, it waits for the model conditions and, when the run declares the agent `sample`, for
-  `agent/sample`. `--force-conflicts` makes the
+  Then it waits for the model conditions and, when the orchestration gateway is installed, for the rollout of
+  `orchestration-filter`. Last, it waits for every declared agent to be `Ready`, up to 10 minutes; it names
+  those that are not and exits 1, and otherwise prints which agents callers can reach and how to call them, or
+  that the gateway is not installed. `--force-conflicts` makes the
   chart the source of truth, so a re-run reverts out-of-band edits. `--reset-values` makes the run the
   source of truth for the values too. The script reports a missing CRD by name
   before Helm runs. It awaits `mock-llm` only when a model is served by the mock (`mock`, and

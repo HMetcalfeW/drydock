@@ -37,9 +37,9 @@ release's values for this one command, so the inference profile and other settin
   -f charts/drydock/personas/triage.yaml
 ```
 
-This install lasts only until the next `make profile`, which applies exactly the files of its own run
-and drops a persona that none of them holds. To keep the Agent, list the persona file in
-`DRYDOCK_VALUES`, before your deployment file if you have one, so that your file can rebind it
+This install lasts only until the next `make apply` or `make profile` that does not list the persona file: an
+apply takes exactly the files of its own run and drops a persona that none of them holds. To keep the Agent, list
+the persona file in `DRYDOCK_VALUES`, before your deployment file if you have one, so that your file can rebind it
 ([`deployment.md`](deployment.md#use-a-shipped-persona)):
 
 ```sh

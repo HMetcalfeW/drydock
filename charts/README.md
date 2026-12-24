@@ -1,6 +1,6 @@
 # charts
 
-This folder holds drydock's Helm chart and the Go tests that render it. `make profile` installs the chart. CI and `make test` run the tests.
+This folder holds drydock's Helm chart and the Go tests that render it. `make apply` and `make profile` install the chart. CI and `make test` run the tests.
 
 Work here when you change a template, a value, the values schema, or a profile or persona overlay. The chart's own README lists what it installs: [`drydock/README.md`](drydock/README.md).
 

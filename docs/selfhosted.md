@@ -164,7 +164,8 @@ make task TASK="Say hello"
 
 A reply that starts with `DRYDOCK-MOCK-OK` came from the mock, not from your server.
 
-- Pass the file on every later `make profile`. Without it the self-hosted models are removed.
+- Pass the file on every later `make profile`, or list it in `apply.env` and use
+  [`make apply`](deployment.md#apply-with-one-command). A run without it removes the self-hosted models.
 - Every [selection](deployment.md#choose-a-profile) accepts a self-hosted model, so it can also sit beside
   `anthropic` or `openrouter` when only some agents should use your server. Under `mock` the script refuses a file
   that serves any model through Anthropic, Bedrock or OpenRouter.

@@ -1,10 +1,10 @@
 # Write your deployment file
 
 A deployment file is where you say which models, hosts, reasoning levels and personas your drydock uses.
-It is a plain Helm values file. You pass it to `make profile` with `DRYDOCK_VALUES`, and you never edit the
-chart or a script to change a choice. This page shows how to choose a profile, pick your own OpenRouter models,
-set a reasoning level, define a persona, use a shipped persona and move it to another model. To use
-a model server that you run, read [`selfhosted.md`](selfhosted.md).
+It is a plain Helm values file. You name it once and run [`make apply`](#apply-with-one-command), or pass it to
+`make profile` with `DRYDOCK_VALUES`, and you never edit the chart or a script to change a choice. This page shows
+how to choose a profile, pick your own OpenRouter models, set a reasoning level, define a persona, use a shipped
+persona and move it to another model. To use a model server that you run, read [`selfhosted.md`](selfhosted.md).
 
 ## The three layers
 
@@ -18,8 +18,8 @@ drydock keeps three kinds of values apart. A later layer wins over an earlier on
 | A profile | `charts/drydock/profiles/<name>.yaml` | provider wiring for one backend, and nothing an operator would choose differently | `openrouter.yaml` declares the provider type `openrouter` and the Secret `openrouter-api-key`. It names no host and no model |
 | Your deployment file | the file or files `DRYDOCK_VALUES` names | your choices: hosts, slugs, models, reasoning levels, agents, further names the gateway admits, inference timeouts | `models.deepseek-v4-pro: {provider: openrouter, reasoningEffort: xhigh}` |
 
-`make profile INFERENCE_PROFILE=<selection>` applies the chart defaults, then the profile files of the
-selection, then your files in the order you wrote them. Helm merges maps and replaces lists, so the last
+`make apply`, or `make profile INFERENCE_PROFILE=<selection>`, applies the chart defaults, then the profile files
+of the selection, then your files in the order you wrote them. Helm merges maps and replaces lists, so the last
 file that sets a key wins. The profile files hold disjoint keys, so their order does not matter. The
 release holds exactly those files and nothing else, apart from the two keys `orchestration` and
 `subscription`, which `make orchestration` and `make subscription-image` own and `make profile` carries
@@ -31,12 +31,53 @@ A persona is an `agents.<name>` entry. It says what the agent is (a description,
 and whether it takes a repository) and, in `models[].use`, which model it runs on. All but the last belong
 to the persona. The binding is yours: your deployment file decides which model it names.
 
-Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
+Nothing reads a deployment file unless you pass it or name it in `apply.env`, and no script, test or chart path reads
 [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) by default. It holds the
 maintainers' own OpenRouter choices: 13 hosts, 9 model slugs, 8 chat models, `xhigh` on four of them,
 `high` on Opus, the decision model `jev-1-14`, `sample` on `deepseek-v4-1-flash` and a gateway retry for
 refused model calls (`inference.retry`, see [`resilience.md`](resilience.md#refused-model-calls)). It is one
 deployment, not a default.
+
+## Apply with one command
+
+`make apply` applies the selection and the deployment files that you saved once. It reads them from
+`~/.config/drydock/apply.env`. Write that file once:
+
+```sh
+install -d -m 700 ~/.config/drydock
+printf 'INFERENCE_PROFILE=mock\nDRYDOCK_VALUES=%s\n' "$HOME/.config/drydock/deployment.yaml" \
+  > ~/.config/drydock/apply.env
+chmod 600 ~/.config/drydock/apply.env
+```
+
+Then run `make apply`, and run it again after every edit of your files.
+
+- `INFERENCE_PROFILE` is required: one of the selections under [Choose a profile](#choose-a-profile).
+- `DRYDOCK_VALUES` is optional: the absolute paths of your deployment files, separated by `:`, in the order they
+  apply. Leave the line out when you have no file. Under a selection that names `bedrock`, leaving it out reads
+  the [private file](bedrock.md#the-private-file) at its default path.
+- The file is data and is never run as shell: write no quotes, `~` or `$HOME`. Empty lines and lines that start
+  with `#` are skipped.
+- The files it lists pass the same checks as with `make profile`.
+
+A run ends once every declared agent is ready, and the orchestration gateway's filter where the gateway is
+installed. It then prints which agents callers can reach and how to call them, or says that the gateway is not installed. It keeps a key Secret
+that the cluster already has. To rotate the keys of your saved selection, run `hack/profile.sh --rotate-keys`.
+
+`make profile` and `make up` never read `apply.env`. Use `make profile` for a one-off selection: it takes
+`INFERENCE_PROFILE` (`mock` when you give none) and `DRYDOCK_VALUES` from the command. A run without your files
+removes their agents and models until the next `make apply`.
+
+`make apply` refuses the following, and changes nothing when it does:
+
+| It refuses | What to do |
+|---|---|
+| there is no `apply.env` | write it, as above |
+| `DRYDOCK_VALUES` or `INFERENCE_PROFILE` set in your shell or on the command line | `unset` it, or run `make profile` with it |
+| the file or its directory is a link, is not yours, or is writable by your group or by others | make both your own, then `chmod 700` the directory and `chmod 600` the file |
+| a line that is not one of the two keys, an empty line or a `#` comment, or a key written twice | fix the line: the message gives its number and never its content |
+| no `INFERENCE_PROFILE` line, or a value that is not a selection | write one |
+| a `DRYDOCK_VALUES` that is empty, relative, quoted or starts with `~` or `$HOME` | write full paths, or leave the line out |
 
 ## Choose a profile
 
@@ -67,22 +108,27 @@ make task TASK="Say hello"                 # billed; no prompt, the token comes 
   limit with Anthropic first.
 - On macOS the key is stored with no trusted application, so every read shows a keychain prompt. Click Allow,
   never Always Allow. Deny a prompt that appears when you did not just apply a profile.
+- To keep this selection, write `INFERENCE_PROFILE=anthropic` in [`apply.env`](#apply-with-one-command) and run
+  `make apply` from then on.
 - Off CI the key is read only while the cluster has no Secret `anthropic-api-key`. A later apply keeps the
   Secret, prints one line that names it and reads nothing. The same holds for `openrouter-api-key`.
 - An apply checks only that the Secret exists, not that the key in it works. A wrong, expired or revoked key
   goes unnoticed until a model call fails.
-- To replace a key, run `hack/secret.sh set ANTHROPIC_API_KEY`, then `hack/profile.sh --rotate-keys anthropic`
-  with your usual selection and the same `DRYDOCK_*` settings as your applies. `make profile` has no such flag,
-  so it does not pick up a key that changed only in the keyring. Revoking a key at the provider and changing it
-  in the keyring does not change the copy in the cluster; the rotate command does.
+- To replace a key, run `hack/secret.sh set ANTHROPIC_API_KEY`, then `hack/profile.sh --rotate-keys`, which reads
+  your selection and files from `apply.env`. Without that file, give your usual selection, as
+  `hack/profile.sh --rotate-keys anthropic`, with the same `DRYDOCK_*` settings as your applies. Neither
+  `make apply` nor `make profile` has such a flag, so they do not pick up a key that changed only in the keyring.
+  Revoking a key at the provider and changing it in the keyring does not change the copy in the cluster; the
+  rotate command does.
 - Before you revoke the old key, send one request with the new one, and check with the provider that the new
   key served it. drydock tests only for Bedrock that a running gateway takes up a replaced Secret without a
   restart.
-- With no key stored and no Secret in the cluster, `make profile` exits 2 and prints the store command. A key
+- With no key stored and no Secret in the cluster, the apply fails and prints the store command. A key
   exported in your shell is ignored, with a warning.
 - Claude Opus 5.6 needs 30-day data retention. If your organization cannot use it,
   [keep `claude-opus-5-5`](#keep-claude-opus-5-5).
-- `make profile INFERENCE_PROFILE=mock` goes back to the mock.
+- `make profile INFERENCE_PROFILE=mock` goes back to the mock for that one run. To stay there, change the line in
+  `apply.env`.
 - This check is manual. CI never calls Anthropic.
 
 ## A server that nobody sits at
@@ -117,8 +163,9 @@ the prompt shows on the screen.
 ```
 
 The key is in no argument, exported variable, shell history or file. On a cluster that is not drydock's kind
-cluster, use your own kubeconfig and context in `pinned_kubectl`. Then apply as usual, for example
-`make profile INFERENCE_PROFILE=anthropic`, with your `DRYDOCK_VALUES` if you have a deployment file.
+cluster, use your own kubeconfig and context in `pinned_kubectl`. Then write [`apply.env`](#apply-with-one-command),
+with `INFERENCE_PROFILE=anthropic` and your deployment files if you have any, and run `make apply`. That is the
+everyday command on the server.
 
 The block writes the same Secret as `profiles/secrets/k8s/put-secret.sh`: one entry, `Authorization`, whose
 value is the raw key with no `Bearer ` prefix, written by a server-side apply under kubectl's default field
@@ -143,12 +190,19 @@ that a running gateway takes up a replaced Secret without a restart.
 
 2. Edit it, as the next sections describe. Keep the hosts, slugs and models you want, and delete the rest.
 
-3. Apply it for that one command. Do not export the variable, because every later `make profile` would
-   read it:
+3. Name it in [`apply.env`](#apply-with-one-command) and apply it:
 
    ```sh
-   DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml make profile INFERENCE_PROFILE=openrouter
+   printf 'INFERENCE_PROFILE=openrouter\nDRYDOCK_VALUES=%s\n' "$HOME/.config/drydock/deployment.yaml" \
+     > ~/.config/drydock/apply.env
+   chmod 600 ~/.config/drydock/apply.env
+   make apply
    ```
+
+   Run `make apply` again after every edit. For a one-off run, give both on the command line instead:
+   `DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml make profile INFERENCE_PROFILE=openrouter`. Do not
+   export either variable in your shell profile: `make apply` refuses to run with one set, and every
+   `make profile` and `make up` would read it.
 
 The `openrouter` profile declares no host and no model, so a selection that names `openrouter` with no
 deployment file exits 2 before it reads the keyring. See [Errors](openrouter.md#errors).
@@ -310,8 +364,14 @@ To hold an agent back, do not declare it:
     sample: null
   ```
 
+  An `agents:` line with nothing under it drops every agent of the files listed before it. It also removes
+  `sample`, unless a later file declares agents. `agents: {}` removes nothing.
+
 - An agent that a file of yours declares is dropped by leaving that file out of `DRYDOCK_VALUES`, or by
   deleting the agent's block. A later file cannot set it to `null`: Helm refuses that.
+
+`hack/task.sh` and `make task` use `sample` when no `--agent` is given. After you remove `sample`, name an agent
+with `hack/task.sh --agent <name>`; `make task` cannot name one.
 
 `orchestration.allowedAgents` is optional. It only adds names that your values do not declare:
 `subscription-probe` ([subscription mode](subscription.md)) or an Agent that you applied by hand. Leaving a
@@ -333,7 +393,9 @@ both listed and declared counts once. A run that names none, or more than 31, is
 `make orchestration` writes its default list only when the release holds no list, and leaves one it finds.
 The default list is `e2e-claude-sonnet-5-5` and `e2e-claude-haiku-5-5`, the Agents that the end-to-end tests
 apply by hand. A listed name counts toward the 31 whether or not your values declare it.
-After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
+
+`make apply` ends once every declared agent is Ready, and `hack/task.sh --agent release-notes "..."` then reaches
+it.
 
 ## The largest repository of a workspace run
 
@@ -517,8 +579,11 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/de
   make profile INFERENCE_PROFILE=anthropic
 ```
 
+To keep them, put the same list on the `DRYDOCK_VALUES` line of [`apply.env`](#apply-with-one-command), with full
+paths, and run `make apply`.
+
 A persona is in the files of the run or it is not installed. A hand-run `helm upgrade -f` lasts only until
-the next `make profile`. With the orchestration gateway on, every persona that you install is callable
+the next `make apply` or `make profile`. With the orchestration gateway on, every persona that you install is callable
 ([Admit it](#admit-it)).
 
 ## Rebind a shipped persona
@@ -592,9 +657,18 @@ that the release declares and the list does not name:
 
 To keep one of them from callers, stop declaring it ([Admit it](#admit-it)).
 
+A release that `make orchestration` set up with an earlier version carries a list of 15 names, and they count
+toward the limit of 31. If a run is refused for that, write a short `orchestration.allowedAgents` list in your
+deployment file, with only names that your values do not declare. Your list replaces the carried one. Deleting
+the key does not drop a carried list. The list cannot be empty: with no such name, list one agent that you
+declare, which counts once.
+
+The first apply after this upgrade restarts the orchestration gateway once and ends open connections to it, such
+as a running `make orchestrator`. Start it again.
+
 ### The Claude names set an output limit
 
-After the next `make profile`, agents on `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` ask for up
+After the next apply, agents on `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` ask for up
 to 32000 output tokens ([Set the output limit of a model](#set-the-output-limit-of-a-model)). Behind Anthropic or
 Bedrock the limit was the gateway's 4096 before; behind another provider they stated none. That can raise the cost
 of a call, and on Bedrock the limit counts against your quota.
