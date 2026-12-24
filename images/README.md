@@ -11,6 +11,40 @@ describes. Each base image is pinned by digest.
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
 | [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | kagent's `golang-adk` image |
 
+## Signed releases
+
+The repository owner runs **release images** from the Actions tab on reviewed `main` after CI passes
+for that commit. Each job builds and pushes one image for `linux/amd64` and `linux/arm64` under its
+`sha-<commit>` tag, then signs and verifies the digest returned by the build.
+
+- `ghcr.io/hmetcalfew/drydock/mock-llm`
+- `ghcr.io/hmetcalfew/drydock/orchestration-filter`
+- `ghcr.io/hmetcalfew/drydock/snapshot-store`
+
+The workflow uses its GitHub token to publish. New GHCR packages start private. For existing
+packages, grant this repository write access in the package's Actions settings. Give consumers
+read access or make the packages public for anonymous pulls. Cosign uses the workflow's GitHub
+OIDC identity for keyless signing and records signing information in Sigstore's public
+transparency log, even when the package is private.
+[GHCR package access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry),
+[Sigstore transparency log](https://docs.sigstore.dev/logging/overview/).
+
+A failed job may leave an unsigned upload. After all three jobs succeed, share the
+`repository@sha256:<digest>` references from their summaries. A tag can move after publication.
+
+For a private package, sign in to `ghcr.io` with read access first. With Cosign 3 installed, set
+`image` to the full digest reference from the run summary. The pull runs only after verification
+of that same reference succeeds.
+
+```sh
+image='ghcr.io/hmetcalfew/drydock/mock-llm@sha256:<digest-from-run-summary>'
+cosign verify \
+  --certificate-identity 'https://github.com/HMetcalfeW/drydock/.github/workflows/release-images.yml@refs/heads/main' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  "$image" &&
+  docker pull "$image"
+```
+
 ## claude-subscription
 
 The image for opt-in Claude subscription mode. It adds a wrapper at `/usr/local/sbin/claude`, which runs
