@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# Usage: profile.sh [--rotate-keys] mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter
+# Usage: profile.sh [--rotate-keys] [mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter]
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
 # the run no longer renders, so switching to anthropic removes mock-llm.
@@ -10,6 +10,16 @@
 # the mock's. Refused with exit 2, before the keyring, a values file or the cluster is touched: anything
 # outside [a-z,], an unknown, repeated or empty name (the usage line), two Claude backends, and
 # mock,openrouter (openrouter alone is that state).
+# With no selection (make apply) the run takes it, and the list of deployment files, from <your home
+# directory>/.config/drydock/apply.env (the home directory of the password database; XDG_CONFIG_HOME is ignored), and
+# then goes on as if the two had been given. The file is data and is never sourced: INFERENCE_PROFILE=<selection>
+# (required) and DRYDOCK_VALUES=<absolute paths separated by ':'> (optional), each at most once, no quotes and no ~.
+# As in install/versions.env, an empty line and a line that starts with # are skipped, and any other line is refused,
+# a line of spaces, an indented comment and a carriage return included. The file and its directory must be yours, not
+# links, not writable by your group or by others, and the directory outside the repository, as for aws.tfvars. A
+# DRYDOCK_VALUES set in the environment is then refused: two sources for one list is how a wrong file gets applied
+# (an empty one is unset, as everywhere here). Every refusal is exit 2, before a tool, the keyring or the cluster,
+# and no message shows the content of a line. With a selection the file is not looked at.
 # The apply is stateless: the release holds exactly what this run declares (the chart defaults, the profile
 # files and the deployment files, helm upgrade --reset-values), and nothing else, so a model or an agent left
 # out of the files is gone at the next run and nothing of an earlier profile survives a switch. Two keys belong
@@ -114,23 +124,101 @@ withhold_from_children AWS_PROFILE
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
   echo "  --rotate-keys before the selection reads every key of the selection from the keyring and stores it, also when its Secret exists" >&2
+  echo "  with no selection, the selection and DRYDOCK_VALUES come from $SAVED_APPLY" >&2
   exit 2
+}
+
+# The saved selection, as the messages name it: never the real home directory.
+# shellcheck disable=SC2088 # text for a person, not a path to expand
+SAVED_APPLY='~/.config/drydock/apply.env'
+SELECTIONS="mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter"
+
+# refuse_saved MESSAGE: apply.env cannot be used. MESSAGE never holds anything read from the file.
+refuse_saved() {
+  log "error: $1"
+  exit 2
+}
+
+# read_saved_apply: sets selection, and DRYDOCK_VALUES when the file has that line, from apply.env (see the header),
+# or exits 2. The selection is judged with the argument's, below; the paths of the list pass the checks of every
+# DRYDOCK_VALUES there too.
+read_saved_apply() {
+  local dir="$REAL_HOME/.config/drydock" file path shown problem physical line number=0 have_selection=0 have_values=0
+  local paths='^/[^:]*(:/[^:]*)*$'
+  file="$dir/apply.env"
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    log "error: $SAVED_APPLY does not exist, and with no selection the run reads it. Write these two lines there (the second only if you have deployment files), or give a selection:"
+    printf '  %s\n' "INFERENCE_PROFILE=<$SELECTIONS>" "DRYDOCK_VALUES=<absolute paths of your deployment files, separated by ':'>" >&2
+    usage
+  fi
+  for path in "$dir" "$file"; do
+    shown="$SAVED_APPLY"
+    [ "$path" = "$file" ] || shown="${SAVED_APPLY%/*}"
+    if problem="$(private_path_problem "$path")"; then
+      refuse_saved "$shown $problem; the file and its directory must be yours, not links, not writable by your group or by others"
+    fi
+  done
+  [ -f "$file" ] || refuse_saved "$SAVED_APPLY is not a regular file"
+  physical="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse_saved "cannot resolve ${SAVED_APPLY%/*}"
+  tmpdir_ok "$physical" || refuse_saved "${SAVED_APPLY%/*} is not a directory you own outside the repository"
+  while IFS= read -r line || [ -n "$line" ]; do
+    number=$((number + 1))
+    case "$line" in
+      "" | "#"*) continue ;;
+      *[[:cntrl:]]*) ;;
+      INFERENCE_PROFILE=*)
+        [ "$have_selection" = 0 ] || refuse_saved "$SAVED_APPLY line $number repeats INFERENCE_PROFILE; write it once"
+        have_selection=1
+        selection="${line#*=}"
+        continue
+        ;;
+      DRYDOCK_VALUES=*)
+        [ "$have_values" = 0 ] || refuse_saved "$SAVED_APPLY line $number repeats DRYDOCK_VALUES; write it once, with ':' between the paths"
+        have_values=1
+        [[ "${line#*=}" =~ $paths ]] ||
+          refuse_saved "$SAVED_APPLY line $number: DRYDOCK_VALUES must be absolute paths separated by ':' (no quotes, ~ or \$HOME); leave the line out when there is no deployment file"
+        DRYDOCK_VALUES="${line#*=}"
+        continue
+        ;;
+    esac
+    refuse_saved "$SAVED_APPLY line $number is not INFERENCE_PROFILE=..., DRYDOCK_VALUES=..., a blank line or a # comment"
+  done <"$file"
+  [ "$have_selection" = 1 ] || refuse_saved "$SAVED_APPLY has no INFERENCE_PROFILE line; add INFERENCE_PROFILE=<$SELECTIONS>"
+}
+
+# bad_selection: the selection is outside the closed pattern. From apply.env it is named as that, without its value.
+bad_selection() {
+  [ "$saved" = 0 ] || refuse_saved "INFERENCE_PROFILE in $SAVED_APPLY is not a selection; write one of $SELECTIONS"
+  usage
 }
 
 # The selection is checked against a closed pattern before it is split: only lowercase letters and commas,
 # no empty element (a leading, trailing or doubled comma), then each name is one of the four and none repeats.
 # What follows is read from three facts only: the Claude backend ($claude, mock when none is named, and
 # $claude_named), and $openrouter. No part of the argument reaches Helm except as one of four fixed file names.
-# The one flag is --rotate-keys, and only before the selection: anything else is the usage line.
+# The one flag is --rotate-keys, and only before the selection: anything else is the usage line. With no selection
+# argument (saved=1) it is read from apply.env, and then checked the same way.
 rotate_keys=0
 if [ "${1-}" = --rotate-keys ]; then
   rotate_keys=1
   shift
 fi
-[ "$#" -eq 1 ] || usage
-selection="$1"
+saved=0
+selection=""
+case "$#" in
+  0)
+    saved=1
+    if [ -n "${DRYDOCK_VALUES-}" ]; then
+      log "error: DRYDOCK_VALUES is set and no selection is given: with no selection the deployment files come from $SAVED_APPLY alone; unset DRYDOCK_VALUES, or give the selection as the argument"
+      usage
+    fi
+    read_saved_apply
+    ;;
+  1) selection="$1" ;;
+  *) usage ;;
+esac
 case "$selection" in
-  "" | *[!a-z,]* | ,* | *, | *,,*) usage ;;
+  "" | *[!a-z,]* | ,* | *, | *,,*) bad_selection ;;
 esac
 seen=","
 rest="$selection,"
@@ -139,9 +227,9 @@ while [ -n "$rest" ]; do
   rest="${rest#*,}"
   case "$name" in
     mock | anthropic | bedrock | openrouter) ;;
-    *) usage ;;
+    *) bad_selection ;;
   esac
-  case "$seen" in *",$name,"*) usage ;; esac
+  case "$seen" in *",$name,"*) bad_selection ;; esac
   seen="$seen$name,"
 done
 unset name rest
@@ -175,6 +263,7 @@ fi
 profile=""
 [ "$claude_named" = 0 ] || profile="$claude"
 [ "$openrouter" = 0 ] || profile="${profile:+$profile,}openrouter"
+[ "$saved" = 0 ] || log "no selection was given: applying selection $profile, from $SAVED_APPLY"
 # A combination is a Claude backend named together with openrouter: the selections that need two keys.
 combination=0
 if [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
@@ -810,11 +899,14 @@ store_failed() {
   exit "$2"
 }
 
-# A kept Secret is never skipped silently: one line for each, with the way to replace its key.
+# A kept Secret is never skipped silently: one line for each, with the way to replace its key. A run that read
+# apply.env is repeated with no selection: with one, its deployment files would be left out.
+rotate="$profile"
+[ "$saved" = 0 ] || rotate="with no selection, so that $SAVED_APPLY is read again, and"
 for name in $kept_keys; do
-  log "keeping the existing Secret ${name#*:} in $ns: ${name%%:*} is not read from the keyring. To replace the key, store the new one with hack/secret.sh set ${name%%:*}, then run hack/profile.sh --rotate-keys $profile with the same DRYDOCK_* settings as this run (on a server that nobody sits at, see docs/deployment.md)"
+  log "keeping the existing Secret ${name#*:} in $ns: ${name%%:*} is not read from the keyring. To replace the key, store the new one with hack/secret.sh set ${name%%:*}, then run hack/profile.sh --rotate-keys $rotate with the same DRYDOCK_* settings as this run (on a server that nobody sits at, see docs/deployment.md)"
 done
-unset name
+unset name rotate
 
 # Off CI each key is one read of the keyring, and on macOS one keychain prompt that looks like the others:
 # say which keys are read, in order, and how many prompts to expect, so a further one is known to be one to deny.

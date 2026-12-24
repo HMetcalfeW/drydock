@@ -10,13 +10,13 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 # make hands its whole environment to every recipe, and most recipes run unverified tools by name on
 # the .bin-first PATH. A secret the caller set (ANTHROPIC_API_KEY, the AWS session variables) is
 # therefore removed from a recipe's environment by hack/make-shell.sh, unless the recipe is one of the
-# two targets below that read one, each a single path-qualified script that re-executes itself under
+# targets below that read one, each a single path-qualified script that re-executes itself under
 # env -i. This is a file assignment, so a DRYDOCK_SECRET_RECIPE in the caller's environment does not
 # enable it for any other target.
 export DRYDOCK_SECRET_RECIPE :=
-profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
+profile apply bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
 export DRYDOCK_EXISTING_ADMIN_RECIPE :=
-cluster-check install gateway profile diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
+cluster-check install gateway profile apply diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
 .DEFAULT_GOAL := help
 
 # Parse-time GNU Make 3.81 guards run before hack/make-shell.sh or any prerequisite.
@@ -91,7 +91,7 @@ TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.ku
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
+.PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile apply orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
 	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift check-latest-pins e2e diag ci-prep
 
 help: ## List the available targets
@@ -140,6 +140,9 @@ subscription-image: ## Opt-in Claude subscription mode: build the wrapper image,
 
 profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock|openrouter, or anthropic,openrouter; default mock)
 	hack/profile.sh "$$INFERENCE_PROFILE"
+
+apply: ## Install the drydock chart with the selection and deployment files saved in ~/.config/drydock/apply.env
+	hack/profile.sh
 
 orchestration: ## Install the private orchestration gateway on kind (filter and snapshot store images, DNS line, TLS Secret, chart values); part of make up
 	hack/local-gateway.sh

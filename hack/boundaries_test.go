@@ -259,7 +259,7 @@ func TestMakeWithholdsGatewayBearers(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), dump, 0o700)
 	bearers := []string{"DRYDOCK_GATEWAY_TOKEN=g-canary", "DRYDOCK_GATEWAY_OTHER_TOKEN=h-canary"}
-	for _, target := range []string{"cluster", "profile"} {
+	for _, target := range []string{"cluster", "profile", "apply"} {
 		res := f.makeWithEnv(t, bearers, target)
 		require.Equal(t, 0, res.code, res.stderr)
 	}
@@ -406,7 +406,7 @@ func TestMakeImageLoadBuildsHostArchOnly(t *testing.T) {
 
 // secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
 // path-qualified script: a bare command name would resolve on the .bin-first PATH.
-var secretTargets = []string{"cluster-check", "install", "gateway", "metrics-server", "diag", "profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
+var secretTargets = []string{"cluster-check", "install", "gateway", "metrics-server", "diag", "profile", "apply", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
 	"orchestrator-config", "subscription-image", "aws-plan", "aws-plan-destroy", "aws-up", "aws-down"}
 
 // taskGuard is the one builtin line the task recipe runs before its script.
@@ -429,14 +429,14 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 			assert.Positive(t, lines, target)
 		})
 	}
-	t.Run("only profile and bedrock-credentials keep the secrets of the caller", func(t *testing.T) {
+	t.Run("only profile, apply and bedrock-credentials keep the secrets of the caller", func(t *testing.T) {
 		var marked [][]string
 		for _, line := range strings.Split(readRepoFile(t, "Makefile"), "\n") {
 			if targets, ok := strings.CutSuffix(line, ": export DRYDOCK_SECRET_RECIPE := 1"); ok {
 				marked = append(marked, strings.Fields(targets))
 			}
 		}
-		assert.Equal(t, [][]string{{"profile", "bedrock-credentials"}}, marked)
+		assert.Equal(t, [][]string{{"profile", "apply", "bedrock-credentials"}}, marked)
 	})
 	t.Run("only existing-admin targets keep DRYDOCK_KUBECONFIG and DRYDOCK_KAGENT_CONFIG", func(t *testing.T) {
 		makefile := readRepoFile(t, "Makefile")
@@ -447,7 +447,26 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 				marked = append(marked, strings.Fields(targets))
 			}
 		}
-		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag"}}, marked)
+		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "apply", "diag"}}, marked)
+	})
+	// apply takes its selection from ~/.config/drydock/apply.env: the recipe passes no argument, whatever
+	// INFERENCE_PROFILE says, on every platform profile runs on.
+	t.Run("apply runs profile.sh with no argument", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-n", "apply"},
+			{"-n", "apply", "INFERENCE_PROFILE=anthropic"},
+			{"-n", "apply", "DRYDOCK_PLATFORM=existing"},
+			{"-n", "apply", "DRYDOCK_PLATFORM=disposable"},
+		} {
+			res := makeFixture(t).make(t, args...)
+			require.Equal(t, 0, res.code, "%v: %s", args, res.stderr)
+			assert.Equal(t, "hack/profile.sh", strings.TrimSpace(res.stdout), "%v", args)
+		}
+	})
+	t.Run("help describes apply", func(t *testing.T) {
+		res := makeFixture(t).make(t, "help")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Regexp(t, `(?m)^  apply +Install the drydock chart with the selection and deployment files saved in ~/\.config/drydock/apply\.env$`, res.stdout)
 	})
 }
 
