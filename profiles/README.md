@@ -2,13 +2,13 @@
 
 This folder holds the helpers that write inference credentials into Kubernetes Secrets, and their tests. It does not hold the chart's profile overlays. Those are in [`charts/drydock/profiles/`](../charts/drydock/README.md#profiles). A profile overlay is provider wiring only (the provider type, the Secret a helper here writes, and for a Claude backend the three Claude names), and your own models, hosts, levels and agents go in a deployment file ([`docs/deployment.md`](../docs/deployment.md)).
 
-The chart never creates a Secret. It names one, and a helper here creates it before Helm runs. You do not run the helpers yourself in normal use. `hack/profile.sh` calls them.
+The chart never creates a Secret. It names one, and a helper here creates it before Helm runs, unless the run keeps one that is already there (see the table). You do not run the helpers yourself in normal use. `hack/profile.sh` calls them.
 
 ## Helpers
 
 | Script | Writes | Called by |
 |---|---|---|
-| `secrets/k8s/put-secret.sh NAMESPACE NAME KEY ENVVAR` | The Secret `NAME` with one key `KEY`, from the secret `ENVVAR`. Used for `anthropic-api-key` and `openrouter-api-key`, both with key `Authorization`. | `hack/profile.sh`, once for the Anthropic key and once for the OpenRouter key. |
+| `secrets/k8s/put-secret.sh NAMESPACE NAME KEY ENVVAR` | The Secret `NAME` with one key `KEY`, from the secret `ENVVAR`. Used for `anthropic-api-key` and `openrouter-api-key`, both with key `Authorization`. | `hack/profile.sh`, once for each of those two keys that the run stores: off CI a key whose Secret is missing, or every key of the selection with `--rotate-keys`; in CI every key of the selection. |
 | `secrets/k8s/put-aws-secret.sh NAMESPACE NAME` | The Secret `NAME` with the keys `accessKey`, `secretKey` and `sessionToken`, from `aws sts assume-role` on a workstation and from the AWS session variables in CI. It accepts only temporary credentials. | `hack/profile.sh bedrock`, and `make bedrock-credentials`. |
 
 `hack/profile.sh` runs the helpers after it creates the namespace and before `helm upgrade --install`. If a store fails, the run stops and the Helm release is unchanged.

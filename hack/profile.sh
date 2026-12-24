@@ -44,9 +44,10 @@
 # first checks that aws, the profile name and aws_account_id in <your home directory>/.config/drydock/aws.tfvars are
 # usable (bedrock_workstation_preflight), and exits 2 if not, before the keyring or the cluster is touched.
 # The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
-# Secret openrouter-api-key. It is wiring only: it declares no host and no model, so every selection that names
-# openrouter needs a deployment file, and with DRYDOCK_VALUES unset or empty exits 2 before any tool, the
-# keyring or the cluster. The message names the example deployment as a file to copy; this script never reads it.
+# Secret openrouter-api-key (off CI only as the keep rule below says). It is wiring only: it declares no host and no
+# model, so every selection that names openrouter needs a deployment file, and with DRYDOCK_VALUES unset or empty
+# exits 2 before any tool, the keyring or the cluster. The message names the example deployment as a file to copy;
+# this script never reads it.
 # It has no default path: a bedrock file in ~/.config/drydock must not be merged into it. Under
 # bedrock,openrouter the files serve both (bedrock's rules): bedrock's own default path, which that selection
 # must find (it is its private values file), is the deployment file openrouter needs.
@@ -61,18 +62,20 @@
 # endpoint the operator runs, declared in a deployment file) uses no key this script stores, so every selection takes
 # it, except on DRYDOCK_PLATFORM=disposable, which stays mock-only (exit 2). The script waits for the gateway to accept
 # such a model and never calls its endpoint; it logs one line that says so. The key Secret of a selfhosted provider that
-# serves a model is the operator's own, created out of band: each is looked up by its name alone (-o name, never its
-# data), after the dry run and before the Namespace. A missing one ends the run with exit 2 and one line for each
-# name, and a lookup that fails ends it too: nothing is changed. After the upgrade one check remains: an AgentgatewayModel in the namespace that
+# serves a model is the operator's own, created out of band: each is looked up by name with -o name (kubectl receives
+# the whole object and prints only the name, so this script never holds a value), after the dry run and before the
+# Namespace. A missing one ends the run with exit 2 and one line for each name, and a lookup that fails ends it too:
+# nothing is changed. After the upgrade one check remains: an AgentgatewayModel in the namespace that
 # the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
 # does are logged. Secrets are never deleted.
 # Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
 # put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. Off CI a key Secret (anthropic-api-key,
 # openrouter-api-key) that is already in the cluster is kept, so that an apply with nobody at the keychain (over SSH)
-# can run: before the keyring is looked at, each is looked up by its name alone (-o name, never its data), and for one
-# that exists there is no presence check, no read and no store, only a line that names it. A lookup that fails ends the
-# run with exit 1: nothing is changed. A leading --rotate-keys skips the lookups and reads and stores every key of the
+# can run: before the keyring is looked at, each is looked up by name with -o name (kubectl receives the whole object
+# and prints only the name, so this script never holds a value), and for one that exists there is no presence check,
+# no read and no store, only a line that names it. A lookup that fails ends the run with exit 1: nothing is changed.
+# A leading --rotate-keys skips the lookups and reads and stores every key of the
 # selection. CI makes no lookup and stores every key on every run, and so does every run for bedrock-credentials, which
 # expire. This script holds no value:
 # each store reads its key from the keyring, one read per key per run, so anthropic,openrouter with neither Secret makes
@@ -596,8 +599,9 @@ JQ="$(trusted_tool jq)"
 check_chart_files
 use_cluster_kubeconfig
 
-# secret_exists NAME: whether the Secret is in the cluster, asked by its name alone (-o name, never its data). A
-# lookup that fails ends the run: read as "absent" it would ask the keyring, and as "present" it would skip a store.
+# secret_exists NAME: whether the Secret is in the cluster, asked by name with -o name: kubectl receives the whole
+# object and prints only the name, so this script never holds a value. A lookup that fails ends the run: read as
+# "absent" it would ask the keyring, and as "present" it would skip a store.
 # Any answer but this Secret's own name counts as absent, which is the path that stores the key.
 secret_exists() {
   local found
@@ -808,7 +812,7 @@ store_failed() {
 
 # A kept Secret is never skipped silently: one line for each, with the way to replace its key.
 for name in $kept_keys; do
-  log "keeping the existing Secret ${name#*:} in $ns: ${name%%:*} is not read from the keyring. To replace the key, store the new one with hack/secret.sh set ${name%%:*}, then run hack/profile.sh --rotate-keys $profile with the same DRYDOCK_VALUES as this run"
+  log "keeping the existing Secret ${name#*:} in $ns: ${name%%:*} is not read from the keyring. To replace the key, store the new one with hack/secret.sh set ${name%%:*}, then run hack/profile.sh --rotate-keys $profile with the same DRYDOCK_* settings as this run (on a server that nobody sits at, see docs/deployment.md)"
 done
 unset name
 

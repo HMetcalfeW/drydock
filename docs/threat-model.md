@@ -76,7 +76,9 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 11. **Replace a provider key with `--rotate-keys`.** Off CI an apply keeps a key Secret that is already in the
     cluster. So revoking a key at the provider and changing it in the keyring does not change the copy in the
     cluster. Store the new key with `hack/secret.sh set`, then run `hack/profile.sh --rotate-keys` with your
-    usual selection and `DRYDOCK_VALUES`, which replaces that copy. `make profile` has no such flag.
+    usual selection and the same `DRYDOCK_*` settings as your applies, which replaces that copy. `make profile`
+    has no such flag. On a server that nobody sits at, see
+    [the by-hand way](deployment.md#a-server-that-nobody-sits-at).
 
 ## Words on this page
 

@@ -35,7 +35,7 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no Op
 - The key reaches the cluster only as a Secret that the gateway reads. No sandbox ever holds it.
 - The Secret `openrouter-api-key` in `drydock-inference`, key `Authorization`, holds the raw key. The
   gateway adds the `Bearer ` prefix. The chart only names the Secret. `hack/profile.sh` creates it from
-  your keyring.
+  your keyring when it is missing, and again with `--rotate-keys`. CI stores it on every run.
 - Each model has a drydock name (`deepseek-v4-1-flash`) and an OpenRouter slug
   (`deepseek/deepseek-v4.1-flash`), which your deployment file pairs under `providers.openrouter.modelIds`.
   Agents use the drydock name through a kagent `ModelConfig` of the same name, as with every other profile.
@@ -75,6 +75,8 @@ models, copy it outside the repository and edit the copy ([Edit your deployment 
 - Off CI the key is read only while the cluster has no Secret `openrouter-api-key`. A later apply keeps the
   Secret, prints one line that names it and reads nothing. To replace the key, see
   [Switching away](#switching-away).
+- An apply checks only that the Secret exists, not that the key in it works. A wrong, expired or revoked key
+  goes unnoticed until a model call fails.
 - A key exported in your shell is ignored, with a warning that names the variable. Only CI reads the
   environment.
 - With no key stored and no Secret in the cluster, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it
@@ -784,8 +786,10 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
   ```
 
 - To rotate the key, create a new one on openrouter.ai and run `hack/secret.sh set OPENROUTER_API_KEY`. Then
-  run `hack/profile.sh --rotate-keys openrouter` (or your pair), with `DRYDOCK_VALUES` naming your deployment
-  file, and revoke the old key. An apply keeps a Secret that exists, and `make profile` has no such flag.
+  run `hack/profile.sh --rotate-keys openrouter` (or your pair), with the same `DRYDOCK_*` settings as your
+  applies, `DRYDOCK_VALUES` among them. Before you revoke the old key, send one request with the new one, and
+  check on openrouter.ai that the new key served it: drydock tests only for Bedrock that a running gateway takes
+  up a replaced Secret without a restart. An apply keeps a Secret that exists, and `make profile` has no such flag.
   Revoking a key at the provider and changing it in the keyring does not change the copy in the cluster; the
   rotate command does. On a server that nobody sits at,
   [replace the Secret by hand](deployment.md#a-server-that-nobody-sits-at).
@@ -1001,7 +1005,7 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings. The slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
 | 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
 | 429 from OpenRouter, or a task that fails with `429 Too Many Requests` | usually a host's own rate limit, on every listed host that was tried. A new account can also meet OpenRouter's own limit of requests a minute on some paid models, whose message starts `Rate limit reached: new accounts are limited to` | read the message in the request on your OpenRouter Activity page. For a wait and another try, see [`resilience.md`](resilience.md#refused-model-calls). For a host's limit, list more hosts that serve the model |
-| 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
+| 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai. An apply checks only that the Secret exists, so it keeps a bad key. To replace the key, store the new one with `hack/secret.sh set OPENROUTER_API_KEY` and run `hack/profile.sh --rotate-keys openrouter` (or your pair) with the same `DRYDOCK_*` settings. On a server that nobody sits at, [run the by-hand block](deployment.md#a-server-that-nobody-sits-at) with the new key |
 | 404 `model_not_found` from the gateway | the request named a model the release does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use a model your deployment file declares or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
 | a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name a model your deployment file declares in the agent |
 | `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |

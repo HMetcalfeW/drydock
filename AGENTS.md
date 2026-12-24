@@ -553,11 +553,13 @@ credentials. The Anthropic key:
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
 - Off CI a key Secret that exists is kept, for this key and the OpenRouter one. Before it looks at the keyring,
-  `profile.sh` looks up each key Secret of the selection by name (`-o name`, never its data). For one that exists
-  there is no presence check, no read and no store, only a line that names it, so an apply with nobody at the
-  keychain runs. A lookup that fails exits 1 and changes nothing. To replace a key, run `hack/secret.sh set NAME`,
-  then `hack/profile.sh --rotate-keys SELECTION` (with the usual `DRYDOCK_VALUES`), which reads and stores every
-  key of the selection. `make profile` has no such flag, so it does not pick up a key that changed only in the
+  `profile.sh` looks up each key Secret of the selection by name (`-o name`: kubectl receives the whole object and
+  prints only the name, so the script never holds a value). For one that exists there is no presence check, no read
+  and no store, only a line that names it, so an apply with nobody at the keychain runs. A lookup that fails exits 1
+  and changes nothing. To replace a key, run `hack/secret.sh set NAME`, then `hack/profile.sh --rotate-keys
+  SELECTION` with the same `DRYDOCK_*` settings as the apply, which reads and stores every key of the selection
+  ([`docs/deployment.md`](docs/deployment.md#a-server-that-nobody-sits-at) has the way for a server that nobody
+  sits at). `make profile` has no such flag, so it does not pick up a key that changed only in the
   keyring. Revoking a key at the provider and changing it in the keyring does not change the copy in the cluster;
   the rotate command does. CI makes no lookup and stores every key on every run. The Bedrock credentials expire,
   so every run makes them again.

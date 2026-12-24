@@ -704,8 +704,8 @@ API CRDs are still installed by their own scripts before the chart.
 
 - **Release.** Name `drydock`, namespace `drydock-inference`. The chart templates no Namespace.
   `hack/profile.sh` creates it first, and also creates the Secret of each live backend the selection
-  names (`anthropic-api-key`, `openrouter-api-key`). Objects in `kagent` name that namespace
-  literally.
+  names (`anthropic-api-key`, `openrouter-api-key`): off CI only when that Secret is absent, or with
+  `--rotate-keys`. Objects in `kagent` name that namespace literally.
 - **Install.** `make profile` runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
   --force-conflicts --reset-values -f <carry> -f charts/drydock/profiles/<name>.yaml`. `<carry>` is a
@@ -714,9 +714,10 @@ API CRDs are still installed by their own scripts before the chart.
   previous release's values: they belong to `make orchestration` and `make subscription-image`. It passes
   one `-f` for each name in the selection, in the order below. It adds a last `-f` for each deployment
   file, under every selection, when `DRYDOCK_VALUES` is set (under `bedrock` it has a default path). It
-  prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not set)`. After the key presence
-  check (which never prompts), the CRD check and the read of the carry, and before any keyring read or
-  change, it asks Helm for an offline dry run of the same files, so a file the schema or a template
+  prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not set)`. Off CI it first looks
+  up each key Secret of the selection by name (not with `--rotate-keys`). Then, after the presence check of
+  each key it has to read (which never prompts), the CRD check and the read of the carry, and before any
+  keyring read or change, it asks Helm for an offline dry run of the same files, so a file the schema or a template
   refuses ends the run with exit 1 and "nothing was changed". The release then holds the chart defaults, the profile files
   and the deployment files of this run, and the carry, and nothing else: a persona or a setting added by a
   hand-run `helm upgrade` is gone unless a deployment file holds it. The carry copies all of

@@ -86,7 +86,8 @@ func (f *fixture) keyringCalls(t *testing.T) []string {
 func keptLine(secret, key, selection string) string {
 	return "profile.sh: keeping the existing Secret " + secret + " in drydock-inference: " + key +
 		" is not read from the keyring. To replace the key, store the new one with hack/secret.sh set " + key +
-		", then run hack/profile.sh --rotate-keys " + selection + " with the same DRYDOCK_VALUES as this run\n"
+		", then run hack/profile.sh --rotate-keys " + selection +
+		" with the same DRYDOCK_* settings as this run (on a server that nobody sits at, see docs/deployment.md)\n"
 }
 
 func promptNotice(keys, count string) string {
@@ -125,7 +126,7 @@ func TestProfileHeadlessKeepsAnExistingSecret(t *testing.T) {
 					require.Equal(t, 0, res.code, res.stderr)
 					assert.Empty(t, f.keyringCalls(t), "no presence check and no read")
 					assert.Empty(t, f.storedSecrets(t), "put-secret.sh did not run")
-					assert.Equal(t, []string{secretLookupCall(tc.secret)}, f.lookupCalls(t), "the name alone, never the data")
+					assert.Equal(t, []string{secretLookupCall(tc.secret)}, f.lookupCalls(t), "one lookup, which prints the name only")
 					assert.Len(t, f.helmUpgrades(t), 1)
 					assert.Equal(t, 1, strings.Count(res.stderr, keptLine(tc.secret, tc.key, tc.selection)), res.stderr)
 					assert.NotContains(t, res.stderr, "keychain prompt")
@@ -289,6 +290,29 @@ func TestProfileHeadlessLookupFailure(t *testing.T) {
 			f.assertNoKeyShown(t, res)
 		})
 	}
+}
+
+// Under DRYDOCK_PLATFORM=existing the lookup is made with the kubeconfig projected from the operator's trusted one,
+// never one of a kind cluster, and a Secret that is there keeps the keyring out of the run.
+func TestProfileHeadlessExistingCluster(t *testing.T) {
+	t.Parallel()
+	f := headlessProfile(t, "macos", headlessKeys(), openrouterSecret)
+	f.trusted(t, "kubectl", `case "$*" in
+  *"get secret "*) /bin/cat "$KUBECONFIG" > "$REC/lookup-kubeconfig" ;;
+esac
+`+headlessLookupStub+kubectlStubBody)
+	kc, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+	res := f.run(t, "profile.sh", []string{"openrouter"}, "DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG="+kc)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Equal(t, []string{secretLookupCall(openrouterSecret)}, f.lookupCalls(t))
+	used, err := os.ReadFile(filepath.Join(f.rec, "lookup-kubeconfig"))
+	require.NoError(t, err)
+	assert.Equal(t, wantKubeconfig(testExistingServer, b64String(testExistingCAPEM), b64String(testClientCertPEM), b64String(testClientKeyPEM)), string(used))
+	assert.Empty(t, f.callsTo(t, "kind"), "no kind cluster is asked")
+	assert.Empty(t, f.keyringCalls(t), "no presence check and no read")
+	assert.Empty(t, f.storedSecrets(t))
+	assert.Contains(t, res.stderr, keptLine(openrouterSecret, "OPENROUTER_API_KEY", "openrouter"))
+	f.assertNoKeyShown(t, res)
 }
 
 func TestProfileHeadlessCIStoresEveryRun(t *testing.T) {

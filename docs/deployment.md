@@ -69,10 +69,15 @@ make task TASK="Say hello"                 # billed; no prompt, the token comes 
   never Always Allow. Deny a prompt that appears when you did not just apply a profile.
 - Off CI the key is read only while the cluster has no Secret `anthropic-api-key`. A later apply keeps the
   Secret, prints one line that names it and reads nothing. The same holds for `openrouter-api-key`.
+- An apply checks only that the Secret exists, not that the key in it works. A wrong, expired or revoked key
+  goes unnoticed until a model call fails.
 - To replace a key, run `hack/secret.sh set ANTHROPIC_API_KEY`, then `hack/profile.sh --rotate-keys anthropic`
-  with your usual selection and `DRYDOCK_VALUES`. `make profile` has no such flag, so it does not pick up a key
-  that changed only in the keyring. Revoking a key at the provider and changing it in the keyring does not
-  change the copy in the cluster; the rotate command does.
+  with your usual selection and the same `DRYDOCK_*` settings as your applies. `make profile` has no such flag,
+  so it does not pick up a key that changed only in the keyring. Revoking a key at the provider and changing it
+  in the keyring does not change the copy in the cluster; the rotate command does.
+- Before you revoke the old key, send one request with the new one, and check with the provider that the new
+  key served it. drydock tests only for Bedrock that a running gateway takes up a replaced Secret without a
+  restart.
 - With no key stored and no Secret in the cluster, `make profile` exits 2 and prints the store command. A key
   exported in your shell is ignored, with a warning.
 - Claude Opus 5.6 needs 30-day data retention. If your organization cannot use it,
@@ -86,9 +91,11 @@ On a server that you reach only over SSH, the first key cannot come from the key
 answer the prompt. Make the Secret by hand, once. Later applies keep it and do not read the keyring for it.
 This block has not been run on a live server.
 
-If the cluster is not up yet, run `make up` first. It installs the mock, needs no key and creates the namespace
+If the cluster is not up yet, run `make up` first, without `DRYDOCK_VALUES`: a file that names live models stops
+its profile step. It installs the mock, needs no key and creates the namespace
 `drydock-inference`. Then run this in an interactive SSH session, in the root of the checkout. For OpenRouter,
-set `S=openrouter-api-key`:
+set `S=openrouter-api-key`. Paste the whole block, wait for the prompt, then paste the key. A key pasted before
+the prompt shows on the screen.
 
 ```sh
 /bin/bash -p -c '
@@ -119,8 +126,11 @@ manager. So the script can replace the value later (`hack/profile.sh --rotate-ke
 again. A Secret made with `kubectl create` or `kubectl replace` belongs to another field manager, and a
 server-side apply of a new value is refused as a conflict: delete that Secret, then run the block.
 
-To replace the key on the server, run the block with the new key, then revoke the old one. `make down` deletes
-the cluster and the Secret with it, so make it again after the next `make up`.
+To replace the key on the server, run the block with the new key. Before you revoke the old one, send one
+request with the new one, and check with the provider that the new key served it. drydock tests only for Bedrock
+that a running gateway takes up a replaced Secret without a restart.
+
+`make down` deletes the cluster and the Secret with it, so make it again after the next `make up`.
 
 ## Write your file
 
