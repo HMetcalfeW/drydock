@@ -62,7 +62,7 @@ replace them.
 hack/secret.sh set OPENROUTER_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
 make up                                     # skip if the cluster is already up
 DRYDOCK_VALUES=$PWD/examples/openrouter-deployment.yaml \
-  make profile INFERENCE_PROFILE=openrouter # reads the key once: one keychain prompt, click Allow
+  make profile INFERENCE_PROFILE=openrouter # first apply: one keychain prompt, click Allow
 make task TASK="Say hello"                  # the live check
 ```
 
@@ -72,10 +72,13 @@ models, copy it outside the repository and edit the copy ([Edit your deployment 
 - Paste the key as OpenRouter shows it: the raw value, without `Bearer `.
 - On macOS the key is stored with no trusted application, so every read shows a keychain prompt. Click
   Allow, never Always Allow. Deny a prompt that appears when you did not just apply a profile.
+- Off CI the key is read only while the cluster has no Secret `openrouter-api-key`. A later apply keeps the
+  Secret, prints one line that names it and reads nothing. To replace the key, see
+  [Switching away](#switching-away).
 - A key exported in your shell is ignored, with a warning that names the variable. Only CI reads the
   environment.
-- With no key stored, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it changes anything
-  in the cluster. It prints the store command, `hack/secret.sh set OPENROUTER_API_KEY`.
+- With no key stored and no Secret in the cluster, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it
+  changes anything in the cluster. It prints the store command, `hack/secret.sh set OPENROUTER_API_KEY`.
 - With no deployment file, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it reads the keyring,
   because the profile names no host and no model. See [Errors](#errors).
 - The profile run ends with `profile.sh: profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored`.
@@ -780,9 +783,12 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
   KUBECONFIG=$PWD/.kube/config .bin/kubectl -n drydock-inference delete secret openrouter-api-key
   ```
 
-- To rotate the key, create a new one on openrouter.ai. Run `hack/secret.sh set OPENROUTER_API_KEY`,
-  then run `make profile INFERENCE_PROFILE=openrouter` again with your deployment file. Then revoke the old
-  key.
+- To rotate the key, create a new one on openrouter.ai and run `hack/secret.sh set OPENROUTER_API_KEY`. Then
+  run `hack/profile.sh --rotate-keys openrouter` (or your pair), with `DRYDOCK_VALUES` naming your deployment
+  file, and revoke the old key. An apply keeps a Secret that exists, and `make profile` has no such flag.
+  Revoking a key at the provider and changing it in the keyring does not change the copy in the cluster; the
+  rotate command does. On a server that nobody sits at,
+  [replace the Secret by hand](deployment.md#a-server-that-nobody-sits-at).
 - `hack/secret.sh delete OPENROUTER_API_KEY` removes the key from your keyring.
 - Recreating the cluster (`make down && make up`) destroys the Secret. Run
   `make profile INFERENCE_PROFILE=openrouter` again, with your deployment file, to store it.
@@ -799,7 +805,7 @@ hack/secret.sh set ANTHROPIC_API_KEY                   # typed or pasted, not ec
 hack/secret.sh set OPENROUTER_API_KEY                  # once
 make up                                                # skip if the cluster is already up
 DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml \
-  make profile INFERENCE_PROFILE=anthropic,openrouter  # reads both keys: two keychain prompts, click Allow on each
+  make profile INFERENCE_PROFILE=anthropic,openrouter  # first apply: two keychain prompts, click Allow on each
 make task TASK="Say hello"                             # answered by the model your file gives sample, and billed
 ```
 
@@ -830,25 +836,29 @@ The selection:
 
 ### Keychain prompts
 
-On macOS the combination shows two keychain prompts, in this order: Anthropic, then OpenRouter. They
+On macOS an apply of the combination that reads both keys shows two keychain prompts, in this order:
+Anthropic, then OpenRouter. That is an apply with neither Secret in the cluster, or one with `--rotate-keys`. They
 look the same, because the keychain names each item by its service, `drydock`. Before the first read,
 the script prints a line that names the keys in the order it reads them and says how many prompts to
 expect. Click Allow on each, never Always Allow. Deny a prompt beyond that count. On Linux the Secret
 Service normally shows none.
 
-- Every apply reads each key again, even when its Secret already exists. After a rotation
-  (`hack/secret.sh set`), run the command again to pick up the new value.
-- A key missing from the keyring exits 2 before anything changes. The combination checks every key
-  first and prints one `error:` line per missing key, the Claude backend's key first. One run therefore
-  reports a missing pair. Each line names the key and, on a workstation, its store command,
+- Off CI a key is read only while its Secret is not in the cluster. A Secret that exists is kept, with one line
+  that names it: with one of the two there you see one prompt, and with both none. To replace a key, run
+  `hack/secret.sh set <name>`, then `hack/profile.sh --rotate-keys anthropic,openrouter` with your deployment
+  file, which reads and stores both. `make profile` has no such flag, so it does not pick up a key that changed
+  only in the keyring. CI stores every key on every run.
+- A key that the run has to read and the keyring lacks exits 2 before anything changes. The combination checks
+  every such key first and prints one `error:` line per missing key, the Claude backend's key first. One run
+  therefore reports a missing pair. Each line names the key and, on a workstation, its store command,
   `hack/secret.sh set <name>`. The script checks presence without reading the value, so a missing key
   never costs a prompt.
-- The script writes each Secret before Helm runs, the Anthropic one first. If a store fails, for example
-  because you denied its prompt, the run stops before Helm. It says that Secret was not changed and the
+- The script writes each Secret whose key it read before Helm runs, the Anthropic one first. If a store fails, for
+  example because you denied its prompt, the run stops before Helm. It says that Secret was not changed and the
   Helm release was not changed. If the second store failed, the line goes on to say that the first
   Secret was rewritten earlier in this run with the current value of its key. If you stored a new
   key since the last apply, that Secret now holds the new one. Run the command again when you are ready to
-  allow both prompts.
+  answer the prompts. It keeps a Secret that exists, so after a failed `--rotate-keys` run, pass the flag again.
 
 ### What changes for agents and for billing
 
@@ -886,13 +896,14 @@ The combination installs such a model. Apply `mock` first (`make profile INFEREN
 
 Each row assumes the same deployment file for a switch to `openrouter` and no file for the others.
 
-| To | OpenRouter models | Claude names | `sample` | Keychain prompts |
-|---|---|---|---|---|
-| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | on `claude-opus-5-6`, the chart default | 1 (Anthropic) |
-| `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | as your file says (the example moves it to `deepseek-v4-1-flash`) | 1 (OpenRouter) |
-| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | on `claude-opus-5-6` | 0 |
+| To | OpenRouter models | Claude names | `sample` |
+|---|---|---|---|
+| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | on `claude-opus-5-6`, the chart default |
+| `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | as your file says (the example moves it to `deepseek-v4-1-flash`) |
+| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | on `claude-opus-5-6` |
 
-A switch reads only the keys of the selection you apply, so leaving a backend needs no key. A persona
+A switch from the combination normally reads no key, because both Secrets are in the cluster. If you deleted
+one that the new selection uses, the run reads that key, with one keychain prompt. A persona
 that still names a removed model fails the dry run before anything changes, as described in [Switching away](#switching-away).
 
 A switch never deletes a Secret. The key stays in its Secret, unused, and in your keyring. After you
@@ -950,9 +961,10 @@ start with one installed.
 
 | Claim | Proved by |
 |---|---|
-| For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
-| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list) exits before any keyring, kubectl or Helm call. A missing key exits after a presence check, which never prompts, and before any Helm call and any change to the cluster | script tests |
-| With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
+| For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. With no key Secret in the cluster, it stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
+| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list) exits before any keyring, kubectl or Helm call. A missing key that the run has to read exits after a presence check, which never prompts, and before any Helm call and any change to the cluster | script tests |
+| With stubbed `security` and `secret-tool` and neither Secret in the cluster, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
+| Off CI a key Secret that exists is kept: the script looks it up by name before any keyring call, reads and stores nothing for it and prints one line. `--rotate-keys` reads and stores every key of the selection. CI makes no lookup | script tests |
 | The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-6` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
 | After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-6` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock. Every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`. Both Secrets exist and `sample` is on `claude-opus-5-6` | CI, against the mock |
@@ -960,7 +972,7 @@ start with one installed.
 | A `sample` task completes through the Bedrock route while the OpenRouter models are installed | CI, against the mock |
 | `hack/profile.sh bedrock` after that, with no OpenRouter key, leaves no OpenRouter model in the cluster or the release and logs what left the release. It stops routing a removed name (404 `model_not_found`), leaves the Claude names on Bedrock and `sample` on `claude-opus-5-6`, and leaves the Secret `openrouter-api-key` | CI, against the mock |
 | Anthropic and OpenRouter both answer in one install | only the live check |
-| The macOS keychain shows two prompts for `anthropic,openrouter`, Anthropic first | only the live check |
+| The macOS keychain shows two prompts for an `anthropic,openrouter` apply that reads both keys, Anthropic first | only the live check |
 
 The mock does not check a key. It accepts exactly one `Authorization` header, with one fixed placeholder
 bearer value. CI stores that value in the Secret. The mock answers 401 to anything else. It records the
@@ -974,7 +986,8 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `make profile` exits 2 naming `OPENROUTER_API_KEY` | no key stored | `hack/secret.sh set OPENROUTER_API_KEY` |
+| `make profile` exits 2 naming `OPENROUTER_API_KEY` | no key in the keyring, and no Secret `openrouter-api-key` in the cluster yet (or the run has `--rotate-keys`) | `hack/secret.sh set OPENROUTER_API_KEY`. On a server that nobody sits at, [make the Secret by hand](deployment.md#a-server-that-nobody-sits-at) |
+| `could not look up the Secret openrouter-api-key in drydock-inference; nothing was changed` (or `anthropic-api-key`), exit 1 | `kubectl get secret` failed: the cluster does not answer, or you may not read Secrets there | fix the access and run the command again |
 | `hack/profile.sh` exits 2 before the keyring and before any cluster call, with `error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)` | the selection is `openrouter` or `anthropic,openrouter` and `DRYDOCK_VALUES` is unset or empty. The profile declares no host and no model. Under `bedrock,openrouter` the bedrock private file counts as the deployment file, and a missing one gets bedrock's own message | pass your deployment file: `DRYDOCK_VALUES=/abs/path/deployment.yaml make profile INFERENCE_PROFILE=openrouter`. For the maintainers' choices, pass a copy of `examples/openrouter-deployment.yaml` ([Use your own deployment file](#use-your-own-deployment-file)) |
 | `hack/profile.sh` exits 2 before any tool, the keyring and the cluster, and cites this page or [`bedrock.md`](bedrock.md) | `DRYDOCK_VALUES` has an empty element (a leading, trailing or doubled `:`), a path that is not absolute, a `.` or `..` component in a path (`the private values file path '<p>' holds a . or .. component; name the file by its path without them ...`), more than 16 files, or a comma in a path (`the private values file path '<p>' holds a comma ...`) or in a file's resolved path (`private values file <f> resolves to <t>, which holds a comma ...`) | name 1 to 16 absolute paths separated by `:`, none with a comma |
 | `hack/profile.sh` exits 1 before Helm, with a message that starts `private values file` (or `git not found`, or `git places the work tree of private values file <f> at <top>, which is not where the nearest .git above the file is`) and cites this page, or `bedrock.md` under `bedrock` | a file is missing, is a symbolic link, is not yours, is writable by its group or by others, or has a newline in its resolved path; or, inside a git work tree, is not tracked by git as a regular file (`... is inside the git work tree <dir> and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name)`), sits in an untracked nested repository, is reached through a link into another work tree, or is typed in a different case from the tracked path; or `git` is not installed; under `bedrock`, any file inside a work tree | the message names the reason. Fix the file, track it in its own repository, name its physical path, or move it outside every work tree |
@@ -1003,5 +1016,5 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
-| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring. The script read no key and changed nothing. When both are missing, the message has one line for each, the Anthropic key first | store each key with the command on its line |
-| the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt. The Secret the line names is as it was. If it was the second Secret, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`; if you stored a new key since the last apply, that Secret now holds the new one | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
+| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key that the run has to read is not in the keyring. The script read no key and changed nothing. When both are missing, the message has one line for each, the Anthropic key first | store each key with the command on its line |
+| the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt. The Secret the line names is as it was. If it was the second Secret, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`; if you stored a new key since the last apply, that Secret now holds the new one | run the command again and click Allow on each prompt. It reads only a key whose Secret is missing, so after a failed `--rotate-keys` run, pass the flag again ([Keychain prompts](#keychain-prompts)) |

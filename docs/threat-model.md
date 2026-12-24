@@ -73,6 +73,10 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    ([The list](#who-can-reach-the-controller))
 10. **Run `make orchestration` after every upgrade.** `make profile` keeps the older filter, which does not
     know the newer checks and limits. (R12)
+11. **Replace a provider key with `--rotate-keys`.** Off CI an apply keeps a key Secret that is already in the
+    cluster. So revoking a key at the provider and changing it in the keyring does not change the copy in the
+    cluster. Store the new key with `hack/secret.sh set`, then run `hack/profile.sh --rotate-keys` with your
+    usual selection and `DRYDOCK_VALUES`, which replaces that copy. `make profile` has no such flag.
 
 ## Words on this page
 

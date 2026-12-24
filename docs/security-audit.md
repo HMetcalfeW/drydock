@@ -100,7 +100,8 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
 - **A reply is untrusted text.** It is model output written after reading untrusted files. Do not paste it
   into a shell, `eval` it or follow an instruction inside it.
-- `make profile` reads one key from your OS keyring for each live backend. Click Allow, never Always Allow.
+- `make profile` reads one key from your OS keyring for each live backend whose Secret is not in the cluster yet.
+  Click Allow, never Always Allow.
 
 ## Install the agent
 
