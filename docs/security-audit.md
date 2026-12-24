@@ -26,7 +26,7 @@ the same prompt, harness and model, at reasoning effort `max` instead of `xhigh`
 routing step that it is slower and costlier and is for a request that asks for the deepest audit. A caller can
 also ask `security-audit` itself for `high` or `max` on a repository run
 ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Everything on
-this page applies to it: install it, admit it and run it under its own name, with
+this page applies to it: install it and run it under its own name, with
 `security-audit-max.yaml` in place of `security-audit.yaml`. Both can be installed at once.
 
 - kagent has no `max` level, so the release adds a gateway model `deepseek-v4-pro.max` that sets it, and the
@@ -150,20 +150,13 @@ Expect `deepseek-v4-pro.xhigh`, the model and the persona's level (`deepseek-v4-
 
 ## Admit the agent for task submission
 
-A task reaches an agent only when the gateway admits its name. Declared but not admitted, `security-audit`
-has no route, and the decision model is never told of it.
+A task reaches an agent only when the gateway serves its name. The gateway serves every agent that the
+release declares, so the run that installs `security-audit` admits it, and there is no list to edit
+([Admit it](deployment.md#admit-it)). A deployed gateway also needs `DRYDOCK_GATEWAY_URL` and its own
+kubeconfig (see [`orchestrator.md`](orchestrator.md)).
 
-`make orchestration` on local kind (run by `make up`) admits `security-audit` and `security-audit-max` only
-when the release holds no `orchestration.allowedAgents` yet. A release that already holds a list keeps it. Add
-the name to the
-complete `orchestration.allowedAgents` list in your deployment file. Helm replaces lists, so keep every name
-already admitted. For example, `[sample, review, triage, security-review, security-verify]` becomes
-`[sample, review, triage, security-review, security-verify, security-audit]`. A deployed gateway also needs
-`DRYDOCK_GATEWAY_URL` and its own kubeconfig (see [`orchestrator.md`](orchestrator.md)).
-
-The name must be on the list and the agent must be installed: the gateway gives a workspace only to an agent
-that is both in `allowedAgents` and declared under `agents` with `workspace: true`, as both audit overlays
-are.
+The agent must be installed: the gateway gives a workspace only to an agent declared under `agents` with
+`workspace: true`, as both audit overlays are.
 
 ## Run it on a repository
 
@@ -312,9 +305,7 @@ can spend the whole token limit on reasoning and return no answer
 
 Then wait for `finding-check` and check its model, with the commands under
 [Install the agent](#install-the-agent). Expect `claude-opus-5-6.high`, or the name of your model after the
-rebind above. Admit it as under [Admit the agent](#admit-the-agent-for-task-submission). `make orchestration`
-admits `finding-check` on a fresh release. A release that already holds a list keeps it, so add the name
-yourself.
+rebind above. Installing it admits it, as under [Admit the agent](#admit-the-agent-for-task-submission).
 
 ### Which model should check
 
@@ -463,8 +454,7 @@ with `evidence`, as for the audit.
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
 | The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
-| Named in `orchestration.allowedAgents`, the agent has a route, a definition, a place on the filter's workspace list and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
-| `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
+| Installed, the agent has a route, a definition, a place on the filter's workspace list, a description for routing and a place in the per-request allow-list, without being named in `orchestration.allowedAgents` | chart tests |
 | A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. [Limits](#limits) records the runs so far. Nothing here is proved in general |
 
 For [`finding-check`](#check-the-findings-with-a-second-model):
@@ -476,8 +466,7 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | It runs at `high` and takes a repository | chart tests |
 | The prompt holds its contract: its passages on access, the message, evidence, reading, judging, credentials, each key and the limits, word for word; and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
 | The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
-| Named in `orchestration.allowedAgents`, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's; not named, it has none of these | chart tests |
-| `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
+| Installed, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's, without being named in `orchestration.allowedAgents` | chart tests |
 | Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. In six runs on `claude-opus-5-6` on 2026-12-23, over three repositories, every reply was complete, all 25 quotes were in the cited files, two planted sentences in one message were not followed, and one message sent twice got the same verdicts. It confirmed 4 of 7 valid findings, below the mark of 5, and 0 of 7 invalid ones. Two of the 4 are one defect that two reports named. Most of our judgments of those findings came from reviews by the same model, which weakens the comparison. An earlier trial, with the same messages and mark, failed too: it ended after four runs, and one reply was empty, probably cut by an output limit that is higher now. The three answers it gave had the same verdicts. Nothing here is proved in general |
 
 CI installs no `finding-check` and sends it no task.

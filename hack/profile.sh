@@ -970,7 +970,16 @@ for m in $wait_models; do
 done
 [ "$selfhosted_served" = 0 ] || log "the self-hosted endpoint was not called: the gateway accepted its models, so a wrong address or key is not reported here"
 
-kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
+# The chart declares the agent sample and a deployment file can set it to null, so it is waited for only when
+# this run declares it. A dry run with no chart values says nothing about the agents: no reason to skip.
+case "$new_agents " in
+  *" sample "*) kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m ;;
+  *)
+    printf '%s' "$dry_run" | jq -e '.chart.values | objects' >/dev/null 2>&1 ||
+      die "could not read the agents of this run from the values Helm computed; the release has been upgraded, and agent/sample was not waited for"
+    log "the values of this run declare no agent sample: not waiting for agent/sample"
+    ;;
+esac
 case "$profile" in
   bedrock) log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied" ;;
   openrouter) log "profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored" ;;

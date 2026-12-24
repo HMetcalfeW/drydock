@@ -126,19 +126,6 @@ const wantLocalOverlay = `orchestration:
   allowedSubjects:
     - system:serviceaccount:kagent:drydock-orchestrator
   allowedAgents:
-    - sample
-    - review
-    - triage
-    - security-review
-    - security-verify
-    - security-audit
-    - security-audit-max
-    - general-fast
-    - general-deep
-    - test-gaps
-    - docs-check
-    - finding-check
-    - threat-model
     - e2e-claude-sonnet-5-5
     - e2e-claude-haiku-5-5
 `
@@ -457,8 +444,8 @@ func TestLocalGatewayInstalls(t *testing.T) {
 
 	overlay, err := os.ReadFile(filepath.Join(f.rec, "overlay.yaml"))
 	require.NoError(t, err)
-	// The whole overlay is compared, so the admitted agents are exactly those listed: an unapproved persona
-	// stays refused by the gateway.
+	// The whole overlay is compared, so the list it seeds is exactly the two e2e names: a name in it is admitted
+	// even when no values declare it.
 	assert.Equal(t, wantLocalOverlay, string(overlay))
 	helm := f.callsTo(t, "helm")
 	require.Len(t, helm, 3)
@@ -524,8 +511,9 @@ func TestLocalGatewayCertificateRenewal(t *testing.T) {
 	}
 }
 
-// TestLocalGatewaySeedsTheListOnce: the seven names are written only when the release holds no allowedAgents;
-// a list it finds, whatever it holds, is left to the release, which keeps it (--reset-then-reuse-values).
+// TestLocalGatewaySeedsTheListOnce: the two e2e names are written only when the release holds no
+// allowedAgents; a list it finds, whatever it holds, is left to the release, which keeps it
+// (--reset-then-reuse-values). No shipped persona and not sample is written: declaring an agent admits it.
 func TestLocalGatewaySeedsTheListOnce(t *testing.T) {
 	t.Parallel()
 	const withoutList = `orchestration:
@@ -560,7 +548,7 @@ func TestLocalGatewaySeedsTheListOnce(t *testing.T) {
 			overlay, err := os.ReadFile(filepath.Join(f.rec, "overlay.yaml"))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, string(overlay))
-			assert.Equal(t, tc.note, strings.Contains(res.stderr, "leaving that list as it is"))
+			assert.Equal(t, tc.note, strings.Contains(res.stderr, "the release already holds an allowedAgents list; leaving it as it is"))
 			assert.NotContains(t, res.stderr, "my-persona", "the names the release holds are not printed")
 		})
 	}

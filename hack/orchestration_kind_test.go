@@ -328,8 +328,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.ElementsMatch(t, want, got)
 	})
 
-	// The fixture admits exactly these agents. A name not on the list stays refused by the gateway, so the
-	// list is compared whole.
+	// The fixture lists exactly these agents. The gateway admits them and every agent the release declares, so a
+	// name added here widens what it admits: the list is compared whole.
 	t.Run("admits exactly the listed agents and installs only the overlays the mock profile can serve", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)

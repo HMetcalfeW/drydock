@@ -439,8 +439,8 @@ pass ([Local folders](local-folders.md)).
 
 #### What can take a workspace
 
-- **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
-  `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
+- **The agent.** Only an agent that sets `workspace: true` under `agents`. Every declared agent is callable
+  ([Admit it](deployment.md#admit-it)). Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
   `general-fast`, `general-deep`, `docs-check` and `finding-check` set it. `security-review`, `security-verify`, `review`,
   `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
   one only when you set `workspace: true` on it.** The chart gives the filter these names in
@@ -1202,10 +1202,8 @@ deployment file, which can then rebind them, for example
 A run that does not list them removes them, so switching to `anthropic` or `mock` needs no extra step; a run that
 lists them without a file that declares their models is refused before anything changes.
 
-Admit their names too. `make orchestration` on local kind admits both only when the release holds no
-`orchestration.allowedAgents` yet. A release that already holds a list keeps it, so add both names to the
-complete `orchestration.allowedAgents` list in your deployment file (Helm replaces lists, so keep every name
-already admitted). Declared but not admitted, an agent has no route and the decision model is never told of it.
+There is no list to edit. With the gateway on, a run that installs them makes both callable
+([Admit it](deployment.md#admit-it)), and the decision model is told of their descriptions.
 
 The prompts say the agent has no shell and cannot run commands or browse. With a repository `workspace`, it may
 read the files there with its file tools (see [What can take a workspace](#what-can-take-a-workspace));
@@ -1225,8 +1223,8 @@ A caller then does one of these:
 A caller cannot choose a model. No request field carries one: it is part of the agent the operator declared.
 The level is too, except that for a repository run a caller may choose one the operator listed for that agent
 ([Choose the reasoning effort](#choose-the-reasoning-effort)): `general-deep` lists `high` and `max`, and
-`general-fast` lists none. A caller can reach only the agents the operator declared and put in
-`orchestration.allowedAgents`, so an undeclared model is not reachable by any name.
+`general-fast` lists none. A caller can reach only the agents the operator declared, and any that
+`orchestration.allowedAgents` names, so an undeclared model is not reachable by any name.
 
 **Declare your own variants.** An operator adds more of these with values alone: one overlay-shaped agent per
 variant. Each names a model and, if it wants one, a level
@@ -1245,8 +1243,8 @@ On `bedrock`, one case needs care: a level on Opus 5.6 that you declare under a 
 that hides the name (an application inference profile ARN) the gateway would send a token budget, which the model
 refuses. Under the key `claude-opus-5-6`, which the shipped personas use, any ID works. Write a description that
 says what the variant is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
-the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
-`allowedAgents` is an operator decision each time.
+the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Declaring an agent makes it
+callable, so each declaration is an operator decision.
 
 **Not verified live.** CI renders these agents and checks their objects. It sends no request to a live model.
 How the two models answer, how a live decision model chooses between the two descriptions, and whether the

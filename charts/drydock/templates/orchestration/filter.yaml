@@ -1,8 +1,9 @@
 {{- if .Values.orchestration.enabled }}
 {{- $config := .Values.orchestration }}
-{{- if or (empty $config.allowedSubjects) (empty $config.allowedAgents) }}
-{{- fail "orchestration.allowedSubjects and orchestration.allowedAgents must be nonempty" }}
+{{- if empty $config.allowedSubjects }}
+{{- fail "orchestration.allowedSubjects must be nonempty" }}
 {{- end }}
+{{- $callable := include "drydock.callableAgents" . | fromJsonArray }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -121,10 +122,10 @@ spec:
             - name: DRYDOCK_ALLOWED_SUBJECTS
               value: {{ join "," $config.allowedSubjects | quote }}
             - name: DRYDOCK_ALLOWED_AGENTS
-              value: {{ join "," $config.allowedAgents | quote }}
+              value: {{ join "," $callable | quote }}
 {{- /* The definitions are the allowed agents the release declares. Each carries its drydock model name and that model's provider type, and nothing else: no region, model ID, base URL or Secret name. An allowed name that is not declared is left out; with none left the variable is absent. toJson sorts the keys. */}}
 {{- $definitions := dict }}
-{{- range $config.allowedAgents }}
+{{- range $callable }}
 {{- $agent := get $.Values.agents . }}
 {{- if and (kindIs "map" $agent) $agent.models }}
 {{- $use := (index $agent.models 0).use }}
@@ -204,7 +205,7 @@ spec:
               value: http://inference-gateway.{{ $.Release.Namespace }}.svc.cluster.local:8081/v1/decisions
 {{- /* The descriptions of the allowed agents the chart declares, for suggest_agent's choices. An allowed name that is not declared, or has no description, is left out. */}}
 {{- $descriptions := dict }}
-{{- range $config.allowedAgents }}
+{{- range $callable }}
 {{- $agent := get $.Values.agents . }}
 {{- if and (kindIs "map" $agent) $agent.description }}
 {{- $_ := set $descriptions . $agent.description }}

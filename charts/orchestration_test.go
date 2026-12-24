@@ -3,6 +3,7 @@ package charts_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,8 +31,7 @@ func TestPrivateOrchestrationGateway(t *testing.T) {
 			"drydock_acceptance_id": `"x-drydock-acceptance-id" in request.headers && ` +
 				`request.headers["x-drydock-acceptance-id"].matches("^drydock-acceptance-[0-9a-f]{32}$") ` +
 				`? request.headers["x-drydock-acceptance-id"] : null`,
-			"drydock_path": `request.path in ["/mcp","/agents/kagent/sample","/agents/kagent/sample/.well-known/agent-card.json",` +
-				`"/agents/kagent/review","/agents/kagent/review/.well-known/agent-card.json"] ` +
+			"drydock_path": `request.path in ["/mcp"] || request.path.matches("` + agentPathPattern + `") ` +
 				`? request.path : "unmatched"`,
 		},
 	}, logs)
@@ -61,8 +61,9 @@ func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
 		paths []string
 	}{
 		{"sample and review", "", []string{"/agents/kagent/sample", "/agents/kagent/review"}},
-		{"only review", "review", []string{"/agents/kagent/review"}},
-		{"explicit agent", "e2e-claude-sonnet-5-5", []string{"/agents/kagent/e2e-claude-sonnet-5-5"}},
+		{"only review listed, the declared sample too", "review", []string{"/agents/kagent/review", "/agents/kagent/sample"}},
+		{"explicit agent beside the declared ones", "e2e-claude-sonnet-5-5",
+			[]string{"/agents/kagent/e2e-claude-sonnet-5-5", "/agents/kagent/review", "/agents/kagent/sample"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,24 +106,25 @@ func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
 
 func TestOrchestrationAllowedAgentsLimit(t *testing.T) {
 	t.Parallel()
-	agents := make([]string, 32)
+	agents := make([]string, 30)
 	for i := range agents {
 		agents[i] = fmt.Sprintf("agent-%d", i)
 	}
-	renderArgs := func(count int) []string {
-		return append(orchestrationArgs(), "--set", "orchestration.allowedAgents={"+strings.Join(agents[:count], ",")+"}")
+	// The release declares sample and review, which the computed list holds after the listed names.
+	renderArgs := func(listed int) []string {
+		return append(orchestrationArgs(), "--set", "orchestration.allowedAgents={"+strings.Join(agents[:listed], ",")+"}")
 	}
-	docs := parseDocs(t, renderOK(t, renderArgs(31)...))
+	docs := parseDocs(t, renderOK(t, renderArgs(29)...))
 	route := named(t, docs, "HTTPRoute", "orchestration")
 	rules, ok := at2(route, "spec", "rules").([]any)
 	require.True(t, ok)
 	require.Len(t, rules, 1)
 	assert.Len(t, at2(rules[0], "matches"), 64)
 
-	res := helmTemplate(t, renderArgs(32)...)
+	res := helmTemplate(t, renderArgs(30)...)
 	assert.NotZero(t, res.exit)
 	assert.Empty(t, res.stdout)
-	assert.Contains(t, res.stderr, "allowedAgents")
+	assert.Contains(t, res.stderr, "agents and orchestration.allowedAgents")
 }
 
 func TestOrchestrationGatewayTakesNoInClusterTraffic(t *testing.T) {
@@ -263,9 +265,10 @@ func TestOrchestrationValuesFailClosed(t *testing.T) {
 		res := helmTemplate(t, "--set", "orchestration.enabled=true")
 		assert.NotZero(t, res.exit)
 		assert.Empty(t, res.stdout)
-		for _, field := range []string{"hostname", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents"} {
+		for _, field := range []string{"hostname", "tlsSecretRef", "filterImage", "allowedSubjects"} {
 			assert.Contains(t, res.stderr, field)
 		}
+		assert.NotContains(t, res.stderr, "allowedAgents", "the list is optional")
 	})
 	for _, tc := range []struct{ name, override, field string }{
 		{"wildcard hostname", "hostname=*.test", "hostname"},
@@ -375,13 +378,13 @@ func TestOrchestrationAgentDefinitions(t *testing.T) {
 		{"the allowed agents the release declares", decisionOrchestrationArgs(), "",
 			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"an allowed name that is not declared is left out", decisionOrchestrationArgs(), allowed("sample", "ghost"),
-			map[string]definition{"sample": mock("claude-opus-5-6")}},
-		{"a declared agent that is not allowed is left out", decisionOrchestrationArgs(), allowed("sample"),
-			map[string]definition{"sample": mock("claude-opus-5-6")}},
+			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
+		{"a declared agent the list omits is defined too", decisionOrchestrationArgs(), allowed("sample"),
+			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"the model is the agent's first model", decisionOrchestrationArgs(), zeta + allowed("zeta", "sample"),
-			map[string]definition{"zeta": mock("claude-sonnet-5-5"), "sample": mock("claude-opus-5-6")}},
+			map[string]definition{"zeta": mock("claude-sonnet-5-5"), "sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"an e2e name nobody declared is left out", decisionOrchestrationArgs(), allowed("e2e-claude-sonnet-5-5", "review"),
-			map[string]definition{"review": mock("claude-opus-5-6")}},
+			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"without a decision model", orchestrationArgs(), "",
 			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"a mixed release names each model's own provider type", append([]string{"-f", overlay("anthropic")}, orchestrationArgs()...),
@@ -389,6 +392,7 @@ func TestOrchestrationAgentDefinitions(t *testing.T) {
 			map[string]definition{
 				"zeta":   {Model: "claude-sonnet-5-5", Provider: "mock"},
 				"sample": {Model: "claude-opus-5-6", Provider: "anthropic"},
+				"review": {Model: "claude-opus-5-6", Provider: "anthropic"},
 			}},
 	}
 	for _, tc := range tests {
@@ -414,7 +418,10 @@ func TestOrchestrationAgentDefinitions(t *testing.T) {
 	})
 	t.Run("no variable when no allowed agent is declared", func(t *testing.T) {
 		t.Parallel()
-		_, _, ok := agentDefinitions(t, append(decisionOrchestrationArgs(), "-f", valuesFile(t, allowed("ghost", "e2e-x")))...)
+		// Without the review persona, and with the default sample removed, the list holds the only names.
+		args := append(mockArgs(), "-f", fixture("orchestration"), "-f", valuesFile(t, "agents:\n  sample: null\n"),
+			"-f", valuesFile(t, allowed("ghost", "e2e-x")))
+		_, _, ok := agentDefinitions(t, args...)
 		assert.False(t, ok)
 	})
 	t.Run("no variable and no filter when orchestration is off", func(t *testing.T) {
@@ -433,7 +440,7 @@ func TestOrchestrationAgentDefinitions(t *testing.T) {
 }
 
 // TestOrchestrationAgentDefinitionsEveryProfile checks the variable under every profile the goldens cover
-// with orchestration on: valid JSON, the allowed agents the release declares, the model each agent's
+// with orchestration on: valid JSON, every agent the release declares, listed or not, the model each agent's
 // AgentTemplate names and the provider type that serves it, and nothing a deployment file holds.
 func TestOrchestrationAgentDefinitionsEveryProfile(t *testing.T) {
 	t.Parallel()
@@ -443,8 +450,11 @@ func TestOrchestrationAgentDefinitionsEveryProfile(t *testing.T) {
 			args := append(c.args(), orchestrationArgs()...)
 			out := renderOK(t, args...)
 			docs := parseDocs(t, out)
+			// The probe's Agent comes from subscription mode, not from agents, and only the list admits it.
+			declared := slices.DeleteFunc(namesOf(docs, "Agent"), func(name string) bool { return name == "subscription-probe" })
+			require.Subset(t, declared, []string{"sample", "review"})
 			want := map[string]definition{}
-			for _, name := range []string{"sample", "review"} {
+			for _, name := range declared {
 				// A definition names the drydock model, without the level of the ModelConfig.
 				model, _ := personaLevel(str(named(t, docs, "AgentTemplate", name), "spec", "modelConfig", "name"))
 				provider, ok := c.models[model]

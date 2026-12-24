@@ -779,15 +779,13 @@ func assertNoShell(t testing.TB, agent string, before, after map[string]int) {
 // caller level max on the OpenRouter model it runs on, and runs it on a repository at effort max. The run's Agent
 // references the template "sample.max", whose ModelConfig names the gateway model "<model>.max", so the request
 // arrives at the mock's OpenRouter route with reasoning.effort max. A cleanup puts sample's own models list back.
-// The list of admitted agents stays as it is: the gateway's configuration names each one, so a change to it
-// restarts the gateway and ends the suite's port-forward to it.
 func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	require.NotEmpty(t, os.Getenv(ciFixtureEnv), "the CI orchestration fixture is required")
 	config := fx.sample + ".max"
 	slug := fx.slugs[fx.sample]
 	require.NotEqual(t, "max", fx.effort(fx.sample), "max is not the level sample runs at without effort")
-	require.Contains(t, readOrchestrationRelease(t).AllowedAgents, workspaceAgent)
+	require.Contains(t, readOrchestrationRelease(t).callableAgents(), workspaceAgent)
 	was := readAgent(t, workspaceAgent)
 	allowSampleEffort(t, fx.sample, "", "max")
 	waitAgentReady(t, workspaceAgent, was)

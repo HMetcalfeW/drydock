@@ -204,6 +204,26 @@ its own, and "<agent>.<level>" for each level of its allowedEfforts. "[]" when t
 {{- end }}
 
 {{/*
+JSON list of the agents a caller may invoke through the orchestration gateway: the names of
+orchestration.allowedAgents in the order written, then every agent the values declare that the list does not
+hold, sorted (range visits the keys of a map in order). An agent set to null is removed and counts for
+nothing. subscription-probe is not a key of agents, so only the list admits it. Read it with fromJsonArray.
+drydock.validate checks how many there are.
+*/}}
+{{- define "drydock.callableAgents" -}}
+{{- $names := list -}}
+{{- range .Values.orchestration.allowedAgents -}}
+{{- $names = append $names . -}}
+{{- end -}}
+{{- range $name, $agent := .Values.agents -}}
+{{- if and (not (kindIs "invalid" $agent)) (not (has $name $names)) -}}
+{{- $names = append $names $name -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $names -}}
+{{- end }}
+
+{{/*
 The listed private repositories (orchestration.privateRepositories) as the object the filter and the
 per-request policy both read, {"https://github.com/<owner>/<repo>": "<secretName>"}, sorted by URL; "{}" when
 none is listed. It is JSON for the filter and a CEL map literal for the policy.
@@ -477,6 +497,13 @@ refused whatever the other providers are, because switching a selection never de
 {{- $target := get .Values.models (toString $decisionModel) -}}
 {{- if or (not (kindIs "map" $target)) (ne (dig "api" "" $target) "decisions") -}}
 {{- fail (printf "orchestration.decisionModel: %q is not a declared decision model" (toString $decisionModel)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The gateway needs an agent to serve, and one HTTPRoute rule holds 64 matches: two for /mcp and two for each agent. */ -}}
+{{- if .Values.orchestration.enabled -}}
+{{- $callable := include "drydock.callableAgents" . | fromJsonArray -}}
+{{- if or (not $callable) (gt (len $callable) 31) -}}
+{{- fail (printf "agents and orchestration.allowedAgents must together name 1 to 31 agents for the orchestration gateway; they name %d" (len $callable)) -}}
 {{- end -}}
 {{- end -}}
 {{- /* Both strings of a listed private repository reach the policy's CEL, so the schema's patterns are enforced again. Messages never echo a value. */ -}}

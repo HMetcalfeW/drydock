@@ -31,7 +31,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `install-metrics-server.sh` | Installs metrics-server into `kube-system` from the pinned, sha256-verified upstream manifest, so `kubectl top` and the resource-metrics API work on kind. | `make metrics-server` |
 | `install-kagent.sh` | Applies the `kagent` Namespace and the controller's deny-all base NetworkPolicy, then installs kagent and Agent Substrate with the pinned CLI and `install/kagent-config.yaml`. | `make install` |
 | `install-gateway.sh` | Installs the Gateway API CRDs and the agentgateway control plane. | `make gateway` |
-| `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter and snapshot store images, the store's DNS line in CoreDNS, the gateway's TLS Secret and the chart's orchestration values (the agents it admits are seeded once, and a list the release already holds is left alone). | `make orchestration` |
+| `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter and snapshot store images, the store's DNS line in CoreDNS, the gateway's TLS Secret and the chart's orchestration values (`allowedAgents` is seeded once with the e2e suite's two Agents, and a list the release already holds is left alone). | `make orchestration` |
 
 ## Lint, version and drift checks
 
