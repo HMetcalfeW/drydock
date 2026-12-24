@@ -3,7 +3,7 @@
 A deployment file is where you say which models, hosts, reasoning levels and personas your drydock uses.
 It is a plain Helm values file. You pass it to `make profile` with `DRYDOCK_VALUES`, and you never edit the
 chart or a script to change a choice. This page shows how to choose a profile, pick your own OpenRouter models,
-set a reasoning level, define a persona and admit it, use a shipped persona and move it to another model. To use
+set a reasoning level, define a persona, use a shipped persona and move it to another model. To use
 a model server that you run, read [`selfhosted.md`](selfhosted.md).
 
 ## The three layers
@@ -16,7 +16,7 @@ drydock keeps three kinds of values apart. A later layer wins over an earlier on
 |---|---|---|---|
 | The chart | `charts/drydock/values.yaml` | mechanism and product defaults: what renders with no input | the mock provider, the three Claude names on it, the `sample` agent on `claude-opus-5-6`, and no reasoning level anywhere |
 | A profile | `charts/drydock/profiles/<name>.yaml` | provider wiring for one backend, and nothing an operator would choose differently | `openrouter.yaml` declares the provider type `openrouter` and the Secret `openrouter-api-key`. It names no host and no model |
-| Your deployment file | the file or files `DRYDOCK_VALUES` names | your choices: hosts, slugs, models, reasoning levels, agents, which agents the gateway admits, inference timeouts | `models.deepseek-v4-pro: {provider: openrouter, reasoningEffort: xhigh}` |
+| Your deployment file | the file or files `DRYDOCK_VALUES` names | your choices: hosts, slugs, models, reasoning levels, agents, further names the gateway admits, inference timeouts | `models.deepseek-v4-pro: {provider: openrouter, reasoningEffort: xhigh}` |
 
 `make profile INFERENCE_PROFILE=<selection>` applies the chart defaults, then the profile files of the
 selection, then your files in the order you wrote them. Helm merges maps and replaces lists, so the last
@@ -288,30 +288,51 @@ The schema requires the harness, one model and the prompt. The description and t
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
-  `docs-check`, `finding-check` and `threat-model` are taken, and `make orchestration` admits them by
-  default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
+  `docs-check`, `finding-check` and `threat-model` are taken).
+  A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
-The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
+The agent is installed once Helm applies it. With the orchestration gateway on, it is callable through the
+gateway too.
 
 ## Admit it
 
-The orchestration gateway reaches an agent only when its name is in `orchestration.allowedAgents`. You
-write the complete list in your file. That list is your approval of each name, and drydock admits nothing
-on its own:
+Declaring an agent admits it. With the orchestration gateway on, every agent under `agents` is callable by
+every subject in `orchestration.allowedSubjects` as soon as the run that declares it is applied. Your approval
+is the act of putting the file in `DRYDOCK_VALUES`, so read a file from someone else before you list it: every
+agent that it declares becomes callable, with the prompt and the model that the file gives it.
+
+To hold an agent back, do not declare it:
+
+- The chart itself declares `sample`. Remove it with this in your file:
+
+  ```yaml
+  agents:
+    sample: null
+  ```
+
+- An agent that a file of yours declares is dropped by leaving that file out of `DRYDOCK_VALUES`, or by
+  deleting the agent's block. A later file cannot set it to `null`: Helm refuses that.
+
+`orchestration.allowedAgents` is optional. It only adds names that your values do not declare:
+`subscription-probe` ([subscription mode](subscription.md)) or an Agent that you applied by hand. Leaving a
+declared agent off the list does not hold it back.
 
 ```yaml
 orchestration:
   allowedAgents:
-    - sample
-    - release-notes
+    - subscription-probe
 ```
 
-Helm replaces a list, so keep every name you still want, the shipped ones included. A name you drop is
-dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
-wrote stays when a later run does not name it, and a list in your file replaces the carried one.
+Helm replaces a list, so keep every name you still want that your values do not declare. `orchestration` is
+carried from one `make profile` to the next, so the list stays when a later run does not name it, and a list
+in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, the twelve shipped personas and the two CI fixture
-agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
+The list and the declared agents together name 1 to 31 agents, which is a Gateway API limit. A name that is
+both listed and declared counts once. A run that names none, or more than 31, is refused, and nothing changes.
+
+`make orchestration` writes its default list only when the release holds no list, and leaves one it finds.
+The default list is `e2e-claude-sonnet-5-5` and `e2e-claude-haiku-5-5`, the Agents that the end-to-end tests
+apply by hand. A listed name counts toward the 31 whether or not your values declare it.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
 ## The largest repository of a workspace run
@@ -497,8 +518,8 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/de
 ```
 
 A persona is in the files of the run or it is not installed. A hand-run `helm upgrade -f` lasts only until
-the next `make profile`. Add each shipped persona's name to `orchestration.allowedAgents` in your file too,
-or the gateway will not reach it, unless the default list that `make orchestration` seeds already holds it.
+the next `make profile`. With the orchestration gateway on, every persona that you install is callable
+([Admit it](#admit-it)).
 
 ## Rebind a shipped persona
 
@@ -533,7 +554,8 @@ already moves `sample` onto `deepseek-v4-1-flash` this way.
 ## Whose file you apply
 
 A values file has full chart authority. It can declare an agent with any prompt, point
-`orchestration.filterImage` at another image, change `allowedSubjects` and turn on inference retries.
+`orchestration.filterImage` at another image, change `allowedSubjects` and turn on inference retries. With
+the orchestration gateway on, every agent that it declares is callable by every caller as soon as you apply it.
 Read a values file from someone else before you list it, and read a persona file the same way. The schema
 has no key that can hold a credential, and a provider names a Secret that you create outside the chart.
 
@@ -553,6 +575,22 @@ use both selections, keep `providers.openrouter` and everything that uses it (mo
 [`bedrock.md`](bedrock.md#the-private-file).
 
 ## Upgrading from an earlier version
+
+### Every declared agent is now callable
+
+An agent that you declared and left off `orchestration.allowedAgents` becomes callable at your next apply,
+when the orchestration gateway is on. A run whose declared agents and list together name more than 31 is now
+refused, and nothing changes.
+
+Before you upgrade, compare the keys of `agents` with the list. This command only reads. It prints the agents
+that the release declares and the list does not name:
+
+```sh
+.bin/helm get values drydock -n drydock-inference --kubeconfig .kube/config --kube-context kind-drydock --all -o json |
+  .bin/jq '[.agents // {} | to_entries[] | select(.value != null) | .key] - (.orchestration.allowedAgents // [])'
+```
+
+To keep one of them from callers, stop declaring it ([Admit it](#admit-it)).
 
 ### The Claude names set an output limit
 

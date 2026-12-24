@@ -57,15 +57,18 @@ func TestTriageGatewayAdmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
+		overlay []string
 		allowed string
 		routes  []string
 	}{
-		{"existing allowlist", "sample,review", []string{"sample", "review"}},
-		{"triage appended", "sample,review,triage", []string{"sample", "review", "triage"}},
+		{"triage is declared, so routed and allowed beside a list that omits it", triageArgs(), "sample,review",
+			[]string{"sample", "review", "triage"}},
+		{"triage appended", triageArgs(), "sample,review,triage", []string{"sample", "review", "triage"}},
+		{"triage is neither declared nor listed, so it has no route", nil, "sample,review", []string{"sample", "review"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			args := append(orchestrationArgs(), triageArgs()...)
+			args := append(orchestrationArgs(), tc.overlay...)
 			args = append(args, "--set", "orchestration.allowedAgents={"+tc.allowed+"}")
 			docs := parseDocs(t, renderOK(t, args...))
 			route := named(t, docs, "HTTPRoute", "orchestration")
@@ -83,7 +86,7 @@ func TestTriageGatewayAdmission(t *testing.T) {
 			require.True(t, ok)
 			require.Len(t, containers, 1)
 			assert.Contains(t, at2(containers[0], "env"),
-				object{"name": "DRYDOCK_ALLOWED_AGENTS", "value": tc.allowed})
+				object{"name": "DRYDOCK_ALLOWED_AGENTS", "value": strings.Join(tc.routes, ",")})
 		})
 	}
 }

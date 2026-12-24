@@ -73,6 +73,9 @@ subscription:
 # Private kind orchestration over HTTPS. Required deployment inputs are supplied when enabled.
 # decisionModel (optional) names a model with api: decisions that the orchestration filter may ask for
 # advice; the profiles set it, the chart does not. See docs/openrouter.md and docs/orchestrator.md.
+# With it on, every agent under agents is callable through the gateway, by every subject in allowedSubjects.
+# allowedAgents (optional) only adds names the values do not declare, such as subscription-probe or an Agent
+# you applied by hand. The two together name 1 to 31 agents.
 orchestration:
   enabled: false
   publicPort: 443

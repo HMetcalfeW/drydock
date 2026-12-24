@@ -68,7 +68,7 @@ check an agentgateway security advisory against this build too.
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`. Write them exactly, with no date suffix. The `openrouter` profile adds no model name: it declares only the provider type and the Secret. A deployment file declares the OpenRouter models, and the tracked example, `examples/openrouter-deployment.yaml`, holds the maintainers' eight chat model names (`deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `minimax-m4`, `kimi-k3-1-pro`). Those names are deployment data. The `mock` profile adds one decision model, `jev-1-14`, and the example declares `jev-1-14` on OpenRouter (slug `typesafe/jev-1.14`). A decision model is served when a file of the run declares one. `anthropic` or `bedrock` alone does not |
 | Gateway models | One `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` for each entry under `models`, named after its model ID. A chat model has `parentRefs` that point at Gateway `inference-gateway`, section `http`. Every profile has the three Claude names, and a deployment file can add models (the example adds eight). A decision model (`api: decisions`) attaches to section `decisions` instead (see the "Decision model" row) |
-| Decision model | A model with `api: decisions` (`jev-1-14` in the `mock` profile and in the example deployment). It is an `AgentgatewayModel` with `parentRefs` section `decisions` only, provider `Custom`, `custom.formats: [{type: Decisions}]` and an `authorization` policy that admits only `POST /v1/decisions`. Under `mock`, its `baseURL` is the mock's `/v1`. When it is on OpenRouter, it is OpenRouter's API root (or the in-cluster mock's `/api/v1` when the provider's `baseURL` is set), with the Secret `openrouter-api-key` and the six fixed transformations. It has no ModelConfig, and an agent cannot use it. `orchestration.decisionModel` names it and gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL` (`http://inference-gateway.<ns>.svc.cluster.local:8081/v1/decisions`). It also gives the filter `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of the descriptions of the allowed agents declared under `agents` (left out when none has one). See [`openrouter.md`](openrouter.md#decision-model) |
+| Decision model | A model with `api: decisions` (`jev-1-14` in the `mock` profile and in the example deployment). It is an `AgentgatewayModel` with `parentRefs` section `decisions` only, provider `Custom`, `custom.formats: [{type: Decisions}]` and an `authorization` policy that admits only `POST /v1/decisions`. Under `mock`, its `baseURL` is the mock's `/v1`. When it is on OpenRouter, it is OpenRouter's API root (or the in-cluster mock's `/api/v1` when the provider's `baseURL` is set), with the Secret `openrouter-api-key` and the six fixed transformations. It has no ModelConfig, and an agent cannot use it. `orchestration.decisionModel` names it and gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL` (`http://inference-gateway.<ns>.svc.cluster.local:8081/v1/decisions`). It also gives the filter `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of the descriptions of the agents declared under `agents` (left out when none has one). See [`openrouter.md`](openrouter.md#decision-model) |
 
 | Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
 | Mock marker | The reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`, unless the request is a script or asks for JSON by schema (next two rows). A last chat message with role `user` that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` (429 and 503 also take `retry-after=<1-9>`), `DRYDOCK-MOCK-FAULT delay=<1-9>s` or `DRYDOCK-MOCK-FAULT midstream` makes the mock fail, stall or break off that request. The Bedrock routes read it too, and take `midstream status=<429\|500\|503\|529>` (see [`resilience.md`](resilience.md#the-mocks-fault-marker)) |
@@ -173,7 +173,7 @@ agent on `claude-opus-5-6`, and no reasoning level. A profile (`charts/drydock/p
 provider wiring for one backend: the provider's type, the Secret the script stores for it and, for a Claude
 backend, the three Claude names pointed at it. It holds nothing an operator would choose differently. A
 deployment file (the files `DRYDOCK_VALUES` names) holds one operator's choices: hosts, model slugs, models,
-reasoning levels, the decision model, agents and the names the gateway admits. A persona is an
+reasoning levels, the decision model, agents and any further names the gateway admits. A persona is an
 `agents.<name>` entry: what the agent is (description, harness, prompt, and `workspace` when it takes a
 repository) plus one binding, `models[].use`, which the deployment decides. [`deployment.md`](deployment.md) shows how to write one.
 
@@ -730,7 +730,8 @@ API CRDs are still installed by their own scripts before the chart.
   not declare, naming the `kubectl delete` command. Then it waits for
   the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
   generation. It refuses a data-plane Service that is not `ClusterIP` or that sets `externalIPs`.
-  Last, it waits for the model conditions and `agent/sample`. `--force-conflicts` makes the
+  Last, it waits for the model conditions and, when the run declares the agent `sample`, for
+  `agent/sample`. `--force-conflicts` makes the
   chart the source of truth, so a re-run reverts out-of-band edits. `--reset-values` makes the run the
   source of truth for the values too. The script reports a missing CRD by name
   before Helm runs. It awaits `mock-llm` only when a model is served by the mock (`mock`, and
@@ -774,8 +775,9 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `orchestration.maxCalls` (integer, 4 to 400; 48 by default) | the filter's `DRYDOCK_MAX_CALLS` |
   | none | `orchestration.filter.memoryLimitMiB`, `.memoryRequestMiB`, `.cpuRequestMillicores`, `.replicas` ([ranges](deployment.md#calls-at-once-memory-and-replicas)) | the resources, `GOMEMLIMIT` and replicas of the filter's Deployment |
   | none | `orchestration.dns.timeoutSeconds` (integer, 1 to 3; 1 by default), `.attempts` (integer, 2 to 5; 3 by default) | the resolver options `timeout` and `attempts` of the filter's pod |
-  | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
-  | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and, for allowed agents, the filter's `DRYDOCK_WORKSPACE_AGENTS` |
+  | none | every key of `agents`, and `orchestration.allowedAgents` (optional; adds names that `agents` does not declare) | the agents that callers can reach: the HTTPRoute and the filter's `DRYDOCK_ALLOWED_AGENTS` |
+  | none | `agents.<n>`, while `orchestration.enabled` is on | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
+  | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and the filter's `DRYDOCK_WORKSPACE_AGENTS` |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |
   | none | `inference.timeouts.request`, `.responseIdle`, `inference.retry.attempts`, `.backoff` (at most 60 s), `.codes` (all optional; `inference=null` is off) | the one `AgentgatewayPolicy` `inference-gateway`; nothing by default. See [`resilience.md`](resilience.md) |
 
@@ -833,12 +835,13 @@ Secret in `kagent` that `orchestration.tlsSecretRef` names. Agent cards advertis
 listener, set the advertised port to the port clients use. Private CI and the local gateway that
 `make up` installs (`hack/local-gateway.sh`) use `localhost` and port 18443. Install the filter
 image that `orchestration.filterImage` names before you expose the route. Set
-`orchestration.allowedSubjects` to full `system:serviceaccount:<namespace>:<name>` identities. Set
-`orchestration.allowedAgents` to up to 31 approved agent names in `kagent`. On kind, `make orchestration`
-writes its default list only when the release holds none, and leaves a list it finds (it logs
-`the release already lists the agents the gateway admits; leaving that list as it is`). To admit a persona of
-your own there, write the complete list in your deployment file: that is the operator's approval of the
-name.
+`orchestration.allowedSubjects` to full `system:serviceaccount:<namespace>:<name>` identities.
+
+Every agent declared under `agents` is callable, so the operator's approval of an agent is the act of putting
+its file in `DRYDOCK_VALUES`. `orchestration.allowedAgents` is optional and only adds names in `kagent` that
+the values do not declare. The two together name 1 to 31 agents. On kind, `make orchestration` writes its
+default list, the two Agents that the end-to-end tests apply by hand, only when the release holds none, and
+leaves a list it finds (it logs `the release already holds an allowedAgents list; leaving it as it is`).
 
 The HTTPRoute sends three kinds of request to the ClusterIP Service `orchestration-filter:8080`: MCP
 GETs and POSTs at `/mcp`, A2A POSTs at `/agents/kagent/<agent>`, and A2A card GETs. When the snapshot store

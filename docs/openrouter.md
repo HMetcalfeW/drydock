@@ -333,8 +333,8 @@ This does not cover:
 
 Slugs, hosts, models and reasoning levels are data, and OpenRouter changes them often. They live in your
 deployment file, a plain Helm values file that `DRYDOCK_VALUES` names. Neither the chart nor the profile
-holds them. [`deployment.md`](deployment.md) walks through writing one, setting a level, defining and
-admitting a persona and rebinding a shipped one. This page has the rules for the file and the
+holds them. [`deployment.md`](deployment.md) walks through writing one, setting a level, defining a
+persona and rebinding a shipped one. This page has the rules for the file and the
 OpenRouter-specific checks.
 
 An annotated example, placeholders only:
@@ -498,9 +498,9 @@ For each persona it lists, add the file to
 `DRYDOCK_VALUES` (`...:$PWD/charts/drydock/personas/<x>.yaml`) or copy its block under `agents`. Add
 each key under `other` to your file. Then run `make profile` with the file once, before you update, to see
 that it changes nothing. If a run drops something you wanted, add it to the file and run again, or restore
-the previous release with `helm rollback drydock <revision> -n drydock-inference`. To admit a persona
-of your own on the local gateway, write the complete `orchestration.allowedAgents` list in your file:
-`make orchestration` writes its default list only when the release holds none, and leaves one it finds.
+the previous release with `helm rollback drydock <revision> -n drydock-inference`. A persona of your own
+needs no list entry: declaring it makes it callable through the gateway
+([Admit it](deployment.md#admit-it)).
 
 **Two keys are carried, not declared.** `orchestration` (without `decisionModel` and `privateRepositories`)
 and `subscription` belong to `make orchestration` and `make subscription-image`. `make profile` copies the
@@ -508,9 +508,10 @@ rest of both from the release's previous values, and says so with the key names 
 `carrying from the release, which make orchestration and make subscription-image own: orchestration (allowedAgents enabled hostname),
 subscription (enabled image)`. So a value written to one of them, by those targets or by a deployment
 file, is kept until something overwrites it. A key that your file once
-wrote there does not go when you delete it from the file. To change the admission list, write the
-complete list in the file: the file's list replaces the carried one, so a name you drop from it is dropped
-from the release. Rerunning `make orchestration` does not clear it either: it rewrites the gateway's own
+wrote there does not go when you delete it from the file. To change `orchestration.allowedAgents`, write the
+complete list in the file: the file's list replaces the carried one. A name you drop from it stops being
+callable, unless your values declare an agent of that name. Rerunning `make orchestration` does not clear it
+either: it rewrites the gateway's own
 keys (`enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`, `allowedSubjects`) and leaves a
 list it finds. To change any other carried key, set it in the file, or run `make subscription-image` for
 the `subscription` keys it writes.

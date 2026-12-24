@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -798,14 +799,29 @@ func releaseModelConfigs(t testing.TB, names []string) []string {
 	return out
 }
 
-// orchestrationRelease is the part of the release's computed values the decision-model tests need: whether
-// the private orchestration gateway is installed, which decision model the filter is given, the agents it
-// admits, and the snapshot store's image, empty where the release has no store.
+// orchestrationRelease is the part of the release's computed values the gateway tests need: whether the
+// private orchestration gateway is installed, which decision model the filter is given, the names listed in
+// allowedAgents (only some of the agents it admits: see callableAgents), the snapshot store's image, empty
+// where the release has no store, and the declared agents.
 type orchestrationRelease struct {
 	Enabled       bool     `json:"enabled"`
 	DecisionModel string   `json:"decisionModel"`
 	AllowedAgents []string `json:"allowedAgents"`
 	SnapshotImage string   `json:"snapshotImage"`
+	// declared holds the keys of the release's agents that are not null, in name order.
+	declared []string
+}
+
+// callableAgents is the agents the gateway serves, as the chart's drydock.callableAgents computes them:
+// allowedAgents, then every declared agent that the list does not name.
+func (o orchestrationRelease) callableAgents() []string {
+	names := slices.Clone(o.AllowedAgents)
+	for _, name := range o.declared {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // readOrchestrationRelease reads `helm get values --all`, so the chart's defaults count and a null
@@ -815,8 +831,14 @@ func readOrchestrationRelease(t testing.TB) orchestrationRelease {
 	t.Helper()
 	var vals struct {
 		Orchestration orchestrationRelease `json:"orchestration"`
+		Agents        map[string]any       `json:"agents"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
+	for _, name := range slices.Sorted(maps.Keys(vals.Agents)) {
+		if vals.Agents[name] != nil {
+			vals.Orchestration.declared = append(vals.Orchestration.declared, name)
+		}
+	}
 	return vals.Orchestration
 }
 

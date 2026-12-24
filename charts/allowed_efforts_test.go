@@ -162,9 +162,9 @@ func TestAllowedEffortsFilterEnv(t *testing.T) {
 		return parseDocs(t, renderOK(t, args...))
 	}
 
-	t.Run("allowed agents with a list and their default from the agent or else the model", func(t *testing.T) {
+	t.Run("every declared agent with a list whether named or not and its default from the agent or else the model", func(t *testing.T) {
 		t.Parallel()
-		docs := render(t, "sample, review, alpha, beta, gamma, delta",
+		docs := render(t, "sample, review, alpha, beta, gamma, delta, ghost",
 			effortAgent{"alpha", maxEffortModel, "low", "[high, max]"},
 			effortAgent{"beta", maxEffortModel, "", "[low]"},
 			effortAgent{"gamma", levelModel, "", "[high]"},
@@ -175,10 +175,11 @@ func TestAllowedEffortsFilterEnv(t *testing.T) {
 		var got map[string]map[string]any
 		require.NoError(t, json.Unmarshal([]byte(env[key]), &got))
 		assert.Equal(t, map[string]map[string]any{
-			"alpha": {"default": "low", "allowed": []any{"high", "max"}},
-			"beta":  {"default": exampleEfforts()[maxEffortModel], "allowed": []any{"low"}},
-			"gamma": {"allowed": []any{"high"}},
-		}, got, "not delta, which has no list, nor epsilon, which is not an allowed agent")
+			"alpha":   {"default": "low", "allowed": []any{"high", "max"}},
+			"beta":    {"default": exampleEfforts()[maxEffortModel], "allowed": []any{"low"}},
+			"gamma":   {"allowed": []any{"high"}},
+			"epsilon": {"default": exampleEfforts()[maxEffortModel], "allowed": []any{"low"}},
+		}, got, "epsilon is declared and not named; not delta, which has no list, nor ghost, which is named and not declared")
 		var defs map[string]map[string]any
 		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
 		for name, def := range defs {
@@ -187,12 +188,22 @@ func TestAllowedEffortsFilterEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("absent when no allowed agent has a list", func(t *testing.T) {
+	t.Run("a declared agent with a list counts though allowedAgents omits it", func(t *testing.T) {
 		t.Parallel()
 		docs := render(t, "sample, review, alpha",
 			effortAgent{"alpha", maxEffortModel, "high", ""},
 			effortAgent{"beta", maxEffortModel, "", "[low]"},
 		)
+		var got map[string]map[string]any
+		require.NoError(t, json.Unmarshal([]byte(envOf(t, docs)[key]), &got))
+		assert.Equal(t, map[string]map[string]any{
+			"beta": {"default": exampleEfforts()[maxEffortModel], "allowed": []any{"low"}},
+		}, got)
+	})
+
+	t.Run("absent when no callable agent has a list", func(t *testing.T) {
+		t.Parallel()
+		docs := render(t, "sample, review, alpha, ghost", effortAgent{"alpha", maxEffortModel, "high", ""})
 		assert.NotContains(t, envOf(t, docs), key)
 	})
 }

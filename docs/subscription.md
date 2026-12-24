@@ -99,10 +99,11 @@ This protection has limits, and you accept them by turning this mode on:
    cd <repo> && IFS= read -rs T && printf '%s' "$T" | KUBECONFIG=$PWD/.kube/config .bin/kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin; unset T
    ```
 
-4. Admit `subscription-probe` at the orchestration gateway, which `make up` does not do. Add it to the
-   complete `orchestration.allowedAgents` list in your [deployment file](deployment.md). Helm replaces
-   lists, so keep every name already admitted (`AGENTS` in `hack/local-gateway.sh` lists the ones
-   `make up` admits). Then run `make profile` with your usual `INFERENCE_PROFILE` and all your
+4. Admit `subscription-probe` at the orchestration gateway, which `make up` does not do. It is not an agent
+   under `agents`, so only `orchestration.allowedAgents` admits it. Add it to that list in your
+   [deployment file](deployment.md#admit-it). Helm replaces lists, so keep every name you still call that your
+   values do not declare (`AGENTS` in `hack/local-gateway.sh` lists what `make up` writes). Then run
+   `make profile` with your usual `INFERENCE_PROFILE` and all your
    `DRYDOCK_VALUES` files, this one included. If the gateway refuses the agent right after that, wait a
    minute and try again: its filter may still be restarting.
 5. Send a task:

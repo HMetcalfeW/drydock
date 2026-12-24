@@ -502,12 +502,12 @@ func TestReadmeExampleRenders(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(block[1]), &example))
 	agents, _ := at(t, example, "agents").(object)
 	require.NotEmpty(t, agents, "the example declares an agent")
-	var allowed []string
-	for _, name := range at(t, example, "orchestration", "allowedAgents").([]any) {
-		allowed = append(allowed, name.(string))
-	}
-
 	docs := parseDocs(t, renderOK(t, "-f", fixture("orchestration"), "-f", overlay("mock"), "-f", valuesFile(t, block[1])))
+	allowed := strings.Split(envOf(t, docs)["DRYDOCK_ALLOWED_AGENTS"], ",")
+	var paths []string
+	for _, match := range at(t, named(t, docs, "HTTPRoute", "orchestration"), "spec", "rules", 0, "matches").([]any) {
+		paths = append(paths, str(match.(object), "method")+" "+str(match.(object), "path", "value"))
+	}
 	for name, agent := range agents {
 		assert.Equal(t, name, at(t, named(t, docs, "Agent", name), "spec", "template", "ref", "name"))
 		template := named(t, docs, "AgentTemplate", name)
@@ -516,6 +516,7 @@ func TestReadmeExampleRenders(t *testing.T) {
 		assert.Equal(t, model, at(t, template, "spec", "modelConfig", "name"))
 		assert.NotNil(t, find(docs, "ModelConfig", model), "the release holds the model %s", model)
 		assert.Contains(t, allowed, name, "the example admits the agent it declares")
+		assert.Contains(t, paths, "POST /agents/kagent/"+name)
+		assert.Contains(t, paths, "GET /agents/kagent/"+name+"/.well-known/agent-card.json")
 	}
-	assert.Equal(t, strings.Join(allowed, ","), envOf(t, docs)["DRYDOCK_ALLOWED_AGENTS"])
 }

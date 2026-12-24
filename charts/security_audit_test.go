@@ -248,8 +248,8 @@ func TestSecurityAuditPromptContract(t *testing.T) {
 	})
 }
 
-// auditGatewayArgs is the openrouter profile with orchestration on and the overlay installed. The fixture
-// admits sample and review until a later file names the persona, as an operator does.
+// auditGatewayArgs is the openrouter profile with orchestration on and the overlay installed. The fixture's
+// list names sample and review; the declared persona is callable beside them.
 func auditGatewayArgs(extra ...string) []string {
 	args := append(openrouterArgs(), orchestrationArgs()...)
 	args = append(args, personaArgs(auditName)...)
@@ -269,7 +269,7 @@ func TestSecurityAuditThroughTheGateway(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
 		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditName])
 		assert.Equal(t, `["sample","security-audit"]`, env["DRYDOCK_WORKSPACE_AGENTS"],
-			"the list is what makes an agent eligible for a workspace")
+			"the workspace key is what makes a callable agent eligible for a workspace")
 		var descs map[string]string
 		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
 		assert.Equal(t, str(named(t, docs, "AgentTemplate", auditName), "spec", "description"), descs[auditName])
@@ -284,12 +284,32 @@ func TestSecurityAuditThroughTheGateway(t *testing.T) {
 			"the allow-list of AgentTemplates names it")
 	})
 
-	t.Run("installed but not named it has no route and the decision model is never told of it", func(t *testing.T) {
+	t.Run("declared, so routed and described and takes a workspace without being named in allowedAgents", func(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, auditGatewayArgs()...))
-		require.NotNil(t, find(docs, "AgentTemplate", auditName), "declared")
+		env := envOf(t, docs)
+
+		assert.Contains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), auditName)
+		var defs map[string]definition
+		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
+		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditName])
+		assert.Equal(t, `["sample","security-audit"]`, env["DRYDOCK_WORKSPACE_AGENTS"])
+		var descs map[string]string
+		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
+		assert.Equal(t, str(named(t, docs, "AgentTemplate", auditName), "spec", "description"), descs[auditName])
+
+		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		assert.Contains(t, route, "/agents/kagent/"+auditName)
+		assert.Contains(t, route, "/agents/kagent/"+auditName+"/.well-known/agent-card.json")
+	})
+
+	t.Run("neither declared nor named it has no route and the decision model is never told of it", func(t *testing.T) {
+		t.Parallel()
+		docs := parseDocs(t, renderOK(t, append(openrouterArgs(), orchestrationArgs()...)...))
+		require.Nil(t, find(docs, "AgentTemplate", auditName), "not declared")
 		env := envOf(t, docs)
 		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		assert.Contains(t, route, "/agents/kagent/sample", "a declared one")
 		assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), auditName)
 		assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], auditName)
 		assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], auditName)
@@ -383,12 +403,24 @@ func TestSecurityAuditMaxTakesAWorkspace(t *testing.T) {
 		assert.Empty(t, admissionViolations(docs, true))
 	})
 
-	t.Run("not named it has no definition and no route", func(t *testing.T) {
+	t.Run("declared, so it has a definition and a route without being named", func(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, args...))
-		require.NotNil(t, find(docs, "AgentTemplate", auditMaxName), "declared")
+		var defs map[string]definition
+		require.NoError(t, json.Unmarshal([]byte(envOf(t, docs)["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
+		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditMaxName])
+		assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
+	})
+
+	t.Run("neither declared nor named it has no definition and no route", func(t *testing.T) {
+		t.Parallel()
+		without := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs(auditName)...)
+		docs := parseDocs(t, renderOK(t, without...))
+		require.Nil(t, find(docs, "AgentTemplate", auditMaxName), "not declared")
+		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		assert.Contains(t, route, "/agents/kagent/"+auditName, "the declared one")
 		assert.NotContains(t, envOf(t, docs)["DRYDOCK_AGENT_DEFINITIONS"], auditMaxName)
-		assert.NotContains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
+		assert.NotContains(t, route, "/agents/kagent/"+auditMaxName)
 	})
 }
 

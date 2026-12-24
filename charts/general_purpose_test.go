@@ -221,7 +221,7 @@ func TestGeneralPersonasAreClosed(t *testing.T) {
 }
 
 // generalGatewayArgs is the openrouter profile with orchestration on and both overlays installed. The
-// fixture admits sample and review until a later file names the personas, as an operator does.
+// fixture's list names sample and review; the declared personas are callable beside them.
 func generalGatewayArgs(extra ...string) []string {
 	args := append(openrouterArgs(), orchestrationArgs()...)
 	args = append(args, generalBoth()...)
@@ -264,19 +264,37 @@ func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 		}), "the allow-list of AgentTemplates names both")
 	})
 
-	t.Run("installed but not named they have no route and the decision model is never told of them", func(t *testing.T) {
+	t.Run("declared, so routed and described and take a workspace without being named in allowedAgents", func(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, generalGatewayArgs()...))
-		require.NotNil(t, find(docs, "AgentTemplate", "general-fast"), "declared")
-		env := envOf(t, docs)
+		var defs map[string]definition
+		var descs map[string]string
+		envJSON(t, docs, "DRYDOCK_AGENT_DEFINITIONS", &defs)
+		envJSON(t, docs, "DRYDOCK_AGENT_DESCRIPTIONS", &descs)
 		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
 		for _, p := range generalPersonas() {
-			assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
-			assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], p.name)
-			assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], p.name)
-			assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], p.name)
-			assert.NotContains(t, route, "/agents/kagent/"+p.name)
+			assert.Contains(t, strings.Split(envOf(t, docs)["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
+			assert.Equal(t, definition{Model: p.model, Provider: "openrouter"}, defs[p.name])
+			assert.Equal(t, str(named(t, docs, "AgentTemplate", p.name), "spec", "description"), descs[p.name])
+			assert.Contains(t, route, "/agents/kagent/"+p.name)
+			assert.Contains(t, route, "/agents/kagent/"+p.name+"/.well-known/agent-card.json")
 		}
+		assert.Equal(t, `["general-deep","general-fast","sample"]`, envOf(t, docs)["DRYDOCK_WORKSPACE_AGENTS"])
+	})
+
+	t.Run("one neither declared in the run nor named has no route and the decision model is never told of it", func(t *testing.T) {
+		t.Parallel()
+		args := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs("general-fast")...)
+		docs := parseDocs(t, renderOK(t, args...))
+		require.Nil(t, find(docs, "AgentTemplate", "general-deep"), "not declared")
+		env := envOf(t, docs)
+		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		assert.Contains(t, route, "/agents/kagent/general-fast", "the declared one")
+		assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), "general-deep")
+		assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], "general-deep")
+		assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], "general-deep")
+		assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], "general-deep")
+		assert.NotContains(t, route, "/agents/kagent/general-deep")
 	})
 }
 

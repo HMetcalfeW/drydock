@@ -68,20 +68,16 @@ removed the Agent, apply the overlay again.
 ## Admit the Agent for task submission
 
 The manual inbox and the local readiness check work on a default installation. Task submission goes
-through the orchestration gateway. The gateway that `make up` installs on kind already admits `triage`
-for the `drydock-orchestrator` caller. Once the Agent above is Ready, `hack/task.sh --agent triage` and
-MCP `invoke_agent` reach it. `make task` always runs the `sample` agent. `hack/task.sh` mints its own
-short-lived token and trusts the local gateway's CA, so you export nothing (see the
-[orchestration guide](orchestrator.md)).
+through the orchestration gateway, which serves every agent that the release declares
+([Admit it](deployment.md#admit-it)). Installing `triage` therefore admits it, and there is no list to
+edit. Once the Agent above is Ready, `hack/task.sh --agent triage` and MCP `invoke_agent` reach it.
+`make task` always runs the `sample` agent. `hack/task.sh` mints its own short-lived token and trusts the
+local gateway's CA, so you export nothing (see the [orchestration guide](orchestrator.md)).
 
-For a deployed gateway, set `DRYDOCK_GATEWAY_URL` as that guide describes. Then append `triage` to the
-complete `orchestration.allowedAgents` list in the gateway's operator-managed values file. Helm
-replaces lists, so keep every name that is currently admitted. For example, if the current list is
-`[sample, review]`, make it `[sample, review, triage]`. Keep the hostname, TLS reference, caller
-subjects, port and filter image as configured. Repeat the upgrade command above against the deployed
-cluster's own kubeconfig and context, not the local kind ones. Add
-`-f /path/to/updated-orchestration.yaml` after the persona overlay. On HTTP 401 or 403, check the
-caller's credential and admission. On HTTP 404, check the origin and the gateway's `allowedAgents` list
+For a deployed gateway, set `DRYDOCK_GATEWAY_URL` as that guide describes. Keep the hostname, TLS
+reference, caller subjects, port and filter image as configured. Repeat the upgrade command above against
+the deployed cluster's own kubeconfig and context, not the local kind ones. On HTTP 401 or 403, check the
+caller's credential and admission. On HTTP 404, check the origin and that the release declares `triage`
 before you retry.
 
 ## Optionally verify dispatch and request recommendations

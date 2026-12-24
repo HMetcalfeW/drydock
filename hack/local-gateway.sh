@@ -14,13 +14,11 @@
 #     a CA a harness already trusts (make orchestrator) stays valid across runs of make up;
 #   - upgrades the drydock release with the chart's orchestration values (--reset-then-reuse-values keeps
 #     the profile): hostname localhost, public port 18443 (the port make orchestrator forwards), the one
-#     caller kagent/drydock-orchestrator, and, only when the release holds no allowedAgents yet, the agents
-#     sample, review, triage, security-review, security-verify, security-audit, security-audit-max,
-#     general-fast, general-deep, test-gaps, docs-check, finding-check, threat-model and the e2e suite's
-#     two. A list the release already holds is the operator's (a deployment file, or an earlier run of this
-#     script) and is left as it is: profile.sh carries it from one apply to the next. A name in the list only
-#     admits a task: the agent must also be installed (its overlay under charts/drydock/personas, or an
-#     agents entry of the deployment file), and a name not on the list is refused.
+#     caller kagent/drydock-orchestrator, and, only when the release holds no allowedAgents yet, the two names
+#     of the Agents the e2e suite applies by hand. A list the release already holds is the operator's (a
+#     deployment file, or an earlier run of this script) and is left as it is: profile.sh carries it from one
+#     apply to the next. The gateway admits every agent the values declare under agents, listed or not; the
+#     list only adds names the values do not declare.
 # The gateway's Service stays a ClusterIP: clients reach it through their own kubectl port-forward
 # (task.sh, the e2e suite) or make orchestrator.
 # helm writes the release Secret with the cluster's credentials, so the script is on a secret path like
@@ -45,7 +43,8 @@ readonly INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly TLS_SECRET=drydock-orchestration-tls
 # Seconds a certificate in the Secret must still be valid for to be kept.
 readonly RENEW_WITHIN=2592000
-readonly AGENTS="sample review triage security-review security-verify security-audit security-audit-max general-fast general-deep test-gaps docs-check finding-check threat-model e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5"
+# The Agents the e2e suite applies by hand, which no values declare.
+readonly AGENTS="e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5"
 
 KUBECTL=""
 HELM=""
@@ -153,7 +152,8 @@ CONFIG
 }
 
 # release_has_agents: succeeds when the release's own user values (helm get values, which holds what profile.sh
-# applied, the carry included) already list allowedAgents, and fails when they hold none. The values can hold
+# applied, the carry included) already list allowedAgents, the names admitted beside the declared agents, and
+# fails when they hold none. The values can hold
 # a region and model IDs: they stay in a shell variable and go to jq on its standard input, and Helm's stderr
 # goes to a file in the private directory, which nothing prints. Any other failure ends the run.
 release_has_agents() {
@@ -169,8 +169,9 @@ release_has_agents() {
   esac
 }
 
-# write_overlay FILE FILTER_IMAGE SNAPSHOT_IMAGE SEED: the chart values that turn the gateway on for local use. The list of agents is
-# written only when SEED is 1 (the release held none); with SEED 0 the release's own list is kept.
+# write_overlay FILE FILTER_IMAGE SNAPSHOT_IMAGE SEED: the chart values that turn the gateway on for local use.
+# allowedAgents, the names admitted beside the declared agents, is written only when SEED is 1 (the release held
+# none); with SEED 0 the release's own list is kept.
 write_overlay() {
   local agent
   {
@@ -210,7 +211,7 @@ main() {
     die "the drydock release is not installed; run make up (or make profile) first"
   if release_has_agents; then
     seed=0
-    log "the release already lists the agents the gateway admits; leaving that list as it is"
+    log "the release already holds an allowedAgents list; leaving it as it is"
   fi
   ensure_snapshot_dns
   log "building the orchestration filter"

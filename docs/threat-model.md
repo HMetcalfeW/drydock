@@ -112,7 +112,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | The files of uploaded folders | The snapshot store's temporary volume, then the run agent and its saved sessions, and your model provider |
 | Callers' tokens | In each request. They last at least 10 minutes. With a long time limit, `hack/task.sh` asks for a token that lasts a little longer than the task may |
 | The gateway's TLS key | A Kubernetes Secret |
-| Your [deployment files](deployment.md) (`DRYDOCK_VALUES`) | Your machine. They control the whole chart: who is admitted, which agents exist, which private repositories they may read and which filter image runs |
+| Your [deployment files](deployment.md) (`DRYDOCK_VALUES`) | Your machine. They control the whole chart: who is admitted, which agents exist and can be called, which private repositories they may read and which filter image runs |
 | Callers' requests, sessions and results | kagent's database and Substrate's object store, inside the cluster |
 | The right to create and run agents | The controller and the Kubernetes API |
 | Your money | Every model call on a live profile is billed |
@@ -242,8 +242,9 @@ The size is not checked in four cases:
 
 **The opt-in subscription agent is different.** It runs another harness, which has a shell. A3 and A5 were not
 tested with it. Its model calls go through the egress gateway straight to Anthropic and not through the
-inference gateway, so A6, D3 and P1 do not apply to it. You can admit it at the gateway. Every admitted caller
-can then have it run commands in its sandbox and spend your Claude plan.
+inference gateway, so A6, D3 and P1 do not apply to it. The gateway serves it only when you name it in
+`orchestration.allowedAgents`. Every admitted caller can then have it run commands in its sandbox and spend
+your Claude plan.
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
@@ -305,6 +306,7 @@ admit a second one (C12).
 | C10 | A person approves each run | The caller's own client | Partly proven | Script: `TestOrchestratorPrintConfig` (`hack/orchestrator_test.go`) shows that drydock prints the right client settings. They cover only `invoke_agent`. The gateway cannot tell whether a person approved. If the gateway has a decision model, two calls send your text to that model's provider before the approval: `suggest_agent`, and `prepare_invoke` when you name no agent. They do not if only one agent can be chosen. Action 3 says how to be asked first, and no test covers that. How sure that model must be is a setting, which goes as low as 0.1 (0.7 by default) |
 | C11 | A caller can choose only a reasoning level that the operator listed for that agent | drydock | Proven in CI | Cluster: `TestPerRequestEffortAdmission` (`test/e2e/security_test.go`), `TestPerRequestEffortThroughGateway` (`test/e2e/per_request_test.go`). Unit: `TestEffortRefusals` (`internal/orchestration/effort_test.go`), `TestEffortBinding` (`internal/orchestration/effort_test.go`). It works only for a repository run of an agent that the caller names. The shipped `security-audit` and `general-deep` list `high` and `max`, and every allowed caller can pick `max`, which can cost more |
 | C12 | While a private repository is listed, the gateway cannot be set up with a second caller account | drydock | Proven in CI | Render: `TestPrivateRepositoriesNeedOneCaller` (`charts/private_repositories_test.go`). The chart checks this, and the filter does not check it again. One account is not one person: everyone who can use it can run agents on every listed repository |
+| C13 | With the gateway on, every allowed caller can use every agent that you declare. `orchestration.allowedAgents` holds none of them back | drydock | Proven in CI | Render: `TestCallableAgentsWithoutAList` (`charts/callable_agents_test.go`), `TestCallableAgentsKeepsListOrder` (`charts/callable_agents_test.go`), `TestCallableAgentsNullAgent` (`charts/callable_agents_test.go`). Read a file from someone else before you list it in `DRYDOCK_VALUES`: it can open an agent to every caller, at your cost on a live profile. The chart declares `sample`, so it is callable unless your file sets it to `null`. The subscription agent is not declared under `agents`, so only the list opens it: `TestCallableAgentsNeverImpliesTheProbe` (`charts/callable_agents_test.go`) |
 
 ## Creating agents
 
@@ -401,7 +403,7 @@ that something else has prepared.
 |---|---|
 | `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` | `hack/task.sh` and `hack/pr-review.sh` send a fresh token and your task or files to the HTTPS address that they name. `drydock-snapshot --send` sends your folder and the token you give it there, and does not print the address first (`TestNewGateway_Refuses` (`internal/snapshot/send_test.go`) shows only that it takes a bare HTTPS address and needs the CA). When `DRYDOCK_GATEWAY_URL` is set, both scripts print the address before they ask for a token, but they do not wait for you to read it. Script: `TestGatewayClientsSayWhereTheyConnect` (`hack/gateway_announce_test.go`). Leave both variables unset for `hack/task.sh` on local kind. `make orchestrator-config` prints a registration for the address in `DRYDOCK_GATEWAY_URL`. Once your assistant has that registration, it keeps sending tokens and messages there, also after you unset the variable |
 | `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key, and `bedrock` to your AWS account |
-| `DRYDOCK_VALUES` | Names deployment files, which control the whole chart. Read a file from someone else before you use it |
+| `DRYDOCK_VALUES` | Names deployment files, which control the whole chart. Every agent that they declare is open to every caller (C13). Read a file from someone else before you use it |
 | `DRYDOCK_PLATFORM`, `DRYDOCK_KUBECONFIG`, `DRYDOCK_DISPOSABLE_TRUST_FILE`, `DRYDOCK_DISPOSABLE_TRUST_SHA256`, `DRYDOCK_KAGENT_CONFIG` | Point the installation scripts at another cluster, or at other settings for kagent |
 | The files in `~/.config/drydock` | They name the existing cluster that the scripts trust (`cluster-trust.json`). `hack/aws.sh` keeps its inputs, its state and its saved plans there. `aws_account_id` in `aws.tfvars` also names the account whose invoke role the `bedrock` profile assumes |
 | `MAKEFLAGS`, `MAKEFILES`, and `LD_PRELOAD` on Linux | They act before a script starts, so no script can defend against them. The first two control `make`. To avoid those, run `hack/profile.sh` directly |
@@ -437,8 +439,8 @@ that something else has prepared.
 - **A result from an agent that read little.** An agent that was written to read only the message now refuses
   a repository. One that accepts a repository can still skip most of it.
 - **Callers who share an identity.** That is the default. They can read each other's sessions, share one quota
-  of agents, run agents on every listed private repository and on each other's uploaded folders. Every admitted caller can use every admitted
-  agent. Under pressure, new runs can end the conversation of an older one.
+  of agents, run agents on every listed private repository and on each other's uploaded folders. Every admitted
+  caller can use every agent that you declare (C13). Under pressure, new runs can end the conversation of an older one.
 - **An agent that reads around its own sandbox.** File tools are not limited to the checkout. They take any
   path and follow links that a repository contains. Agents can also write files there, even one that is told
   only to read.
