@@ -170,23 +170,18 @@ to a selection that does not serve it.
 
 ## Admit the agents for task submission
 
-Tasks go through the orchestration gateway. A task reaches an agent only when the gateway admits the
-agent's name. The gateway that `make up` installs on kind already admits `security-review` and
-`security-verify` for the `drydock-orchestrator` caller. Once an agent is Ready,
-`hack/task.sh --agent NAME` and MCP `invoke_agent` reach it. If you made your kind cluster before these
-names were added, run `make orchestration`. It rewrites the list. `hack/task.sh` mints its own
-short-lived token and trusts the local gateway's CA, so you export nothing. See the
+Tasks go through the orchestration gateway. A task reaches an agent only when the gateway serves the
+agent's name, and it serves every agent that the release declares ([Admit it](deployment.md#admit-it)). So
+the run that installs `security-review` and `security-verify` admits them, and there is no list to edit.
+Once an agent is Ready, `hack/task.sh --agent NAME` and MCP `invoke_agent` reach it. `hack/task.sh` mints its
+own short-lived token and trusts the local gateway's CA, so you export nothing. See the
 [orchestration guide](orchestrator.md).
 
-For a deployed gateway, set `DRYDOCK_GATEWAY_URL` as that guide describes. Then append both names to the
-complete `orchestration.allowedAgents` list in the gateway's operator-managed values file. Helm replaces
-lists, so keep every name that is already admitted. For example, if the current list is
-`[sample, review, triage]`, change it to `[sample, review, triage, security-review, security-verify]`.
-Keep the hostname, TLS reference, caller subjects, port and filter image as they are configured. Run the
-upgrade commands above again, against the deployed cluster's own kubeconfig and context. Add
-`-f /path/to/updated-orchestration.yaml` after the persona overlay. On an HTTP 401 or 403, check the
-caller's credential and its admission. On an HTTP 404, check the origin and the gateway's `allowedAgents`
-list before you retry.
+For a deployed gateway, set `DRYDOCK_GATEWAY_URL` as that guide describes. Keep the hostname, TLS
+reference, caller subjects, port and filter image as they are configured. Run the upgrade commands above
+against the deployed cluster's own kubeconfig and context. On an HTTP 401 or 403, check the caller's
+credential and its admission. On an HTTP 404, check the origin and that the release declares the agent
+before you retry.
 
 ## What each agent takes and returns
 
@@ -515,7 +510,7 @@ your Anthropic console.
 | Each overlay adds exactly one agent with its model, description and prompt, under every profile, because each names a Claude model | chart tests |
 | A later file's `models` list rebinds `security-review` and leaves its prompt and description, and a persona bound to a model that no file declares is refused with the chart's message | chart tests |
 | Each prompt holds its contract phrases and its example JSON parses with the documented keys | chart tests |
-| A name left out of `orchestration.allowedAgents` gets no route, and both names get one when listed | chart tests |
+| A name that no file declares and `orchestration.allowedAgents` does not name gets no route, and both names get one when listed | chart tests |
 | Each persona file states level `high`, which renders a `ModelConfig` `claude-opus-5-6.high` | chart tests |
 | A task for `security-verify` reaches `claude-opus-5-6` on the mock through the HTTPS gateway, and the reply is `DRYDOCK-MOCK-OK model=claude-opus-5-6` | CI, against the mock |
 | A task for `security-review` reaches the mock on the model its persona file names | CI, against the mock |

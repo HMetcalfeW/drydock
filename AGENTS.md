@@ -266,8 +266,8 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   `path` inside that pinned artifact if needed. `bucket` sources are not used: S3-compatible
   endpoints may not keep versions immutable, and the CRD allows an `http://` endpoint. Always reject
   chart-reserved names such as `subscription-probe`; require explicit operator approval before
-  overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
-  `review`, `security-review`, `security-verify` and `e2e-*`).
+  overriding an existing persona name, declared under `agents` or named in `orchestration.allowedAgents`
+  (such as `sample`, `triage`, `review`, `security-review`, `security-verify` and `e2e-*`).
 - Everything that defines an agent's behaviour (its prompt, model, tools and the MCP servers they
   reference, skill and plugin references, pinned as above, and any inline structured output schema:
   kagent's `spec.template.inline.outputSchema`) stays inline in the single Helm release, never in
@@ -623,8 +623,9 @@ like the Anthropic key:
   example `security-review`, which runs on `claude-opus-5-6` by default, onto `deepseek-v4-pro`), and
   inference settings. List a shipped persona's file before your own file in `DRYDOCK_VALUES`.
   `make orchestration` writes its default `orchestration.allowedAgents` list only when the release holds
-  none and leaves a list it finds, so an operator admits their own persona by writing the complete list in
-  their deployment file. The two carried keys belong to those targets and are copied from the
+  none and leaves a list it finds. The list only adds names that the values do not declare: every declared
+  agent is callable once applied, so putting a file in `DRYDOCK_VALUES` is the operator's approval of its
+  agents. The two carried keys belong to those targets and are copied from the
   release, `orchestration` without the two keys above: any other value written there, by a target or by a
   deployment file, is kept until something overwrites it, so shortening the list in the file works but
   deleting the key does not, and rerunning `make orchestration` rewrites only the gateway's own keys and

@@ -37,7 +37,7 @@ The root README has a [table of the profiles](../README.md#profiles-and-models) 
 
 - [`deployment.md`](deployment.md): choose a profile, [run Claude on your Anthropic
   key](deployment.md#run-claude-on-your-anthropic-key), and write your own deployment file: pick your OpenRouter
-  models and hosts, set reasoning-effort levels, define and admit a persona, use a shipped persona and rebind it
+  models and hosts, set reasoning-effort levels, define a persona, use a shipped persona and rebind it
   to another model.
 - [`openrouter.md`](openrouter.md): the `openrouter` profile, with the example's eight models and hosts, the
   settings the gateway fixes on each request and how to run it beside the Anthropic key.

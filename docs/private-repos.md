@@ -91,7 +91,7 @@ keeps the older filter image, which does not know the list.
    lists of several files, so a later file can add a repository but not remove one. If the gateway
    refuses a run right after that, wait a minute: its filter may still be restarting.
 
-The agent you run needs `workspace: true` and a place in `orchestration.allowedAgents`, as for
+The agent you run needs `workspace: true`, as for
 [any repository run](orchestrator.md#what-can-take-a-workspace).
 
 ## Use it

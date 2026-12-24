@@ -465,6 +465,7 @@ func TestProfileAppliesOnlyWhatIsDeclared(t *testing.T) {
 // TestProfileDeploymentFileDeclaresAnAgent checks that a deployment file under the mock profile adds an
 // agent and that the next run without the file removes it: an agent is in the files of the run or it is not
 // installed. An agent renders as an AgentTemplate (model, prompt) and a thin Agent that references it.
+// A declared agent is callable through the gateway without a list of names, and only while it is declared.
 func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 	failDiag(t)
 	baseline(t)
@@ -488,6 +489,8 @@ func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "deployment.yaml")
 	require.NoError(t, os.WriteFile(file, doc, 0o600))
 
+	const notRouted = "the gateway answered HTTP 404"
+
 	t.Run("a file under mock adds the agent", func(t *testing.T) {
 		res := runProfile(t, 6*time.Minute, append(mockEnv(t), valuesEnv+"="+file), "mock")
 		require.Equal(t, 0, res.code, res.combined())
@@ -499,6 +502,17 @@ func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 		has, err := releaseValuesHaveAgent(t, name)
 		require.NoError(t, err)
 		assert.True(t, has, "the release values name the agent")
+
+		kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m", "agent/"+name)
+		waitFilterRollout(t)
+		var task cmdResult
+		// The gateway may take a moment to program the route. A 404 starts no run, so only that is tried again.
+		eventually(t, 2*time.Minute, 5*time.Second, "the gateway routes the declared agent", func() (bool, string) {
+			task = runTask(t, name, "say hello")
+			return !strings.Contains(task.stderr, notRouted), task.combined()
+		})
+		require.Equal(t, 0, task.code, task.combined())
+		assert.Contains(t, task.stdout, fmt.Sprintf(markerFmt, model), "the mock's reply")
 	})
 	t.Run("a run without the file removes it", func(t *testing.T) {
 		res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
@@ -509,6 +523,15 @@ func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 		has, err := releaseValuesHaveAgent(t, name)
 		require.NoError(t, err)
 		assert.False(t, has, "the release values must not name the agent")
+
+		waitFilterRollout(t)
+		var task cmdResult
+		eventually(t, 2*time.Minute, 5*time.Second, "the gateway stops routing the removed agent", func() (bool, string) {
+			task = runTask(t, name, "say hello")
+			return strings.Contains(task.stderr, notRouted), task.combined()
+		})
+		assert.NotEqual(t, 0, task.code, "the same call is refused")
+		assert.NotContains(t, task.stdout, fmt.Sprintf(markerFmt, model))
 	})
 	assertKagentUnchanged(t)
 }

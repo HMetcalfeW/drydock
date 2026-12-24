@@ -2,13 +2,12 @@
 {{- $hostname := required "orchestration.hostname is required" .Values.orchestration.hostname }}
 {{- $tlsSecret := required "orchestration.tlsSecretRef is required" .Values.orchestration.tlsSecretRef }}
 {{- $knownPaths := list "/mcp" }}
-{{- range .Values.orchestration.allowedAgents }}
-{{- $agentPath := printf "/agents/kagent/%s" . }}
-{{- $knownPaths = concat $knownPaths (list $agentPath (printf "%s/.well-known/agent-card.json" $agentPath)) }}
-{{- end }}
 {{- if .Values.orchestration.snapshotImage }}
 {{- $knownPaths = append $knownPaths "/snapshots" }}
 {{- end }}
+{{- /* The access log writes these paths, and any agent path of the fixed pattern below, as they came; every
+other path is "unmatched". No agent name is rendered here: a change of this object restarts the gateway and ends
+its open connections. So a request for an agent that does not exist is logged with that name. */}}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
@@ -53,7 +52,8 @@ spec:
             request.headers["x-drydock-acceptance-id"].matches("^drydock-acceptance-[0-9a-f]{32}$")
             ? request.headers["x-drydock-acceptance-id"] : null
           drydock_path: >-
-            request.path in {{ $knownPaths | toJson }}
+            request.path in {{ $knownPaths | toJson }} ||
+            request.path.matches("^/agents/kagent/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(/[.]well-known/agent-card[.]json)?$")
             ? request.path : "unmatched"
 ---
 apiVersion: gateway.networking.k8s.io/v1

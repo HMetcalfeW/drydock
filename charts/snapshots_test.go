@@ -224,7 +224,8 @@ backendRefs:
 		return str(named(t, docs, "AgentgatewayParameters", "orchestration"),
 			"spec", "rawConfig", "frontendPolicies", "accessLog", "add", "drydock_path")
 	}
-	assert.Contains(t, logged(docs), `"/snapshots"]`)
+	assert.Contains(t, logged(docs), `request.path in ["/mcp","/snapshots"] || `)
+	assert.Contains(t, logged(plain), `request.path in ["/mcp"] || `)
 	assert.NotContains(t, logged(plain), "/snapshots")
 }
 

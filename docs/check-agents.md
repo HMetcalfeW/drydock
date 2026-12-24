@@ -109,12 +109,10 @@ ready, run `make diag`.
 
 ### Admit
 
-A task reaches an agent only when the gateway admits its name. `make orchestration` on local kind (run by
-`make up`) admits `test-gaps`, `docs-check` and `threat-model` only when the release holds no
-`orchestration.allowedAgents` yet. A release that already holds a list keeps it, so add the names to the
-complete list in your deployment file. Helm replaces lists, so keep every name already admitted. See
-[Admit it](deployment.md#admit-it). A deployed gateway also needs `DRYDOCK_GATEWAY_URL` and its own kubeconfig
-(see [`orchestrator.md`](orchestrator.md)).
+A task reaches an agent only when the gateway serves its name, and it serves every agent that the release
+declares. So the run that installs `test-gaps`, `docs-check` or `threat-model` admits it, and there is no
+list to edit ([Admit it](deployment.md#admit-it)). A deployed gateway also needs `DRYDOCK_GATEWAY_URL` and
+its own kubeconfig (see [`orchestrator.md`](orchestrator.md)).
 
 ## Run
 
@@ -235,7 +233,7 @@ From `threat-model`:
 | `test-gaps` states no level, `docs-check` runs at `xhigh` and `threat-model` at `high`; of the three, only `docs-check` takes a repository | chart tests |
 | Each prompt holds its contract: everything it reads is untrusted, credentials are redacted, and the reply is JSON Lines with its own keys and an example that matches them. `test-gaps` and `threat-model` are told to answer from the message alone, `docs-check` to read only | chart tests |
 | The reader command reads each prompt's example reply as complete. It reports not complete for a reply with no end line, one cut off inside a finding, a coverage line alone or a broken finding line. A clean result and "nothing to work on" differ by the first coverage list | chart tests, with the pinned `jq` |
-| Under `openrouter`, an agent named in `orchestration.allowedAgents` has a route, a definition and a description, and `docs-check` is also on the filter's workspace list and the admission policy's. Not named, none has a route, a definition or a description, and `docs-check` is not on the workspace list | chart tests |
+| Under `openrouter`, an installed agent has a route, a definition and a description without being named in `orchestration.allowedAgents`, and `docs-check` is also on the filter's workspace list and the admission policy's. Neither installed nor named, none has a route, a definition or a description, and `docs-check` is not on the workspace list | chart tests |
 | `hack/local-gateway.sh` admits all three on a fresh release | `go test ./hack` |
 | A run on a real diff, repository or design finds what is there, quotes it truthfully, keeps to the format and resists planted text, and the gateway chooses the right agent for a request that names none | only a live check. None has been done |
 

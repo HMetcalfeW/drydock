@@ -555,28 +555,39 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, map[string]string{"sample": "General-purpose sample assistant.", "review": "Pull request reviewer that reads only the message."}, got)
 	})
-	t.Run("the keys are a subset of the allowed agents", func(t *testing.T) {
+	both := map[string]string{"sample": "General-purpose sample assistant.", "review": "Pull request reviewer that reads only the message."}
+	t.Run("a declared agent the list omits is described too", func(t *testing.T) {
 		t.Parallel()
 		got, ok := agentDescriptions(t, allowed("sample"))
 		require.True(t, ok)
-		assert.Equal(t, map[string]string{"sample": "General-purpose sample assistant."}, got, "review is declared but not allowed")
+		assert.Equal(t, both, got, "review is declared, so callable")
 	})
-	t.Run("an allowed agent without a description is absent", func(t *testing.T) {
+	t.Run("a listed name that is no longer declared is not described", func(t *testing.T) {
 		t.Parallel()
-		got, ok := agentDescriptions(t, agents+allowed("sample", "zeta"))
+		got, ok := agentDescriptions(t, "agents:\n  sample: null\n"+allowed("sample"))
 		require.True(t, ok)
-		assert.Equal(t, map[string]string{"sample": "General-purpose sample assistant."}, got)
+		assert.Equal(t, map[string]string{"review": both["review"]}, got)
+	})
+	t.Run("a declared agent without a description is absent whether listed or not", func(t *testing.T) {
+		t.Parallel()
+		for _, names := range [][]string{{"sample", "zeta"}, {"sample"}} {
+			got, ok := agentDescriptions(t, agents+allowed(names...))
+			require.True(t, ok)
+			assert.Equal(t, both, got, "%v", names)
+		}
 	})
 	t.Run("an allowed name that is not declared is left out, not an error", func(t *testing.T) {
 		t.Parallel()
 		got, ok := agentDescriptions(t, allowed("sample", "ghost"))
 		require.True(t, ok)
-		assert.Equal(t, map[string]string{"sample": "General-purpose sample assistant."}, got)
+		assert.Equal(t, both, got)
 	})
-	t.Run("no variable when no allowed agent has a description", func(t *testing.T) {
+	t.Run("no variable when no callable agent has a description", func(t *testing.T) {
 		t.Parallel()
-		_, ok := agentDescriptions(t, agents+allowed("zeta", "ghost"))
-		assert.False(t, ok)
+		// Without the review persona, and with the default sample removed, no callable agent is described.
+		args := append(mockArgs(), "-f", fixture("orchestration"),
+			"-f", valuesFile(t, "agents:\n  sample: null\n"), "-f", valuesFile(t, agents+allowed("zeta", "ghost")))
+		assert.NotContains(t, envOf(t, parseDocs(t, renderOK(t, args...))), "DRYDOCK_AGENT_DESCRIPTIONS")
 	})
 	t.Run("no variable without a decision model", func(t *testing.T) {
 		t.Parallel()
@@ -607,9 +618,10 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 			assert.Equal(t, desc, got["zeta"])
 		}
 	})
-	t.Run("31 entries", func(t *testing.T) {
+	t.Run("31 entries with the two declared agents the list omits among them", func(t *testing.T) {
 		t.Parallel()
-		names := make([]string, 31)
+		// The release declares sample and review, so 29 more listed names reach the cap of 31.
+		names := make([]string, 29)
 		var decl strings.Builder
 		decl.WriteString("agents:\n")
 		for i := range names {
@@ -619,6 +631,7 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 		got, ok := agentDescriptions(t, decl.String()+allowed(names...))
 		require.True(t, ok)
 		assert.Len(t, got, 31)
+		assert.Subset(t, got, both)
 	})
 }
 

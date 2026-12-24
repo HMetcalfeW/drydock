@@ -669,7 +669,7 @@ func TestReportPersonaReader(t *testing.T) {
 }
 
 // reportGatewayArgs is the openrouter profile with orchestration on and these overlays installed. The
-// fixture admits sample and review until a later file names them, as an operator does.
+// fixture's list names sample and review; the declared personas are callable beside them.
 func reportGatewayArgs(extra ...string) []string {
 	args := append(openrouterArgs(), orchestrationArgs()...)
 	for _, p := range reportPersonas() {
@@ -707,13 +707,39 @@ func TestReportPersonasThroughTheGateway(t *testing.T) {
 		assert.Empty(t, admissionViolations(docs, true))
 	})
 
-	t.Run("installed but not named they have no route and the decision model is never told of them", func(t *testing.T) {
+	t.Run("declared, so routed and described without being named and only two take a workspace", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, reportGatewayArgs()...))
+		args := reportGatewayArgs()
+		docs := parseDocs(t, renderOK(t, args...))
 		env := envOf(t, docs)
+		var defs map[string]definition
+		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
+		var descs map[string]string
+		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
 		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
 		for _, p := range reportPersonas() {
-			require.NotNil(t, find(docs, "AgentTemplate", p.name), "declared")
+			assert.Contains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
+			assert.Equal(t, definition{Model: p.model, Provider: providers[p.name]}, defs[p.name], p.name)
+			assert.Equal(t, str(named(t, docs, "AgentTemplate", p.name), "spec", "description"), descs[p.name])
+			assert.Contains(t, route, "/agents/kagent/"+p.name)
+			assert.Contains(t, route, "/agents/kagent/"+p.name+"/.well-known/agent-card.json")
+		}
+		_, filter := workspaceLists(t, args...)
+		assert.Equal(t, `["docs-check","finding-check","sample"]`, filter)
+	})
+
+	t.Run("those neither declared in the run nor named have no route and the decision model is never told of them", func(t *testing.T) {
+		t.Parallel()
+		args := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs("test-gaps")...)
+		docs := parseDocs(t, renderOK(t, args...))
+		env := envOf(t, docs)
+		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		assert.Contains(t, route, "/agents/kagent/test-gaps", "the declared one")
+		for _, p := range reportPersonas() {
+			if p.name == "test-gaps" {
+				continue
+			}
+			require.Nil(t, find(docs, "AgentTemplate", p.name), "not declared")
 			assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
 			assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], p.name)
 			assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], p.name)
