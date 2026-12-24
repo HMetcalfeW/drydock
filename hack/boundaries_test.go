@@ -454,7 +454,6 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 	t.Run("apply runs profile.sh with no argument", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"-n", "apply"},
-			{"-n", "apply", "INFERENCE_PROFILE=anthropic"},
 			{"-n", "apply", "DRYDOCK_PLATFORM=existing"},
 			{"-n", "apply", "DRYDOCK_PLATFORM=disposable"},
 		} {
@@ -462,6 +461,34 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 			require.Equal(t, 0, res.code, "%v: %s", args, res.stderr)
 			assert.Equal(t, "hack/profile.sh", strings.TrimSpace(res.stdout), "%v", args)
 		}
+	})
+	// A second source for the selection would be left out without a word, so make refuses it before the script
+	// starts; make profile takes it as before.
+	t.Run("apply refuses INFERENCE_PROFILE", func(t *testing.T) {
+		const refusal = "make apply takes its selection from ~/.config/drydock/apply.env: unset INFERENCE_PROFILE"
+		for _, tt := range []struct {
+			name string
+			env  []string
+			args []string
+		}{
+			{name: "on the command line", args: []string{"apply", "INFERENCE_PROFILE=anthropic"}},
+			{name: "on the command line, the default value", args: []string{"apply", "INFERENCE_PROFILE=mock"}},
+			{name: "on the command line, empty", args: []string{"apply", "INFERENCE_PROFILE="}},
+			{name: "in the environment", env: []string{"INFERENCE_PROFILE=anthropic"}, args: []string{"apply"}},
+			{name: "in the environment, a dry run", env: []string{"INFERENCE_PROFILE=anthropic"}, args: []string{"-n", "apply"}},
+			{name: "in the environment that overrides", env: []string{"INFERENCE_PROFILE=anthropic"}, args: []string{"-e", "apply"}},
+			{name: "beside another goal", args: []string{"help", "apply", "INFERENCE_PROFILE=anthropic"}},
+		} {
+			f := makeFixture(t)
+			res := f.makeEnv(t, tt.env, tt.args...)
+			assert.NotEqual(t, 0, res.code, tt.name)
+			assert.Contains(t, res.stderr, refusal, tt.name)
+			assert.Equal(t, 1, strings.Count(strings.TrimRight(res.stderr, "\n"), "\n")+1, "%s: one line: %s", tt.name, res.stderr)
+			assert.Empty(t, strings.TrimSpace(res.stdout), "%s: no recipe ran or was printed", tt.name)
+		}
+		res := makeFixture(t).makeEnv(t, []string{"INFERENCE_PROFILE=anthropic"}, "-n", "profile")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
 	})
 	t.Run("help describes apply", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")

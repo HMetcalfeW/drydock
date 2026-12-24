@@ -59,10 +59,10 @@ func helmDryRun(t *testing.T, args ...string) string {
 }
 
 // dryRunFacts runs the script's jq program on a dry run's output and returns what it prints, by kind: the
-// names after "model ", "agent " and "secret ", whether "decisions" came out, and the provider types.
+// names after "model ", "agent " and "secret ", whether "decisions" and "gateway" came out, and the provider types.
 type dryRunFacts struct {
 	models, agents, types, secrets []string
-	decisions                      bool
+	decisions, gateway             bool
 }
 
 func factsOf(t *testing.T, dry string) dryRunFacts {
@@ -88,12 +88,13 @@ func factsOf(t *testing.T, dry string) dryRunFacts {
 			f.secrets = append(f.secrets, name)
 		case "decisions":
 			f.decisions = true
+		case "gateway":
+			f.gateway = true
 		default:
 			require.Failf(t, "the program printed a line it should not", "%q", line)
 		}
 	}
 	slices.Sort(f.models)
-	slices.Sort(f.agents)
 	return f
 }
 
@@ -152,7 +153,9 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 			assert.NotEmpty(t, facts.models)
 			// The subscription probe is an agent of the chart's own, not one of the values'.
 			wantAgents := slices.DeleteFunc(names(t, rendered, "Agent"), func(n string) bool { return n == "subscription-probe" })
-			assert.Equal(t, wantAgents, facts.agents, "the agents jq derives are the ones the chart renders")
+			assert.Equal(t, wantAgents, facts.agents, "the agents jq derives are the ones the chart renders, sorted")
+			// The gateway's filter is what the run waits for, so jq says so exactly when the chart renders it.
+			assert.Equal(t, slices.Contains(names(t, rendered, "Deployment"), "orchestration-filter"), facts.gateway, "jq flags the gateway exactly when the render has its filter")
 			// A decision model is served by the decisions listener: the golden renders it, and jq says so.
 			assert.Equal(t, strings.Contains(rendered, "name: decisions"), facts.decisions, "jq flags a decision model exactly when the render has the decisions listener")
 		})
@@ -170,6 +173,17 @@ func TestDryRunFactsAreNotEmpty(t *testing.T) {
 		assert.Equal(t, []string{"sample"}, facts.agents)
 		assert.True(t, facts.decisions)
 		assert.Contains(t, facts.types, "mock")
+		assert.False(t, facts.gateway, "the mock profile alone installs no gateway")
+	})
+	t.Run("the gateway of an orchestration release", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, factsOf(t, helmDryRun(t, decisionOrchestrationArgs()...)).gateway)
+	})
+	t.Run("agents come out sorted, whatever order the files give them in", func(t *testing.T) {
+		t.Parallel()
+		const agent = `={"harness":"kagent","models":[{"use":"claude-opus-5-6"}],"prompt":{"text":"p"}}`
+		facts := factsOf(t, helmDryRun(t, "--set-json", "agents.zeta"+agent, "--set-json", "agents.alpha-2"+agent))
+		assert.Equal(t, []string{"alpha-2", "sample", "zeta"}, facts.agents)
 	})
 	t.Run("a model that is nulled is not a model", func(t *testing.T) {
 		t.Parallel()

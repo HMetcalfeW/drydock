@@ -34,7 +34,9 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // call's kind, not by a shared counter. A `create secret generic NAME` also appends its stdin to
 // stdin.create.NAME, so a run that stores two Secrets shows which value reached which; STUB_SECRET_FAIL
 // names a Secret whose `create` fails (after it read its stdin). STUB_MISSING_CRD lists CRD names that `get crd` reports as
-// absent; STUB_WAIT_FAIL makes the agent Ready wait fail; STUB_GW_PROGRAMMED_FIRST overrides the
+// absent; STUB_WAIT_FAIL makes the agent Ready wait fail, and STUB_FILTER_ROLLOUT_FAIL the rollout wait of the
+// gateway's filter; an agent asked for by name is Ready unless STUB_NOT_READY (separated by spaces) names it, and
+// STUB_AGENT_QUERY_FAIL makes the question fail; STUB_GW_PROGRAMMED_FIRST overrides the
 // first `get gateway inference-gateway` reply before subsequent calls return STUB_GW_PROGRAMMED
 // (default "1 True 1"); STUB_SVC_TYPE, STUB_SVC_PORTS and STUB_SVC_EXTERNAL_IPS set the fields of
 // the combined `get svc inference-gateway` jsonpath reply (the ports default to 8080 and 8081, the listener the
@@ -62,8 +64,15 @@ case "$*" in
     case " ${STUB_ABSENT_SECRETS-} " in *" $5 "*) exit 0 ;; esac
     printf 'secret/%s\n' "$5"
     exit 0 ;;
-  *"wait --for=condition=Ready agent/sample"*)
+  "-n kagent rollout status deployment/orchestration-filter "*)
+    [ -z "${STUB_FILTER_ROLLOUT_FAIL-}" ] || exit 1
+    exit 0 ;;
+  *"wait --for=condition=Ready agent/"*)
     [ -z "${STUB_WAIT_FAIL-}" ] || exit 1
+    exit 0 ;;
+  "-n kagent get agent "*)
+    [ -z "${STUB_AGENT_QUERY_FAIL-}" ] || exit 1
+    case " ${STUB_NOT_READY-} " in *" $5 "*) echo False ;; *) echo True ;; esac
     exit 0 ;;
   *"get agentgatewaymodel -o jsonpath={range"*)
     [ -z "${STUB_MODELS_FAIL-}" ] || exit 1

@@ -9,8 +9,8 @@
 #
 # make passes its whole environment to every recipe, and most recipes run tools by name on the
 # .bin-first PATH, so the secrets the caller set are removed here unless the Makefile marked the recipe
-# as a secret path (DRYDOCK_SECRET_RECIPE=1, a target-specific variable of profile and
-# bedrock-credentials, each one path-qualified script). The names are the ones the secret-path scripts keep
+# as a secret path (DRYDOCK_SECRET_RECIPE=1, a target-specific variable of profile, apply
+# and bedrock-credentials, each one path-qualified script). The names are the ones the secret-path scripts keep
 # (the ! and @ names of their clean_env calls); a test compares the two lists. The gateway bearers the
 # acceptance tests in test/gatewayreview read are removed in every recipe: no script takes them from the
 # environment (hack/orchestration-kind.sh mints them for the CI run), so a value a caller exported from

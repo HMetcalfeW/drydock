@@ -79,6 +79,10 @@
 # the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
 # does are logged. Secrets are never deleted.
+# The run then waits for what a caller needs: the models, the gateway's filter (when orchestration.enabled is true) and,
+# in one kubectl wait and last of all, every agent the values declare. An agent that does not get Ready is named (exit
+# 1, no ready line). Before the ready line the run says which agents callers can reach and how, or that the gateway is
+# not installed.
 # Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
 # put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. Off CI a key Secret (anthropic-api-key,
 # openrouter-api-key) that is already in the cluster is kept, so that an apply with nobody at the keychain (over SSH)
@@ -801,11 +805,11 @@ dry_run="$(helm install drydock "$ROOT/charts/drydock" --namespace "$ns" --dry-r
 # What the rest of the script needs, with no name written in it: .chart.values * .config is the chart's defaults
 # under the user values (jq's recursive merge standing in for Helm's own; a model set to null is gone). One
 # line each: "model NAME" (every key that is not null), "agent NAME", "decisions" (some model has api:
-# decisions), "type T" (the type of the provider that serves a model), "secret NAME" (the secretRef.name of a
+# decisions), "gateway" (orchestration.enabled is true), "type T" (the type of the provider that serves a model), "secret NAME" (the secretRef.name of a
 # selfhosted provider that serves a model) and "!" or "!secret" for a name or a type that is not a plain one,
 # which jq refused to print. A model that an agent sets reasoningEffort max on, or lists max
 # for in allowedEfforts, also has the gateway model "NAME.max", which the chart renders beside it, so that is a
-# "model" line too.
+# "model" line too. The "agent" lines are sorted by name.
 # shellcheck disable=SC2016 # a jq program, not a shell expansion
 facts="$(printf '%s' "$dry_run" | jq -r '
   def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
@@ -821,16 +825,18 @@ facts="$(printf '%s' "$dry_run" | jq -r '
         | select(.reasoningEffort == "max" or any(.allowedEfforts | arrays | .[]; . == "max")) | .use]
       | unique[] | if dns then "model " + . + ".max" else "!" end),
     ($models[] | select(.value.api == "decisions") | "decisions"),
+    (if ($v.orchestration | obj | .enabled) == true then "gateway" else empty end),
     ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj | .type) as $t
       | if ($t | type) == "string" and ($t | test("\\A[a-z]+\\z")) then "type " + $t else "!" end),
     ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj)
       | select(.type == "selfhosted" and .secretRef != null)
       | (.secretRef | obj | .name) as $n | if ($n | subdomain) then "secret " + $n else "!secret" end),
-    ($agents[] | if (.key | dns) then "agent " + .key else "!" end)
+    ($agents | sort_by(.key)[] | if (.key | dns) then "agent " + .key else "!" end)
 ' | awk '!seen[$0]++')" || die "could not read the values Helm computed; nothing was changed"
 wait_models=""
 new_agents=""
 has_decisions=0
+has_gateway=0
 mock_served=0
 selfhosted_served=0
 key_secrets=""
@@ -839,6 +845,7 @@ while IFS= read -r line; do
     "model "*) wait_models="$wait_models ${line#model }" ;;
     "agent "*) new_agents="$new_agents ${line#agent }" ;;
     decisions) has_decisions=1 ;;
+    gateway) has_gateway=1 ;;
     "type mock") mock_served=1 ;;
     "type selfhosted")
       if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ]; then
@@ -1122,16 +1129,41 @@ for m in $wait_models; do
 done
 [ "$selfhosted_served" = 0 ] || log "the self-hosted endpoint was not called: the gateway accepted its models, so a wrong address or key is not reported here"
 
-# The chart declares the agent sample and a deployment file can set it to null, so it is waited for only when
-# this run declares it. A dry run with no chart values says nothing about the agents: no reason to skip.
-case "$new_agents " in
-  *" sample "*) kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m ;;
-  *)
-    printf '%s' "$dry_run" | jq -e '.chart.values | objects' >/dev/null 2>&1 ||
-      die "could not read the agents of this run from the values Helm computed; the release has been upgraded, and agent/sample was not waited for"
-    log "the values of this run declare no agent sample: not waiting for agent/sample"
-    ;;
-esac
+# A dry run with no chart values says nothing about the agents or the gateway: an error, never a run with neither.
+printf '%s' "$dry_run" | jq -e '.chart.values | objects' >/dev/null 2>&1 ||
+  die "could not read the agents of this run from the values Helm computed; the release has been upgraded, and no agent was waited for"
+if [ "$has_gateway" = 1 ]; then
+  kubectl -n kagent rollout status deployment/orchestration-filter --timeout=300s ||
+    die "the release has been upgraded, but deployment/orchestration-filter in kagent did not finish rolling out, so no agent was waited for"
+fi
+# One wait for every declared agent. kubectl shares the timeout among the names, so after one that stays unready its
+# own message can name agents that are Ready: each is asked for.
+if [ -n "$new_agents" ]; then
+  waited=""
+  for name in $new_agents; do
+    waited="$waited agent/$name"
+  done
+  # shellcheck disable=SC2086 # one argument per agent; jq printed only plain names
+  if ! kubectl -n kagent wait --for=condition=Ready $waited --timeout=10m; then
+    unready=""
+    for name in $new_agents; do
+      ready="$(kubectl -n kagent get agent "$name" -o jsonpath="{.status.conditions[?(@.type=='Ready')].status}" 2>/dev/null || true)"
+      [ "$ready" = True ] || unready="$unready $name"
+    done
+    [ -z "$unready" ] ||
+      die "the release has been upgraded, but these agents are not Ready:$unready; see kubectl -n kagent get agent"
+    die "the release has been upgraded, but the wait for the agents failed (kubectl's message is above); see kubectl -n kagent get agent"
+  fi
+fi
+if [ "$has_gateway" = 0 ]; then
+  log "the orchestration gateway is not installed, so no caller can reach an agent yet; make orchestration installs it on local kind, and docs/orchestrator.md has the steps for another cluster"
+elif [ -z "$new_agents" ]; then
+  log "the gateway is installed, and the values of this run declare no agent to call"
+else
+  log "agents that callers can reach:$new_agents"
+  log "call one with hack/task.sh --agent <name> \"<task>\", or over A2A at the path /agents/kagent/<name>"
+  log "in Claude Code, Codex or another MCP client, ask for an agent by name or describe the task; to connect one, see docs/orchestrator.md"
+fi
 case "$profile" in
   bedrock) log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied" ;;
   openrouter) log "profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored" ;;

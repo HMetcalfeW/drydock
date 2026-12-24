@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -614,6 +615,32 @@ class LocalReviewTest(unittest.TestCase):
             self.assertEqual(call.call_args_list[0].args[0][:2], ["/usr/local/bin/docker", "build"])
             self.assertEqual(call.call_args_list[1].args[0][0], str(root / ".bin/kind"))
             self.assertEqual(call.call_args_list[1].args[0][-2:], ["--name", "drydock"])
+
+    def test_the_temporary_gateway_admits_review_and_nothing_else(self):
+        helm = runner.ROOT / ".bin" / "helm"
+        if not helm.is_file():
+            if os.environ.get("CI") == "true" or os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail("pinned helm is missing; run make tools")
+            self.skipTest("pinned helm is missing; run make tools")
+        seen = []
+
+        def capture(_helm, _kubectl, values, templates, _env):
+            seen.append((values, templates))
+            raise runner.ReviewError("captured")
+
+        with patch.object(runner, "render", side_effect=capture), self.assertRaisesRegex(runner.ReviewError, "captured"):
+            runner.edge_objects(helm, [], "review-local", 8443, "drydock/orchestration-filter:local-0", {})
+        values, templates = seen[0]
+        self.assertIn("orchestration/filter.yaml", [f"orchestration/{name}" for name in runner.EDGE_TEMPLATES])
+        with tempfile.TemporaryDirectory() as home:
+            env = {"PATH": "/usr/bin:/bin", "HOME": home, "KUBECONFIG": "/dev/null", "HELM_CACHE_HOME": home,
+                   "HELM_CONFIG_HOME": home, "HELM_DATA_HOME": home}
+            args = [arg for template in templates for arg in ("--show-only", f"templates/{template}")]
+            manifest = subprocess.run(
+                [str(helm), "template", "drydock", str(runner.ROOT / "charts" / "drydock"), "-n", runner.INFERENCE, *values, *args],
+                check=True, capture_output=True, text=True, env=env).stdout
+        allowed = re.findall(r'- name: DRYDOCK_ALLOWED_AGENTS\n\s+value: "([^"]*)"', manifest)
+        self.assertEqual(allowed, ["review"])
 
     def test_receipt_and_criteria_must_be_safe_for_local_review(self):
         with tempfile.TemporaryDirectory() as temp:

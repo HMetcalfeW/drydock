@@ -382,7 +382,9 @@ def edge_objects(helm, kubectl, stem, port, image, env):
               f"orchestration.filterImage={image},orchestration.allowedAgents[0]=review,"
               f"orchestration.allowedSubjects[0]=system:serviceaccount:{NS}:{stem}-owner")
     objects = render(helm, kubectl,
-                     ["--set-string", config, "--set", f"orchestration.enabled=true,orchestration.publicPort={port}"],
+                     # Every declared agent is callable, so the chart's sample is removed: this gateway serves review alone.
+                     ["--set-string", config, "--set",
+                      f"orchestration.enabled=true,orchestration.publicPort={port},agents.sample=null"],
                      [f"orchestration/{name}" for name in EDGE_TEMPLATES], env)
     kinds = {}
     for obj in objects:

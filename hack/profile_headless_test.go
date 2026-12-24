@@ -390,7 +390,7 @@ func TestProfileHeadlessUsage(t *testing.T) {
 		"the flag twice":                 {"--rotate-keys", "--rotate-keys", "openrouter"},
 		"the flag twice, no selection":   {"--rotate-keys", "--rotate-keys"},
 		"the flag after the selection":   {"openrouter", "--rotate-keys"},
-		"the flag and no selection":      {"--rotate-keys"},
+		"the flag with DRYDOCK_VALUES":   {"--rotate-keys"},
 		"the flag and two selections":    {"--rotate-keys", "openrouter", "anthropic"},
 		"the flag and an empty argument": {"--rotate-keys", ""},
 	} {

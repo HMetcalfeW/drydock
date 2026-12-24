@@ -81,6 +81,13 @@ export KUBECONFIG := /dev/null/drydock-disabled
 endif
 
 INFERENCE_PROFILE ?= mock
+# make apply takes the selection from apply.env (hack/profile.sh), so one given to make would be left out unsaid.
+# The default above has the origin "file"; the command line and the environment have others.
+ifneq ($(filter apply,$(MAKECMDGOALS)),)
+ifneq ($(origin INFERENCE_PROFILE),file)
+$(error make apply takes its selection from ~/.config/drydock/apply.env: unset INFERENCE_PROFILE)
+endif
+endif
 
 # Recipes read these as shell variables ("$$VAR"), never as Make text, so a value with shell
 # metacharacters stays one argument for the script to validate.
