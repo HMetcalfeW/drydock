@@ -1,6 +1,7 @@
 #!/bin/bash -p
 # Bootstraps and exercises the private HTTPS gateway on a fresh GitHub-hosted kind runner (job e2e only):
-#   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns
+#   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns,
+#                                          filling the build caches in the background meanwhile
 #   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
 #                                          make e2e through the gateway, without SWEEP_TESTS
 #   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TESTS alone
@@ -10,6 +11,11 @@
 # six-minute grace. Two of them do not call t.Parallel, so go test finishes each of them, one after the other, before
 # the others resume. TestCrashedRunEndsFailed kills the worker that runs every sandbox.
 # TestSandboxNetworkFromInside turns the sandbox shell on, and ends the run if it cannot turn it off again.
+# While make up runs, up builds the mock, filter and snapshot store images, untagged, and compiles the two
+# test binaries, so the later steps find their layers in the BuildKit cache and their packages in the Go
+# build cache. Those steps still build and check everything. A failed warm-up fails nothing: up logs it and
+# the end of its log once make up is done, and it waits for the warm-up, or on INT or TERM stops it, before
+# it exits.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
@@ -17,7 +23,8 @@
 # use_go (setup-go's directory on the job's PATH first, then the fixed ones; never .bin or the repository),
 # and make e2e gets that go's directory first on its PATH. The filter and snapshot store images and the gateway
 # acceptance tests build from tracked files only (check_filter_files, check_snapshot_files,
-# check_gateway_test_files). The gateway's CA goes to
+# check_gateway_test_files), and the warm-up compiles tracked files only too (those checks, and
+# check_image_sources and check_build_files for what they leave out). The gateway's CA goes to
 # every client as DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
 # The acceptance and history checks need two caller identities (initial owner, renewed owner, and other), so
 # this is the one place tokens reach a process in its environment: gateway_go_test pipes the optional owner
@@ -61,6 +68,9 @@ verify_on_exit=0
 overlay=""
 private_values=""
 forward_pid=""
+# The cache warm-up of up: the process groups of its two lanes and the directory of its logs.
+warm_pids=""
+warm_dir=""
 
 # The verified tools, called by name below.
 kubectl() { "$KUBECTL" "$@"; }
@@ -88,6 +98,98 @@ ci_env() {
   done
 }
 
+# warm NAME COMMAND...: runs COMMAND, which only fills a cache, with its output in a log of its own. A
+# failure, a die included, leaves NAME.failed for report_warmup and goes no further.
+warm() {
+  local name="$1"
+  shift
+  ("$@") >"$warm_dir/$name.log" 2>&1 || : >"$warm_dir/$name.failed"
+}
+
+# warm_mock: the build of Makefile's image-load, untagged.
+warm_mock() {
+  local arch
+  check_image_sources "mock LLM image" go.mod go.sum cmd/mock-llm internal/mockllm
+  arch="$(docker version --format '{{.Server.Arch}}')" || die "docker did not report the server's arch"
+  case "$arch" in
+    aarch64 | arm64) arch=arm64 ;;
+    x86_64 | amd64) arch=amd64 ;;
+    *) die "unsupported Docker server arch: $arch" ;;
+  esac
+  docker build --platform "linux/$arch" .
+}
+
+# warm_image NAME: the build of build_image in local-gateway.sh, untagged.
+warm_image() {
+  docker build --provenance=false --sbom=false -q -f "$ROOT/images/$1/Dockerfile" "$ROOT"
+}
+
+# warm_test_binary PACKAGE [FLAG...]: compiles the test binary of PACKAGE with the go, environment and
+# flags of the test step, and throws the binary away.
+warm_test_binary() {
+  local package="$1"
+  shift
+  use_go
+  check_build_files -test "$@" "$package"
+  env -i "${GO_ENV[@]}" "$GO" -C "$ROOT" test -c -o /dev/null "$@" "$package"
+}
+
+warm_images() {
+  export -n KUBECONFIG
+  warm mock warm_mock
+  warm orchestration-filter warm_image orchestration-filter
+  warm snapshot-store warm_image snapshot-store
+}
+
+warm_test_binaries() {
+  export -n KUBECONFIG
+  warm gatewayreview warm_test_binary ./test/gatewayreview
+  warm e2e warm_test_binary ./test/e2e -tags e2e
+}
+
+# start_warmup: runs the two lanes in the background, their output away from make up's. set -m gives each
+# lane a process group of its own, so that stop_warmup reaches docker, go and the compilers too.
+start_warmup() {
+  warm_dir="$(mktemp -d "$SCRATCH_HOME/warm.XXXXXX")"
+  set -m
+  warm_images </dev/null >"$warm_dir/images.lane" 2>&1 &
+  warm_pids="$!"
+  warm_test_binaries </dev/null >"$warm_dir/test-binaries.lane" 2>&1 &
+  warm_pids="$warm_pids $!"
+  set +m
+}
+
+wait_warmup() {
+  local pid
+  for pid in $warm_pids; do
+    wait "$pid" || true
+  done
+  warm_pids=""
+}
+
+stop_warmup() {
+  local pid
+  for pid in $warm_pids; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  wait_warmup
+}
+
+report_warmup() {
+  local failed
+  for failed in "$warm_dir"/*.failed; do
+    [ -e "$failed" ] || continue
+    failed="${failed%.failed}"
+    log "warning: the cache warm-up of ${failed##*/} failed; the real step still builds it. The end of its log:"
+    tail -n 20 "$failed.log" >&2
+  done
+}
+
+up_cleanup() {
+  stop_warmup
+  remove_private_dirs
+}
+
 up() {
   local existing baseline_tmp rc=0 verify_rc=0
   [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/infra/kind/terraform.tfstate" ] ||
@@ -98,7 +200,16 @@ up() {
   baseline_tmp="$SCRATCH_HOME/host-kubeconfig.baseline"
   "$ROOT/hack/host-kubeconfig.sh" record "$baseline_tmp"
   printf 'owned=true\n' >>"${GITHUB_OUTPUT:?GitHub step output path required}"
+  check_filter_files
+  check_snapshot_files
+  check_gateway_test_files
+  trap up_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  start_warmup
   INFERENCE_PROFILE=mock make up || rc=$?
+  wait_warmup
+  report_warmup
   "$ROOT/hack/host-kubeconfig.sh" verify "$baseline_tmp" || verify_rc=$?
   [ "$rc" -eq 0 ] || exit "$rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"

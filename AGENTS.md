@@ -124,7 +124,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
