@@ -119,7 +119,7 @@ every sandbox. Then
 `TestSandboxNetworkFromInside` runs, also alone. It turns the sandbox shell on in the kagent controller's
 configuration, sends requests from inside a sandbox and turns the shell off again; if it cannot show that the shell
 is off, it ends the whole test run. Both skip off CI. Then `TestPerRequestSweepRemovesAFailedAgent`, which waits out
-a six-minute grace, runs with `TestHostileRepository` beside it. That test reads the public repository
+a three-minute grace, runs with `TestHostileRepository` beside it. That test reads the public repository
 [drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once all
 four passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it skips unless
 `DRYDOCK_E2E_UNINSTALL=true`. `make e2e` with no shard runs every other test. A pull request that changes only
