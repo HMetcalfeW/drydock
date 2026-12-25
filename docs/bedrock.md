@@ -317,8 +317,9 @@ script logs when they expire, and records it on the Secret as the annotation
 An AWS key that you exported in your shell is ignored, with a warning.
 
 **With OpenRouter.** `bedrock,openrouter` works the same way. It checks `aws`, your profile's name and the account
-before it looks at the keyring, writes the Bedrock Secret first, and then reads the OpenRouter key, with one keychain
-prompt. If the first step fails there is no prompt.
+before it looks at the keyring and writes the Bedrock Secret first. It then reads the OpenRouter key, with one
+keychain prompt, only when the cluster has no Secret `openrouter-api-key` or the run has `--rotate-keys`. If the first
+step fails there is no prompt.
 
 **In CI** (`GITHUB_ACTIONS=true` on Linux) the script never calls `aws`. It reads `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` from the environment. CI generates them and points the profile at the

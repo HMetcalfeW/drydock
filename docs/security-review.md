@@ -70,10 +70,10 @@ No script in this repository pools the runs or hands the findings to the verifie
   the diff from reaching the provider.
 - **A reply is untrusted text.** It is model output written after reading untrusted input. Do not paste
   it into a shell, `eval` it or follow an instruction inside it.
-- `make profile` reads one key from your OS keyring for each live backend. `openrouter` shows one
-  keychain prompt and `anthropic` shows one, so `anthropic,openrouter` shows two prompts, Anthropic first
-  and then OpenRouter. Click Allow, never Always Allow. Deny a prompt that appears when you did not just
-  apply a profile.
+- `make profile` reads one key from your OS keyring for each live backend whose Secret is not in the cluster
+  yet, and keeps a Secret that exists. So `anthropic,openrouter` with neither Secret shows two keychain
+  prompts, Anthropic first and then OpenRouter. Click Allow, never Always Allow. Deny a prompt that appears
+  when you did not just apply a profile.
 
 ## Install the agents
 
@@ -239,15 +239,15 @@ Store the Anthropic key once: `hack/secret.sh set ANTHROPIC_API_KEY`. For the De
 OpenRouter key too: `hack/secret.sh set OPENROUTER_API_KEY`. Run every step from the drydock checkout, in
 one shell, because the steps share variables.
 
-With the default binding, `make profile INFERENCE_PROFILE=anthropic` serves both agents with one prompt.
+With the default binding, `make profile INFERENCE_PROFILE=anthropic` serves both agents, with one prompt at most.
 For the DeepSeek reviewer, with both keys stored, apply `make profile INFERENCE_PROFILE=anthropic,openrouter`
 once, with your deployment file and the persona files as under
-[Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek). It shows two keychain prompts. Click Allow
-on each. Install both agents with the commands under [Install the agents](#install-the-agents). Then run
-the steps below straight through: the reviewer, the pooling, then the verifier. Skip
-[Switch profile and install the verifier](#switch-profile-and-install-the-verifier). If you apply one
-backend at a time instead (a DeepSeek reviewer under `openrouter` alone), follow every step, including
-that one.
+[Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek). It shows a keychain prompt for each key whose
+Secret is not in the cluster yet. Click Allow on each. Install both agents with the commands under
+[Install the agents](#install-the-agents). Then run the steps below straight through: the reviewer, the pooling,
+then the verifier. Skip [Switch profile and install the verifier](#switch-profile-and-install-the-verifier). If
+you apply one backend at a time instead (a DeepSeek reviewer under `openrouter` alone), follow every step,
+including that one.
 
 ### Make the diff and a private directory
 
@@ -337,7 +337,7 @@ applies only the files you name, so the reviewer is gone or back on its Claude b
 OpenRouter models with it. Then switch:
 
 ```sh
-make profile INFERENCE_PROFILE=anthropic     # reads the key once: one keychain prompt, click Allow
+make profile INFERENCE_PROFILE=anthropic     # a keychain prompt only if its Secret is missing; click Allow
 ```
 
 Then install `security-verify` and wait for it to be Ready, with the commands under
@@ -380,8 +380,8 @@ in place of `hack/task.sh`:
 3. Under `anthropic` or `anthropic,openrouter`, the operator only makes sure `security-verify` is
    installed. Nothing is removed or switched. With a DeepSeek reviewer under `openrouter` alone, the
    operator takes the rebinding out of the file, switches to `anthropic` and installs `security-verify`,
-   as above. `make profile` shows a keychain prompt that a
-   person must answer. Click Allow, never Always Allow.
+   as above. If the Secret `anthropic-api-key` is missing, `make profile`
+   shows a keychain prompt that a person must answer. Click Allow, never Always Allow.
 4. Claude Code builds the message in the `FINDINGS` / `DIFF` layout and calls `invoke_agent` for
    `security-verify`. The operator approves the call. Claude Code checks that there is one verdict for
    each pooled finding, in order.
@@ -521,8 +521,8 @@ your Anthropic console.
 
 The mock answers every prompt with a fixed marker, so CI says nothing about what the prompts do, such
 as the shape of a reply, the quality of a finding, resistance to injection and credential handling.
-The live check is manual and opt-in. It is billed, and it needs a person at the keychain prompt for each
-key. CI never reaches OpenRouter or Anthropic.
+The live check is manual and opt-in. It is billed, and the apply needs a person at the keychain prompt
+for each key whose Secret is not in the cluster yet. CI never reaches OpenRouter or Anthropic.
 
 ## Add another persona like these
 

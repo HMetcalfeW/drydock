@@ -117,7 +117,7 @@ func TestKeyringMissingEntryExits2WithTheStoreCommand(t *testing.T) {
 				assert.Contains(t, res.stderr, kp.secret+" is not in the keyring")
 				assert.Contains(t, res.stderr, "hack/secret.sh set "+kp.secret)
 				assert.Contains(t, res.stderr, want)
-				assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+				assert.Equal(t, []string{secretLookupCall(kp.profile + "-api-key")}, f.callsTo(t, "kubectl"), "no cluster call but the lookup by name")
 				assert.Empty(t, f.callsTo(t, "helm"), "no install")
 			})
 		}
@@ -166,7 +166,7 @@ func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
 			f := keyringProfileFor(t, kp.profile, "macos", nil)
 			res := f.run(t, "profile.sh", []string{kp.profile}, "GITHUB_ACTIONS=false", kp.secret+"="+exported)
 			assert.Equal(t, 2, res.code, res.stderr)
-			assert.Empty(t, f.callsTo(t, "kubectl"))
+			assert.Equal(t, []string{secretLookupCall(kp.profile + "-api-key")}, f.callsTo(t, "kubectl"), "no cluster call but the lookup by name")
 			assert.NotContains(t, res.stderr+f.everythingChildrenSaw(t), exported)
 		})
 	}
@@ -426,7 +426,7 @@ func TestKeychainFileIsNamedAndChecked(t *testing.T) {
 			assert.Contains(t, res.stderr, tc.want)
 			assert.Contains(t, res.stderr, "refusing to use it for the drydock keyring")
 			assert.Empty(t, f.callsTo(t, "security"), "no security call")
-			assert.Empty(t, f.callsTo(t, "kubectl"))
+			assert.Equal(t, []string{secretLookupCall(anthropicSecret)}, f.callsTo(t, "kubectl"), "no cluster call but the lookup by name")
 			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
 		})
 		t.Run("secret.sh refuses "+tc.name, func(t *testing.T) {
@@ -708,7 +708,7 @@ func TestKeyringCombinationWithAMissingEntryExits2BeforeAnyRead(t *testing.T) {
 				if platform == "macos" {
 					assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w\t", "no value was read: a presence check never makes the keychain ask")
 				}
-				assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+				assert.Equal(t, []string{secretLookupCall(anthropicSecret), secretLookupCall(openrouterSecret)}, f.callsTo(t, "kubectl"), "no cluster call but the lookup by name")
 				assert.Empty(t, f.callsTo(t, "helm"), "no install")
 				assert.NoFileExists(t, filepath.Join(f.rec, "secret.stdin"), "no value reached kubectl")
 				assert.NotContains(t, res.stderr, "keychain prompt", "no prompt was announced for a run that reads nothing")
@@ -867,7 +867,7 @@ func TestKeyringCombinationStopsOnAnUnsafeKeychain(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(res.stderr, "refusing to use it for the drydock keyring"), "said once, not once per key: %s", res.stderr)
 	assert.NotContains(t, res.stderr, "is not in the keyring", "an unsafe keychain is not a missing key")
 	assert.Empty(t, f.callsTo(t, "security"), "the keychain is not asked")
-	assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+	assert.Equal(t, []string{secretLookupCall(anthropicSecret), secretLookupCall(openrouterSecret)}, f.callsTo(t, "kubectl"), "no cluster call but the lookup by name")
 	assert.Empty(t, f.callsTo(t, "helm"), "no install")
 }
 

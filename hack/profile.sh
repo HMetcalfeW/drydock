@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# Usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter
+# Usage: profile.sh [--rotate-keys] mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
 # the run no longer renders, so switching to anthropic removes mock-llm.
@@ -68,13 +68,19 @@
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
 # does are logged. Secrets are never deleted.
 # Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
-# put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. This script holds no value:
-# each reads its key from the keyring, one read per key per run, so anthropic,openrouter makes two keychain
-# prompts on macOS, which look the same; off CI the script says before the first read which keys and how
+# put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. Off CI a key Secret (anthropic-api-key,
+# openrouter-api-key) that is already in the cluster is kept, so that an apply with nobody at the keychain (over SSH)
+# can run: before the keyring is looked at, each is looked up by its name alone (-o name, never its data), and for one
+# that exists there is no presence check, no read and no store, only a line that names it. A lookup that fails ends the
+# run with exit 1: nothing is changed. A leading --rotate-keys skips the lookups and reads and stores every key of the
+# selection. CI makes no lookup and stores every key on every run, and so does every run for bedrock-credentials, which
+# expire. This script holds no value:
+# each store reads its key from the keyring, one read per key per run, so anthropic,openrouter with neither Secret makes
+# two keychain prompts on macOS, which look the same; off CI the script says before the first read which keys and how
 # many prompts to expect. A store that fails stops the run before Helm: the release and the Secret that failed
 # are unchanged, and a Secret stored earlier in the run was only rewritten with the keyring's current value.
-# A key missing from the keyring is found before any read (a presence check never prompts): a single backend
-# names its first missing key, and a combination names every missing key, then exits 2.
+# A key this run reads that is missing from the keyring is found before any read (a presence check never prompts): a
+# single backend names its first missing key, and a combination names every missing key, then exits 2.
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl, helm and jq are the binaries make tools verified (trusted_tool): .bin is
@@ -104,6 +110,7 @@ withhold_from_children AWS_PROFILE
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
+  echo "  --rotate-keys before the selection reads every key of the selection from the keyring and stores it, also when its Secret exists" >&2
   exit 2
 }
 
@@ -111,6 +118,12 @@ usage() {
 # no empty element (a leading, trailing or doubled comma), then each name is one of the four and none repeats.
 # What follows is read from three facts only: the Claude backend ($claude, mock when none is named, and
 # $claude_named), and $openrouter. No part of the argument reaches Helm except as one of four fixed file names.
+# The one flag is --rotate-keys, and only before the selection: anything else is the usage line.
+rotate_keys=0
+if [ "${1-}" = --rotate-keys ]; then
+  rotate_keys=1
+  shift
+fi
 [ "$#" -eq 1 ] || usage
 selection="$1"
 case "$selection" in
@@ -533,7 +546,8 @@ require_keys() {
 
 # The preconditions, all before anything is changed, in this order: the Claude backend's checks first (so
 # bedrock,openrouter on a workstation with no usable aws makes no keyring call at all), then the verified tools,
-# the chart files and the kubeconfig, then the presence of every key (the Claude backend's before OpenRouter's),
+# the chart files and the kubeconfig, then (off CI) the lookup of each key Secret, then the presence of every key
+# the run reads (the Claude backend's before OpenRouter's),
 # then the CRDs, the release's values and Helm's dry run. The deployment files are judged before all of that:
 # bedrock's with its other checks, the other selections' right after the Claude backend's.
 wanted=""
@@ -582,7 +596,36 @@ JQ="$(trusted_tool jq)"
 check_chart_files
 use_cluster_kubeconfig
 
-require_keys "$wanted"
+# secret_exists NAME: whether the Secret is in the cluster, asked by its name alone (-o name, never its data). A
+# lookup that fails ends the run: read as "absent" it would ask the keyring, and as "present" it would skip a store.
+# Any answer but this Secret's own name counts as absent, which is the path that stores the key.
+secret_exists() {
+  local found
+  found="$(kubectl -n "$ns" get secret "$1" --ignore-not-found -o name)" ||
+    die "could not look up the Secret $1 in $ns; nothing was changed"
+  [ "$found" = "secret/$1" ]
+}
+
+# read_keys: the keys this run requires, reads and stores. kept_keys: the ones whose Secret is kept (off CI, without
+# --rotate-keys). Every lookup is made before the first call to the keyring. The AWS credentials expire, so they are
+# never looked up.
+read_keys=""
+kept_keys=""
+for name in $wanted; do
+  case "$name" in
+    ANTHROPIC_API_KEY) secret="anthropic-api-key" ;;
+    OPENROUTER_API_KEY) secret="openrouter-api-key" ;;
+    *) secret="" ;;
+  esac
+  if [ -n "$secret" ] && [ "$rotate_keys" = 0 ] && ! secrets_from_env && secret_exists "$secret"; then
+    kept_keys="${kept_keys:+$kept_keys }$name:$secret"
+  else
+    read_keys="${read_keys:+$read_keys }$name"
+  fi
+done
+unset name secret
+
+require_keys "$read_keys"
 
 # The values files: the profile files, then the deployment files (see the header).
 values_args=()
@@ -763,27 +806,40 @@ store_failed() {
   exit "$2"
 }
 
+# A kept Secret is never skipped silently: one line for each, with the way to replace its key.
+for name in $kept_keys; do
+  log "keeping the existing Secret ${name#*:} in $ns: ${name%%:*} is not read from the keyring. To replace the key, store the new one with hack/secret.sh set ${name%%:*}, then run hack/profile.sh --rotate-keys $profile with the same DRYDOCK_VALUES as this run"
+done
+unset name
+
 # Off CI each key is one read of the keyring, and on macOS one keychain prompt that looks like the others:
 # say which keys are read, in order, and how many prompts to expect, so a further one is known to be one to deny.
-keyring_keys=""
-[ "$claude" != anthropic ] || keyring_keys="ANTHROPIC_API_KEY"
-[ "$openrouter" = 0 ] || keyring_keys="${keyring_keys:+$keyring_keys }OPENROUTER_API_KEY"
-if [ -n "$keyring_keys" ] && ! secrets_from_env; then
+if [ -n "$read_keys" ] && ! secrets_from_env; then
   prompts=0
-  for name in $keyring_keys; do
+  for name in $read_keys; do
     prompts=$((prompts + 1))
   done
   unset name
   plural=s
   [ "$prompts" -ne 1 ] || plural=""
-  log "reading ${keyring_keys// /, } from the keyring, one read each in that order: expect $prompts keychain prompt$plural (Allow each, never Always Allow; the Secret Service on Linux normally shows none); deny any beyond that count"
+  log "reading ${read_keys// /, } from the keyring, one read each in that order: expect $prompts keychain prompt$plural (Allow each, never Always Allow; the Secret Service on Linux normally shows none); deny any beyond that count"
 fi
 
-# One store per live backend, the Claude backend first.
+# reads_key NAME: whether this run reads NAME, and so stores its Secret.
+reads_key() {
+  case " $read_keys " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+# One store per live backend whose Secret is not kept, the Claude backend first.
 case "$claude" in
   anthropic)
-    with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY || store_failed anthropic-api-key "$?"
-    stored="anthropic-api-key"
+    if reads_key ANTHROPIC_API_KEY; then
+      with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY || store_failed anthropic-api-key "$?"
+      stored="anthropic-api-key"
+    fi
     ;;
   bedrock)
     (
@@ -794,7 +850,7 @@ case "$claude" in
     stored="bedrock-credentials"
     ;;
 esac
-if [ "$openrouter" = 1 ]; then
+if reads_key OPENROUTER_API_KEY; then
   with_secrets "OPENROUTER_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" openrouter-api-key Authorization OPENROUTER_API_KEY || store_failed openrouter-api-key "$?"
   stored="${stored:+$stored }openrouter-api-key"
 fi

@@ -917,7 +917,7 @@ func TestBedrockCombinationOnAWorkstation(t *testing.T) {
 		assert.Contains(t, res.stderr, "OPENROUTER_API_KEY is not in the keyring")
 		assert.NotContains(t, res.stderr, "AWS_ACCESS_KEY_ID", "no AWS key is asked for")
 		assert.Empty(t, f.awsCalls(t))
-		assert.Empty(t, f.callsTo(t, "kubectl"))
+		assert.Equal(t, []string{secretLookupCall(openrouterSecret)}, f.callsTo(t, "kubectl"), "no cluster call but the lookup by name")
 	})
 	t.Run("an expired sign-in: the OpenRouter key is not read and the chart is not installed", func(t *testing.T) {
 		t.Parallel()

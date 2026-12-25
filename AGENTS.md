@@ -39,9 +39,10 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   on a workstation it assumes the invoke role from your AWS sign-in. The `openrouter` profile is documented in
   [`docs/openrouter.md`](docs/openrouter.md); CI exercises it only against the mock, with a placeholder
   key, and never calls OpenRouter. A selection that names two live backends, `anthropic,openrouter`, is a
-  live check too, and a manual one: it reads both keys, so it needs a person at the keychain for two
-  prompts (Allow each, never Always Allow). CI runs a combination only as `bedrock,openrouter`, against the
-  mock with synthetic values, and never one that installs an Anthropic model. On a workstation
+  live check too, and a manual one: it uses both keys, and an apply with neither Secret in the cluster needs a
+  person at the keychain for two prompts (Allow each, never Always Allow). CI runs a combination only as
+  `bedrock,openrouter`, against the mock with synthetic values, and never one that installs an Anthropic model.
+  On a workstation
   `bedrock,openrouter` is a live check of both backends. `make e2e` refuses to start while a live model is
   installed, so apply `mock` first.
 
@@ -537,7 +538,8 @@ used only by a selection that names `bedrock`, are read only in CI; on a worksta
 credentials. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
-  environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
+  environment is cleaned), when the run has to read it (the keep rule below), and exits 2 with the store command
+  if there is no entry. Store it with
   `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts those two names and no other (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
   login keychain file, with the value hex-encoded on the standard input of `security -i`, because security's own
   prompt cannot be combined with a keychain operand; Linux: `secret-tool store`, value on stdin); `check` and
@@ -550,6 +552,15 @@ credentials. The Anthropic key:
   environment is read; nothing a pre-start hook of your shell (`MAKEFLAGS`, `LD_PRELOAD`, `BASH_ENV`) can see holds a secret.
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
+- Off CI a key Secret that exists is kept, for this key and the OpenRouter one. Before it looks at the keyring,
+  `profile.sh` looks up each key Secret of the selection by name (`-o name`, never its data). For one that exists
+  there is no presence check, no read and no store, only a line that names it, so an apply with nobody at the
+  keychain runs. A lookup that fails exits 1 and changes nothing. To replace a key, run `hack/secret.sh set NAME`,
+  then `hack/profile.sh --rotate-keys SELECTION` (with the usual `DRYDOCK_VALUES`), which reads and stores every
+  key of the selection. `make profile` has no such flag, so it does not pick up a key that changed only in the
+  keyring. Revoking a key at the provider and changing it in the keyring does not change the copy in the cluster;
+  the rotate command does. CI makes no lookup and stores every key on every run. The Bedrock credentials expire,
+  so every run makes them again.
 - The agentgateway reads that Secret and sends the key to Anthropic.
 - CI never has the key and never runs the anthropic profile or a selection that names it; the live call
   is a manual check.
@@ -558,9 +569,10 @@ The `openrouter` profile ([`docs/openrouter.md`](docs/openrouter.md)) adds `OPEN
 like the Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh openrouter` (`read_secret`, after the environment is
-  cleaned), or from the environment in CI only (`GITHUB_ACTIONS=true` on Linux). With no entry the script
-  exits 2 before it changes anything (by then it has verified the tools, checked the chart files and written
-  the cluster's kubeconfig, which under `existing` reads the cluster); on a workstation the message carries
+  cleaned) under the same keep rule, or from the environment in CI only (`GITHUB_ACTIONS=true` on Linux). With no
+  entry for a key it has to read, the script exits 2 before it changes anything (by then it has verified the
+  tools, checked the chart files, written the cluster's kubeconfig, which under `existing` reads the cluster,
+  and, off CI without `--rotate-keys`, looked the Secret up by name); on a workstation the message carries
   `hack/secret.sh set OPENROUTER_API_KEY`. A key exported in your shell is ignored, with a warning that
   names the variable.
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `openrouter-api-key`, key
@@ -599,7 +611,8 @@ like the Anthropic key:
   A deployment file has full chart authority (it can set `orchestration.filterImage` and
   `allowedSubjects`), so read a file from anyone else, a persona file included, before you list it.
 - `make profile` applies what the run declares: the chart defaults, the profile files and the
-  deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is the key presence check (which never
+  deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is, off CI, a
+  lookup by name of each key Secret, then the presence check of each key the run reads (which never
   prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
   values, a lookup by name of the key Secrets that `selfhosted` providers name (a missing one exits 2), then
   the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
@@ -637,15 +650,16 @@ like the Anthropic key:
 A selection that names two backends, `INFERENCE_PROFILE=anthropic,openrouter` or `hack/profile.sh
 anthropic,openrouter`, handles each key exactly as above and adds only this:
 
-- The script checks that every key it needs is present before it changes anything in the cluster (a presence
-  check, which never prompts), then runs `put-secret.sh` once per key, the Claude backend first, all before
-  Helm. `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command, and a
+- The script checks that every key it has to read is present before it changes anything in the cluster (a
+  presence check, which never prompts), then runs `put-secret.sh` once for each, the Claude backend first, all
+  before Helm. `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command, and a
   combination reports every missing key, one line each, the Claude backend's first. If a store fails, for
   example a denied prompt, the script stops before Helm and says that Secret was not changed and the release
   was not changed; when it was the second store, it also names the first Secret as rewritten earlier in the
   run with the keyring's current value.
-- Each key is read once per apply, so `anthropic,openrouter` shows two macOS keychain prompts. Off CI the
-  script prints one line before the first read that names the keys in read order and the number of
+- A key that a run reads, it reads once. With neither Secret in the cluster, or under `--rotate-keys`,
+  `anthropic,openrouter` shows two macOS keychain prompts; with one Secret there it shows one, and with both
+  none. Off CI the script prints one line before the first read that names the keys in read order and the number of
   prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.
 - The profile files go to Helm in one rule: the profile files of the selection, then the deployment
   files in the order written. The profile files hold disjoint keys (the provider and its Secret, and for a
@@ -656,7 +670,8 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
 - `bedrock,openrouter` runs in CI against the mock, with the AWS variables, a placeholder OpenRouter
   key and private values files, which are its deployment files and carry the `providers.openrouter` keys
   (`hosts`, `modelIds`), the models and any agents. On a workstation it checks what `bedrock` checks before the
-  keyring is looked at, assumes the invoke role, and then reads the OpenRouter key: one keychain prompt.
+  keyring is looked at, assumes the invoke role, and then reads the OpenRouter key, with one keychain prompt,
+  only when `openrouter-api-key` is not in the cluster or under `--rotate-keys`.
 
 A `selfhosted` provider ([`docs/selfhosted.md`](docs/selfhosted.md)) is a model server the operator runs, declared in
 a deployment file. Its key is optional and lives only in a Secret in `drydock-inference`, key `Authorization`, that

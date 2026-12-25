@@ -4191,6 +4191,53 @@ func TestProfileScriptNewCallsRunOnlyVerifiedTools(t *testing.T) {
 			assert.Empty(t, s.calls(t), "nothing reached the cluster")
 		})
 	}
+	// The lookup of a key Secret is a call of its own, made off CI only.
+	t.Run("a planted kubectl, off CI", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		keyringTool := s.stubSecretTool(t)
+		marker := filepath.Join(s.stubDir, "planted-ran")
+		require.NoError(t, os.WriteFile(filepath.Join(s.root, ".bin", "kubectl"), []byte("#!/bin/sh\n: > '"+marker+"'\nexit 0\n"), 0o700)) //nolint:gosec // a planted tool must be executable
+		res := s.run(t, script, []string{"GITHUB_ACTIONS=false"}, "anthropic")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "kubectl")
+		assert.NoFileExists(t, marker, "the planted kubectl never ran")
+		assert.NoFileExists(t, keyringTool, "no keyring call")
+	})
+	t.Run("a CDPATH, off CI", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		keyringTool := s.stubSecretTool(t)
+		planted := plainTempDir(t)
+		marker := filepath.Join(s.stubDir, "planted-ran")
+		for _, name := range []string{"hack/lib.sh", ".bin/kubectl"} {
+			path := filepath.Join(planted, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+			require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o700)) //nolint:gosec // a planted file must be executable
+		}
+		res := s.run(t, script, []string{"GITHUB_ACTIONS=false", "CDPATH=" + planted}, "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{secretLookup("anthropic-api-key")}, secretLookups(t, s), "the verified kubectl did the lookup")
+		assert.NoFileExists(t, marker, "nothing planted ran")
+		assert.NoFileExists(t, keyringTool, "no keyring call")
+		assert.Empty(t, createdSecrets(t, s), "the Secret that exists was kept")
+	})
+}
+
+// stubSecretTool points the sandbox's lib.sh at a secret-tool of its own, so a run off CI can never reach the
+// host's, and returns the file that stub writes if it runs.
+func (s *sandbox) stubSecretTool(t *testing.T) string {
+	t.Helper()
+	called := filepath.Join(s.stubDir, "secret-tool-ran")
+	tool := filepath.Join(s.stubDir, "secret-tool")
+	require.NoError(t, os.WriteFile(tool, []byte("#!/bin/sh\n: > '"+called+"'\nexit 1\n"), 0o700)) //nolint:gosec // a stub must be executable
+	lib := filepath.Join(s.root, "hack", "lib.sh")
+	data, err := os.ReadFile(lib) //nolint:gosec // the sandbox's own file
+	require.NoError(t, err)
+	const host = `SECRET_TOOL_BIN="/usr/bin/secret-tool"`
+	require.Contains(t, string(data), host)
+	require.NoError(t, os.WriteFile(lib, []byte(strings.Replace(string(data), host, `SECRET_TOOL_BIN="`+tool+`"`, 1)), 0o600)) //nolint:gosec // the sandbox's own file
+	return called
 }
 
 // selfHostedModels is a dry run whose values serve local-coder through a selfhosted provider, beside what the

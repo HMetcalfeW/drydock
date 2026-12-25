@@ -329,12 +329,15 @@ host. The live call is manual and never runs in CI. See [`docs/openrouter.md`](o
 A selection with two credentialed backends stores one Secret for each, the Claude backend first and
 then OpenRouter. Each Secret takes one call of `put-secret.sh` (or `put-aws-secret.sh`), and all
 calls finish before Helm runs. `profile.sh` never holds a key. Each helper reads its own key and
-pipes it to kubectl on stdin. The keyring is read once per key on every apply, even when the Secret
-already exists. For example, `anthropic,openrouter` shows two macOS keychain prompts. Before the first read,
-the script prints one line that names the keys and the number of prompts to expect.
+pipes it to kubectl on stdin. Off CI a key Secret that is already in the cluster is kept: the script looks it
+up by name before it touches the keyring, and reads a key only when its Secret is missing. `--rotate-keys`,
+before the selection, reads and stores every key of the selection; `make profile` has no such flag. CI stores
+every key on every run, and the Bedrock credentials are made on every run. For example, `anthropic,openrouter`
+with neither Secret shows two macOS keychain prompts. Before the first read, the script prints one line that
+names the keys and the number of prompts to expect.
 
 If a Secret cannot be written, Helm does not run. The release and that Secret stay unchanged. If the
-failed Secret was the second one, the first has by then been written again with the same keyring
+failed Secret was the second one and this run had stored the first, the first holds the current keyring
 value, and the message names it. The script finds a missing key before any read, and a combination
 reports every missing key. The gateway holds both keys, and each key serves only its own models. A
 switch away leaves no model of the dropped backend and never deletes a Secret. On a workstation, a
@@ -461,8 +464,8 @@ An object that kagent must see goes in `kagent`, because one anywhere else is ig
 
 **To update an existing stack,** wait until no run is in progress, because both commands restart parts
 that runs use. Run `make install`, then `make profile` with your usual `INFERENCE_PROFILE` and
-`DRYDOCK_VALUES`. You do not need to recreate the cluster. A live profile reads its key from the keyring
-again and shows its usual prompts. If `DRYDOCK_KAGENT_CONFIG` names your own kagent configuration, first
+`DRYDOCK_VALUES`. You do not need to recreate the cluster. A live profile keeps a key Secret that is in the
+cluster and shows no prompt for that key. If `DRYDOCK_KAGENT_CONFIG` names your own kagent configuration, first
 add `global.watchNamespaces: [kagent]`, `config.sessions.automaticRecovery: true` and `ui.enabled: false`
 to its values file. Before it contacts the cluster, `make install` refuses a configuration without that
 scope, or one that changes it through `rbac.namespaces`, `config.kubernetes.watchNamespaces` or
