@@ -7,8 +7,9 @@
 #                                          and, once they passed, again with UNINSTALL_TEST alone; each must
 #                                          run and pass
 # CI runs the two shards side by side, each on its own runner and cluster: one of SWEEP_TESTS waits out a
-# six-minute grace. Two of them do not call t.Parallel, so go test finishes each of them, one after the other, before
-# the others resume. TestCrashedRunEndsFailed kills the worker that runs every sandbox.
+# three-minute grace (the fixture of shard sweep alone sets orchestration.runStartMinutes to 2). Two of them do
+# not call t.Parallel, so go test finishes each of them, one after the other, before the others resume.
+# TestCrashedRunEndsFailed kills the worker that runs every sandbox.
 # TestSandboxNetworkFromInside turns the sandbox shell on, and ends the run if it cannot turn it off again.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
@@ -121,6 +122,7 @@ require_owned_cluster() {
 }
 
 install_fixture() {
+  local shard="$1"
   docker build -f images/orchestration-filter/Dockerfile -t "$IMAGE" .
   kind load docker-image "$IMAGE" --name "$CLUSTER"
   docker build -f images/snapshot-store/Dockerfile -t "$STORE_IMAGE" .
@@ -136,6 +138,7 @@ install_fixture() {
   overlay="$scratch/orchestration.yaml"
   {
     printf 'orchestration:\n  enabled: true\n  hostname: localhost\n  tlsSecretRef: drydock-e2e-orchestration-tls\n'
+    [ "$shard" != sweep ] || printf '  runStartMinutes: 2\n'
     printf '  publicPort: %s\n  filterImage: %s\n  snapshotImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE" "$STORE_IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
@@ -398,7 +401,7 @@ test_fixture() {
     jq -e '.version == 2 and .info.status == "deployed"' >/dev/null ||
     die "the orchestration fixture requires the freshly deployed drydock release"
 
-  install_fixture
+  install_fixture "$shard"
   wait_for_gateway
   kubectl -n "$NS" wait --for=condition=Ready agent/review --timeout=10m ||
     die "the review agent did not become ready"

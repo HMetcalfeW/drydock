@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,25 +23,50 @@ import (
 // Agent without asking whether a task is active), and kagent holds the session lifetime the receipt relies on.
 // Expiry of a session is not waited for here (a day): the controller's configuration is the check.
 const (
-	// sweepGrace is the filter's default grace, one minute more than defaultRunStartMinutes
-	// (internal/orchestration/limits.go): nothing younger is ever removed. The test keeps its own copy so that a
-	// change of the default is a visible change of this test.
-	sweepGrace = 6 * time.Minute
-	// sweepStillThere is the age at which the not-Ready Agent must still exist: a minute under the grace.
-	sweepStillThere = sweepGrace - time.Minute
-	// sweepDeadline is the age by which the sweep has removed it: the grace plus a pass (one minute) and slack.
-	sweepDeadline = sweepGrace + 2*time.Minute
 	// sweepPoll is how often the test looks at the Agent while it waits.
 	sweepPoll = 10 * time.Second
-	// readyBudget is how long the Agent that becomes Ready has, which is less than the grace: an Agent that
-	// is not Ready at sweepGrace is one the sweep may take.
-	readyBudget = 5 * time.Minute
+	// maxReadyBudget is the longest the Agent that becomes Ready has, however long the grace is.
+	maxReadyBudget = 5 * time.Minute
 	// controllerConfig is the ConfigMap the kagent controller reads as --config=/etc/kagent/controller.yaml.
 	controllerConfig = "configmap/kagent-controller"
 	// sessionIdleTTL is install/values/kagent.yaml's config.sessions.idleTtl: 25 hours, an hour past the
 	// 24 hours a receipt's message ID is valid (internal/orchestration/retention_test.go pins the relation).
 	sessionIdleTTL = 25 * time.Hour
 )
+
+// sweepTiming is the ages the sweep test holds the filter to.
+type sweepTiming struct {
+	// grace is the age under which the sweep removes no Agent for not being Ready.
+	grace time.Duration
+	// stillThere is the age at which the not-Ready Agent must still exist: a minute under the grace.
+	stillThere time.Duration
+	// deadline is the age by which the sweep has removed it: the grace plus a pass (one minute) and slack.
+	deadline time.Duration
+	// ready is how long the Agent that becomes Ready has, at least a minute under the grace: an Agent that is
+	// not Ready at the grace is one the sweep may take.
+	ready time.Duration
+}
+
+// sweepTimingOf derives the test's ages from the filter's DRYDOCK_RUN_START_MINUTES. Its grace is one minute
+// more (sweepRules in internal/orchestration/limits.go). A value under 2 is an error: the ready budget would
+// be a minute at most, too short for an Agent to become Ready reliably.
+func sweepTimingOf(runStartMinutes string) (sweepTiming, error) {
+	minutes, err := strconv.Atoi(runStartMinutes)
+	if err != nil {
+		return sweepTiming{}, fmt.Errorf("DRYDOCK_RUN_START_MINUTES: %w", err)
+	}
+	if minutes < 2 {
+		return sweepTiming{}, fmt.Errorf("DRYDOCK_RUN_START_MINUTES is %d: this test needs 2 or more, "+
+			"or the Agent that must become Ready has too little time", minutes)
+	}
+	grace := time.Duration(minutes+1) * time.Minute
+	return sweepTiming{
+		grace:      grace,
+		stillThere: grace - time.Minute,
+		deadline:   grace + 2*time.Minute,
+		ready:      min(maxReadyBudget, grace-time.Minute),
+	}, nil
+}
 
 // runAgentState is what the tests read of an Agent object.
 type runAgentState struct {
@@ -107,12 +133,16 @@ func sweepRemovals(t testing.TB, name string) []string {
 
 // TestPerRequestSweepRemovesAFailedAgent is the one proof on a real cluster that the filter's sweep lists and
 // deletes with its own identity. Nobody calls the filter and nobody deletes anything: an Agent that cannot
-// become Ready (a well-formed commit that GitHub does not serve, so its checkout never succeeds) is gone about
-// six minutes after it was created, while an Agent of the same age that is Ready and the release's own agent
-// `sample` stay. The test waits out the grace, so it takes about six minutes and CI runs it in its own shard.
+// become Ready (a well-formed commit that GitHub does not serve, so its checkout never succeeds) is gone soon
+// after the grace of the deployed filter, while an Agent of the same age that is Ready and the release's own
+// agent `sample` stay. The grace is one minute more than orchestration.runStartMinutes: 6 minutes by default,
+// 3 in CI's sweep shard. The test waits it out, so CI runs it in that shard.
 func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	requireWorkspaceFixture(t)
 	t.Parallel()
+	timing, err := sweepTimingOf(jsonPath(t, nsKagent, "deployment/orchestration-filter",
+		`{.spec.template.spec.containers[0].env[?(@.name=='DRYDOCK_RUN_START_MINUTES')].value}`))
+	require.NoError(t, err, "the grace of the deployed filter")
 	const sample = "agent.api.kagent.dev/sample"
 	sampleUID := jsonPath(t, nsKagent, sample, "{.metadata.uid}")
 	require.NotEmpty(t, sampleUID, "the release's agent sample must exist")
@@ -124,7 +154,7 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	created, ok := getRunAgent(t, failing)
 	require.True(t, ok)
 	healthyUID := ""
-	eventually(t, readyBudget, sweepPoll, healthy+" is Ready", func() (bool, string) {
+	eventually(t, timing.ready, sweepPoll, healthy+" is Ready", func() (bool, string) {
 		state, ok := getRunAgent(t, healthy)
 		healthyUID = state.UID
 		return ok && state.Ready, fmt.Sprintf("exists=%t ready=%t", ok, state.Ready)
@@ -132,7 +162,7 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	assert.False(t, created.Ready, "a commit GitHub does not serve cannot be checked out")
 
 	// The failing Agent is watched until the sweep removes it. lastSeen is the age at the last look that
-	// found it, so the test shows it was there at five minutes and was not taken early.
+	// found it, so the test shows it was there a minute under the grace and was not taken early.
 	var lastSeen, removedAt time.Duration
 	for {
 		state, ok := getRunAgent(t, failing)
@@ -143,13 +173,14 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 		}
 		lastSeen = age
 		assert.False(t, state.Ready, "the failing Agent must never become Ready")
-		require.Less(t, age, sweepDeadline, "the sweep did not remove %s within %s of its creation", failing, sweepDeadline)
+		require.Less(t, age, timing.deadline, "the sweep did not remove %s within %s of its creation", failing, timing.deadline)
 		time.Sleep(sweepPoll)
 	}
 	t.Logf("SWEEP: the never-Ready Agent was last seen at age %s and gone at age %s", lastSeen.Round(time.Second), removedAt.Round(time.Second))
-	assert.GreaterOrEqual(t, lastSeen, sweepStillThere, "the Agent must exist at five minutes: the sweep never takes one younger than its grace")
-	assert.GreaterOrEqual(t, removedAt, sweepStillThere)
-	assert.Less(t, removedAt, sweepDeadline)
+	assert.GreaterOrEqual(t, lastSeen, timing.stillThere,
+		"the Agent must exist a minute under the grace of %s: the sweep never takes one younger than its grace", timing.grace)
+	assert.GreaterOrEqual(t, removedAt, timing.stillThere)
+	assert.Less(t, removedAt, timing.deadline)
 
 	lines := sweepRemovals(t, failing)
 	require.Len(t, lines, 1, "the filter's log must report the removal of %s once", failing)
@@ -163,6 +194,37 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	assert.False(t, state.Deleting)
 	assert.GreaterOrEqual(t, time.Since(state.Created), removedAt, "the Ready Agent was at least as old as the one the pass removed")
 	assert.Equal(t, sampleUID, jsonPath(t, nsKagent, sample, "{.metadata.uid}"), "the release's agent sample is the object it was: the sweep never touches one")
+}
+
+func TestSweepTimingOf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		minutes string
+		want    sweepTiming
+		fail    string
+	}{
+		{"CI's sweep shard", "2", sweepTiming{3 * time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}, ""},
+		{"the default", "5", sweepTiming{6 * time.Minute, 5 * time.Minute, 8 * time.Minute, 5 * time.Minute}, ""},
+		{"the longest", "30", sweepTiming{31 * time.Minute, 30 * time.Minute, 33 * time.Minute, 5 * time.Minute}, ""},
+		{"no ready budget", "1", sweepTiming{}, "needs 2 or more"},
+		{"zero", "0", sweepTiming{}, "needs 2 or more"},
+		{"negative", "-5", sweepTiming{}, "needs 2 or more"},
+		{"missing", "", sweepTiming{}, "invalid syntax"},
+		{"not a number", "five", sweepTiming{}, "invalid syntax"},
+		{"a duration", "5m", sweepTiming{}, "invalid syntax"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := sweepTimingOf(tc.minutes)
+			if tc.fail != "" {
+				assert.ErrorContains(t, err, tc.fail)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // TestPerRequestTaskOutlivesItsAgent proves what lets the sweep delete an Agent without asking whether a task

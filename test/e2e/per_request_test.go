@@ -43,8 +43,8 @@ const (
 	hugeRepo   = "https://github.com/torvalds/linux"
 	hugeCommit = "ffc253263a1375a65fa6c9f62a893e9767fbebfa"
 	// workspaceBudget bounds how long a test repeats an invoke_agent that answers workspace_preparing (the
-	// filter removes an Agent that is not Ready five minutes after it was created), and workspaceRetry is the
-	// wait between repeats that the filter's own answer asks for.
+	// filter removes an Agent that is not Ready orchestration.runStartMinutes after it was created: five by
+	// default), and workspaceRetry is the wait between repeats that the filter's own answer asks for.
 	workspaceBudget = 6 * time.Minute
 	workspaceRetry  = 15 * time.Second
 	// callBudget bounds one tool call; the filter bounds a whole request at 90 seconds.

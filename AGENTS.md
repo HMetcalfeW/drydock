@@ -52,7 +52,7 @@ merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it)
 each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but five) and
 `sweep` (`TestCrashedRunEndsFailed` first and alone, because it kills the worker that runs every sandbox,
 then `TestSandboxNetworkFromInside`, also alone, because it turns the sandbox shell on until it ends,
-then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
+then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a three-minute grace, with
 `TestHostileRepository` beside it, and then, once all four passed, `TestControllerPolicySurvivesChartUninstall`).
 The last test uninstalls the chart, so it runs in a run of its own, and only where
 `DRYDOCK_E2E_UNINSTALL=true`. The required check

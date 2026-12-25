@@ -91,7 +91,7 @@ jobs:
 
   # Two shards, each on its own runner and kind cluster: `sweep` runs the e2e test that kills the worker
   # every sandbox runs on, first and alone, then the one that turns the sandbox shell on, alone, then the one
-  # that waits out a six-minute grace with the tests beside it, and then the one that uninstalls the chart.
+  # that waits out a three-minute grace with the tests beside it, and then the one that uninstalls the chart.
   # `main` runs everything else. The required check is `e2e-result`, below.
   e2e:
     name: kind e2e (${{ matrix.shard }})
@@ -107,7 +107,7 @@ jobs:
           - shard: main
             timeout: 90
           # make up, the fixture install and its readiness waits, the crash test (its own limit is 15 min, usually
-          # a few), the shell test (two controller restarts), then parallel tests of about 7 min and the one that
+          # a few), the shell test (two controller restarts), then parallel tests of about 4 min and the one that
           # uninstalls the chart. It outlasts go test's own timeout for one hung run, so that still prints its
           # goroutines and the diagnostics.
           - shard: sweep
