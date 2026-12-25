@@ -7,7 +7,7 @@ orchestration gateway, and part of it needs no cluster. The unit tests sit besid
 | Suite | Proves | Runs |
 |---|---|---|
 | [`e2e/`](e2e) | The installed stack on a kind cluster behaves as documented. | `make e2e`, against a cluster that `make up` created. CI job `e2e`. |
-| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | The in-memory fixtures run with `go test ./test/gatewayreview`, and in `make test` (CI job `check`). The acceptance test against an installed gateway runs only when `DRYDOCK_GATEWAY_REVIEW` is set, which `hack/orchestration-kind.sh test main` does in CI job `e2e`. |
+| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | The in-memory fixtures run with `go test ./test/gatewayreview`, and in `make test` and `make test-unit` (CI job `unit`). The acceptance test against an installed gateway runs only when `DRYDOCK_GATEWAY_REVIEW` is set, which `hack/orchestration-kind.sh test main` does in CI job `e2e`. |
 
 ## e2e
 

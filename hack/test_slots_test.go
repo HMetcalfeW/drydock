@@ -296,7 +296,10 @@ func TestMakeTestRacesEveryPackageButHack(t *testing.T) {
 	assert.Contains(t, line[race:hack], "-timeout 40m -coverprofile=coverage.out")
 	assert.Contains(t, line[race:hack], `grep -v "/hack$"`, "./hack is left out of the race run")
 	assert.NotContains(t, line[hack:], "-race")
-	assert.Contains(t, readRepoFile(t, ".github", "workflows", "ci.yml"), "run: make test", "CI calls the one target")
+	workflow := readRepoFile(t, ".github", "workflows", "ci.yml")
+	for _, target := range []string{"test-unit", "test-hack"} {
+		assert.Contains(t, workflow, "run: make "+target+"\n", "CI calls the two halves of make test")
+	}
 
 	// The pipeline drops the hack package and nothing else: hack/crdschemas keeps its race run.
 	cmd := exec.CommandContext(t.Context(), "go", "list", "./...")
@@ -313,6 +316,83 @@ func TestMakeTestRacesEveryPackageButHack(t *testing.T) {
 	}
 	assert.Len(t, dropped, 1)
 	assert.Contains(t, kept, "github.com/HMetcalfeW/drydock/hack/crdschemas")
+}
+
+// TestMakeTestSplitRunsWhatTestRuns: CI runs make test-unit and make test-hack on two runners, so together they
+// must run what make test runs: the same tofu and Python tests, coverage gate, packages, flags and timeouts.
+func TestMakeTestSplitRunsWhatTestRuns(t *testing.T) {
+	t.Parallel()
+	f := makeFixture(t) // one fixture: the recipes hold its path
+	recipe := func(target string) (slot string, rest []string) {
+		res := f.make(t, "-n", target)
+		require.Equal(t, 0, res.code, res.stderr)
+		for _, line := range strings.Split(strings.TrimSpace(strings.ReplaceAll(res.stdout, "\\\n", "")), "\n") {
+			if !strings.Contains(line, "hack/test-slots.py") {
+				rest = append(rest, line)
+				continue
+			}
+			require.Empty(t, slot, "%s takes one slot", target)
+			slot = line
+		}
+		require.NotEmpty(t, slot, "%s holds a slot for its Go tests", target)
+		return slot, rest
+	}
+	all, allRest := recipe("test")
+	unit, unitRest := recipe("test-unit")
+	hack, hackRest := recipe("test-hack")
+	require.Len(t, unitRest, 3, "hack/aws.sh test, the Python tests and the coverage gate: %q", unitRest)
+	assert.Equal(t, allRest, unitRest)
+	assert.Empty(t, hackRest)
+
+	// run runs one recipe line against a stub go and returns its exit code and go calls other than list.
+	run := func(t *testing.T, line, listBody string, extra ...string) (int, []string) {
+		t.Helper()
+		bin, log := t.TempDir(), filepath.Join(t.TempDir(), "go.log")
+		writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nif [ \"$1\" = list ]; then\n"+listBody+"\nfi\n"+
+			"if [ \"$1\" = tool ]; then echo \"total: (statements) $COVERED%\"; exit 0; fi\necho \"$*\" >> '"+log+"'\n"+
+			"case \"$*\" in *-race*) exit \"${RACE_RC:-0}\" ;; *) exit \"${HACK_RC:-0}\" ;; esac\n", 0o700)
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", line) //nolint:gosec // the Makefile's own recipe
+		cmd.Dir = repoRoot(t)
+		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + t.TempDir(), "CI=true"}, extra...)
+		code := 0
+		var ee *exec.ExitError
+		if err := cmd.Run(); errors.As(err, &ee) {
+			code = ee.ExitCode()
+		} else {
+			require.NoError(t, err)
+		}
+		calls, err := os.ReadFile(log) //nolint:gosec // test temp path
+		if errors.Is(err, os.ErrNotExist) {
+			return code, nil
+		}
+		require.NoError(t, err)
+		return code, strings.Split(strings.TrimSpace(string(calls)), "\n")
+	}
+	const list = "printf '%s\\n' example.test/a example.test/hack example.test/hack/crdschemas; exit 0"
+
+	code, allCalls := run(t, all, list)
+	require.Equal(t, 0, code)
+	code, unitCalls := run(t, unit, list)
+	require.Equal(t, 0, code)
+	code, hackCalls := run(t, hack, list)
+	require.Equal(t, 0, code)
+	assert.Equal(t, []string{"test -race -timeout 40m -coverprofile=coverage.out example.test/a example.test/hack/crdschemas"}, unitCalls)
+	assert.Equal(t, []string{"test -timeout 40m ./hack"}, hackCalls)
+	assert.ElementsMatch(t, allCalls, append(unitCalls, hackCalls...))
+
+	code, _ = run(t, unit, list, "RACE_RC=1")
+	assert.NotEqual(t, 0, code, "a failing race run fails make test-unit")
+	code, calls := run(t, unit, "exit 1")
+	assert.NotEqual(t, 0, code, "a failing go list fails make test-unit")
+	assert.Empty(t, calls, "no go test ran")
+	code, _ = run(t, hack, list, "HACK_RC=1")
+	assert.NotEqual(t, 0, code, "a failing ./hack run fails make test-hack")
+
+	gate := strings.TrimPrefix(unitRest[2], "@")
+	code, _ = run(t, gate, list, "COVERED=85.0")
+	assert.Equal(t, 0, code, "85.0%% passes the gate")
+	code, _ = run(t, gate, list, "COVERED=84.9")
+	assert.NotEqual(t, 0, code, "below 85.0%% fails the gate")
 }
 
 // TestMakeTestRecipeRunsGoTest runs the recipe's shell against a stub go: it races the listed packages but not

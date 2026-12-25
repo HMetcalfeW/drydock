@@ -3724,6 +3724,8 @@ func TestMakeDryRunTargets(t *testing.T) {
 			"hack/lint-chart.sh",
 		}},
 		{"test", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go test -timeout 40m ./hack"}},
+		{"test-unit", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go tool cover"}},
+		{"test-hack", []string{"hack/test-slots.py go test -timeout 40m ./hack"}},
 		{"aws-plan", []string{"hack/aws.sh plan"}},
 		{"aws-up", []string{"hack/aws.sh up"}},
 		{"aws-down", []string{"hack/aws.sh down"}},
@@ -4277,7 +4279,7 @@ func TestMakeBedrockTargets(t *testing.T) {
 // stores AWS credentials, and the workflow neither has an AWS variable nor the live switch.
 func TestNothingAutomaticReachesAWS(t *testing.T) {
 	t.Parallel()
-	for _, target := range []string{"up", "build", "lint", "test", "e2e", "drift", "diag", "down", "image", "tools"} {
+	for _, target := range []string{"up", "build", "lint", "test", "test-unit", "test-hack", "e2e", "drift", "diag", "down", "image", "tools"} {
 		t.Run("make "+target, func(t *testing.T) {
 			res := makeFixture(t).make(t, "-n", target)
 			require.Equal(t, 0, res.code, res.stderr)

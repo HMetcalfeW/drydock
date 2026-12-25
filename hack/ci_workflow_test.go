@@ -102,8 +102,8 @@ const latestPinsStepName = "Latest upstream pins"
 func TestCIWorkflowLatestPinsStep(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
-	check := wf.Jobs["check"]
-	step := findStepByName(t, check, latestPinsStepName)
+	static := wf.Jobs["static"]
+	step := findStepByName(t, static, latestPinsStepName)
 
 	t.Run("runs the make target and nothing else", func(t *testing.T) {
 		t.Parallel()
@@ -121,23 +121,280 @@ func TestCIWorkflowLatestPinsStep(t *testing.T) {
 		}
 	})
 
-	t.Run("is the last step of check, so a real failure is named first", func(t *testing.T) {
+	t.Run("is the last step of static, so a real failure is named first", func(t *testing.T) {
 		t.Parallel()
-		require.NotEmpty(t, check.Steps)
-		assert.Equal(t, latestPinsStepName, check.Steps[len(check.Steps)-1].Name)
+		require.NotEmpty(t, static.Steps)
+		assert.Equal(t, latestPinsStepName, static.Steps[len(static.Steps)-1].Name)
 	})
 
-	t.Run("sits in check, where the nightly report reads the result", func(t *testing.T) {
+	t.Run("sits in static, whose result the nightly report reads", func(t *testing.T) {
 		t.Parallel()
 		for name, job := range wf.Jobs {
-			if name == "check" {
+			if name == "static" {
 				continue
 			}
 			for _, s := range job.Steps {
 				assert.NotContains(t, s.Run, "check-latest-pins", "job %q must not run the pin check", name)
 			}
 		}
-		assert.Contains(t, wf.Jobs["nightly-report"].Needs, "check")
+		assert.Contains(t, wf.Jobs["nightly-report"].Needs, "static")
+	})
+}
+
+// ciGateJobs are the jobs that job check gathers: their ids and names.
+var ciGateJobs = map[string]string{
+	"static": "lint, build, image, drift",
+	"unit":   "unit tests, race detector",
+	"hack":   "unit tests, hack",
+}
+
+const (
+	ciCheckName = "lint, unit tests, build, image, drift"
+	ciCacheSHA  = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+)
+
+// TestCIWorkflowCheckResult covers the job that reports the required check. GitHub counts a skipped required job
+// as passing, so it must always run and fail unless every job it needs succeeded.
+func TestCIWorkflowCheckResult(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	gate, ok := wf.Jobs["check"]
+	require.True(t, ok, "check job must exist")
+
+	t.Run("holds the required name, and no other job does", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, ciCheckName, gate.Name)
+		for id, job := range wf.Jobs {
+			if id != "check" {
+				assert.NotEqual(t, ciCheckName, job.Name, "job %s", id)
+			}
+		}
+	})
+
+	t.Run("always runs after the three jobs, on every event", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t, []any{"static", "unit", "hack"}, gate.Needs)
+		assert.Equal(t, "always()", gate.If)
+		assert.Positive(t, gate.TimeoutMins)
+		assert.Nil(t, gate.ContinueOnError)
+		assert.Empty(t, gate.Strategy.Matrix.Include)
+	})
+
+	require.Len(t, gate.Steps, 1, "no checkout and nothing else that could be skipped")
+	step := gate.Steps[0]
+
+	t.Run("the results come through env, never into the script body", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{
+			"STATIC_RESULT": "${{ needs.static.result }}",
+			"UNIT_RESULT":   "${{ needs.unit.result }}",
+			"HACK_RESULT":   "${{ needs.hack.result }}",
+		}, step.Env)
+		assert.NotContains(t, step.Run, "${{")
+		assert.Empty(t, step.Uses)
+		assert.Empty(t, step.If)
+		assert.Nil(t, step.ContinueOnError)
+	})
+
+	run := func(t *testing.T, env []string) (string, error) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", step.Run) //nolint:gosec // repository workflow script
+		cmd.Dir = t.TempDir()
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	names := []string{"STATIC_RESULT", "UNIT_RESULT", "HACK_RESULT"}
+	allSuccess := []string{"STATIC_RESULT=success", "UNIT_RESULT=success", "HACK_RESULT=success"}
+
+	t.Run("passes when all three succeeded", func(t *testing.T) {
+		t.Parallel()
+		out, err := run(t, allSuccess)
+		assert.NoError(t, err, out)
+	})
+
+	for i, name := range names {
+		for _, bad := range []struct{ label, value string }{
+			{"failure", "failure"}, {"cancelled", "cancelled"}, {"skipped", "skipped"}, {"empty", ""},
+			{"unset", "unset"}, {"another spelling", "Success"}, {"success with more after it", "success failure"}, {"a pattern", "*"},
+		} {
+			t.Run(name+" "+bad.label+" fails", func(t *testing.T) {
+				t.Parallel()
+				env := append([]string(nil), allSuccess...)
+				env[i] = name + "=" + bad.value
+				if bad.label == "unset" {
+					env = append(env[:i], env[i+1:]...)
+				}
+				out, err := run(t, env)
+				var exitErr *exec.ExitError
+				require.ErrorAs(t, err, &exitErr, "the step must fail: %s", out)
+				assert.Equal(t, 1, exitErr.ExitCode(), out)
+			})
+		}
+	}
+}
+
+// ciRunLines is every command line of every step of job.
+func ciRunLines(job ciJob) []string {
+	var out []string
+	for _, s := range job.Steps {
+		for _, line := range strings.Split(s.Run, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				out = append(out, line)
+			}
+		}
+	}
+	return out
+}
+
+func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	for command, want := range map[string]string{
+		"make lint": "static", "make build": "static", "make image": "static", "make drift": "static",
+		"make check-latest-pins": "static", "make test-unit": "unit", "make test-hack": "hack",
+	} {
+		var jobs []string
+		for id, job := range wf.Jobs {
+			for _, line := range ciRunLines(job) {
+				if line == command {
+					jobs = append(jobs, id)
+				}
+			}
+		}
+		assert.Equal(t, []string{want}, jobs, "%s runs in exactly one job", command)
+	}
+	for id, job := range wf.Jobs {
+		assert.NotContains(t, ciRunLines(job), "make test", "job %s: the two halves replace the whole", id)
+	}
+	for id := range ciGateJobs {
+		lines := ciRunLines(wf.Jobs[id])
+		require.NotEmpty(t, lines, id)
+		if id == "static" { // its Lint step makes the provider cache directory first
+			assert.Equal(t, []string{"make tools", "mkdir -p .cache/tofu-plugins"}, lines[:2], id)
+			continue
+		}
+		assert.Equal(t, "make tools", lines[0], id)
+	}
+}
+
+// TestCIWorkflowCaches: every job restores, and only main saves, except the tool archives, which a pull request
+// that bumps a pin saves too.
+func TestCIWorkflowCaches(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	prefix := func(key any) string {
+		s, _ := key.(string)
+		head, _, _ := strings.Cut(s, "-${{")
+		return head
+	}
+
+	t.Run("restore and save apart, at one pinned commit, never .bin, kubeconform or a key per commit", func(t *testing.T) {
+		t.Parallel()
+		for id, job := range wf.Jobs {
+			for _, s := range job.Steps {
+				if !strings.HasPrefix(s.Uses, "actions/cache") {
+					continue
+				}
+				assert.Regexp(t, `^actions/cache/(restore|save)@`+ciCacheSHA+`$`, s.Uses, "job %s step %q", id, s.Name)
+				path, _ := s.With["path"].(string)
+				assert.NotContains(t, path, ".bin", "job %s step %q", id, s.Name)
+				assert.NotContains(t, path, "kubeconform", "job %s step %q", id, s.Name)
+				key, _ := s.With["key"].(string)
+				for _, moving := range []string{"github.sha", "github.run_id", "github.run_number", "github.run_attempt"} {
+					assert.NotContains(t, key, moving, "job %s step %q", id, s.Name)
+				}
+			}
+		}
+	})
+
+	t.Run("each job restores what it needs and saves what it owns", func(t *testing.T) {
+		t.Parallel()
+		restored := map[string][]string{
+			"static": {"drydock-cache", "drydock-providers", "drydock-golangci", "drydock-go-static"},
+			"unit":   {"drydock-cache", "drydock-providers", "drydock-go-unit"},
+			"hack":   {"drydock-cache", "drydock-go-hack"},
+			"e2e":    {"drydock-cache"},
+		}
+		saved := map[string][]string{
+			"static": {"drydock-cache", "drydock-providers", "drydock-golangci", "drydock-go-static"},
+			"unit":   {"drydock-go-unit"},
+			"hack":   {"drydock-go-hack"},
+		}
+		for id, job := range wf.Jobs {
+			restores := map[string]ciStep{} // by step id, or by name for a restore that nothing saves
+			var gotRestored, gotSaved []string
+			for _, s := range job.Steps {
+				switch {
+				case strings.HasPrefix(s.Uses, "actions/cache/restore@"):
+					gotRestored = append(gotRestored, prefix(s.With["key"]))
+					if s.ID != "" {
+						restores[s.ID] = s
+					}
+					assert.Empty(t, s.With["lookup-only"], "job %s step %q", id, s.Name)
+				case strings.HasPrefix(s.Uses, "actions/cache/save@"):
+					key, _ := s.With["key"].(string)
+					m := regexp.MustCompile(`^\$\{\{ steps\.([a-z-]+)\.outputs\.cache-primary-key \}\}$`).FindStringSubmatch(key)
+					require.Len(t, m, 2, "job %s step %q saves under its restore step's key: %q", id, s.Name, key)
+					restore, ok := restores[m[1]]
+					require.True(t, ok, "job %s step %q: no earlier restore step %q", id, s.Name, m[1])
+					assert.Equal(t, restore.With["path"], s.With["path"], "job %s step %q: the path is part of the cache's version", id, s.Name)
+					name := prefix(restore.With["key"])
+					gotSaved = append(gotSaved, name)
+					miss := "steps." + m[1] + ".outputs.cache-hit != 'true'"
+					want := "github.ref == 'refs/heads/main' && " + miss
+					if name == "drydock-cache" {
+						want = miss
+					}
+					assert.Equal(t, want, s.If, "job %s step %q", id, s.Name)
+				}
+			}
+			assert.ElementsMatch(t, restored[id], gotRestored, "job %s restores", id)
+			assert.ElementsMatch(t, saved[id], gotSaved, "job %s saves", id)
+		}
+	})
+
+	t.Run("one Go cache for each job, keyed by go.mod and go.sum alone", func(t *testing.T) {
+		t.Parallel()
+		for id := range ciGateJobs {
+			goStep := findStepByName(t, wf.Jobs[id], "Set up Go")
+			assert.Equal(t, false, goStep.With["cache"], "job %s: setup-go would save a cache of its own", id)
+			restore := findStepByName(t, wf.Jobs[id], "Restore Go cache")
+			assert.Equal(t, "drydock-go-"+id+"-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}", restore.With["key"])
+			assert.Equal(t, "~/go/pkg/mod\n~/.cache/go-build\n", restore.With["path"])
+			assert.Nil(t, restore.With["restore-keys"], "job %s", id)
+		}
+		// A restored cache holds the test results of the commit that saved it.
+		for id, target := range map[string]string{"unit": "make test-unit", "hack": "make test-hack"} {
+			var order []string
+			for _, s := range wf.Jobs[id].Steps {
+				if s.Name == "Restore Go cache" || s.Run == "go clean -testcache" || s.Run == target {
+					order = append(order, s.Name)
+				}
+			}
+			assert.Equal(t, []string{"Restore Go cache", "Expire cached test results", "Test"}, order, "job %s", id)
+		}
+	})
+
+	t.Run("the tool archives have one path and key in every job", func(t *testing.T) {
+		t.Parallel()
+		want := findStepByName(t, wf.Jobs["static"], "Restore tool archives").With
+		for _, id := range []string{"unit", "hack", "e2e"} {
+			assert.Equal(t, want, findStepByName(t, wf.Jobs[id], "Restore tool archives").With, "job %s", id)
+		}
+	})
+
+	t.Run("the provider plugin directory is set where the workflow's own tofu init runs", func(t *testing.T) {
+		t.Parallel()
+		for id, job := range wf.Jobs {
+			for _, s := range job.Steps {
+				if id == "static" && s.Name == "Lint" {
+					assert.Equal(t, map[string]string{"TF_PLUGIN_CACHE_DIR": "${{ github.workspace }}/.cache/tofu-plugins"}, s.Env)
+					continue
+				}
+				assert.NotContains(t, s.Env, "TF_PLUGIN_CACHE_DIR", "job %s step %q", id, s.Name)
+			}
+		}
 	})
 }
 
@@ -145,38 +402,32 @@ func TestCIWorkflowStructure(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
 
-	checkJob, ok := wf.Jobs["check"]
-	require.True(t, ok, "check job must exist")
 	e2eJob, ok := wf.Jobs["e2e"]
 	require.True(t, ok, "e2e job must exist")
 
-	assert.Equal(t, "lint, unit tests, build, image, drift", checkJob.Name)
 	assert.Equal(t, "kind e2e (${{ matrix.shard }})", e2eJob.Name, "the required name belongs to e2e-result")
-	assert.Nil(t, e2eJob.Needs, "e2e runs in parallel with check")
-	assert.Empty(t, checkJob.If, "check runs unconditionally")
-	assert.Equal(t, "github.event_name != 'schedule'", e2eJob.If, "the nightly runs check only, never e2e")
+	assert.Nil(t, e2eJob.Needs, "e2e runs in parallel with the other jobs")
+	assert.Equal(t, "github.event_name != 'schedule'", e2eJob.If, "the nightly never runs e2e")
 
-	hasLint := false
-	hasTest := false
-	for _, s := range checkJob.Steps {
-		// The one step that is not unconditional is the upstream pin check (TestCIWorkflowLatestPinsStep).
-		if s.Name != latestPinsStepName {
-			assert.Empty(t, s.If, "check step %q must run unconditionally", s.Name)
-		}
-		if strings.Contains(s.Run, "make lint") {
-			hasLint = true
-		}
-		if strings.TrimSpace(s.Run) == "make test" {
-			hasTest = true
-		}
-		if strings.HasPrefix(s.Uses, "actions/cache") {
-			pathStr, _ := s.With["path"].(string)
-			assert.NotContains(t, pathStr, ".bin", "never cache .bin in %q", s.Name)
-			assert.NotContains(t, pathStr, "kubeconform", "never persist unauthenticated kubeconform cache in %q", s.Name)
+	for id, name := range ciGateJobs {
+		job, ok := wf.Jobs[id]
+		require.True(t, ok, "%s job must exist", id)
+		assert.Equal(t, name, job.Name)
+		assert.Nil(t, job.Needs, "%s runs side by side with the others", id)
+		assert.Empty(t, job.If, "%s runs on every event", id)
+		assert.InDelta(t, 15, job.TimeoutMins, 0, id)
+		assert.Nil(t, job.ContinueOnError, id)
+		for _, s := range job.Steps {
+			assert.Nil(t, s.ContinueOnError, "%s step %q", id, s.Name)
+			// The only conditional steps are the cache saves (TestCIWorkflowCaches) and the upstream pin check
+			// (TestCIWorkflowLatestPinsStep).
+			if s.Name != latestPinsStepName && !strings.HasPrefix(s.Uses, "actions/cache/save@") {
+				assert.Empty(t, s.If, "%s step %q must run unconditionally", id, s.Name)
+			}
 		}
 	}
-	assert.True(t, hasLint, "check must run make lint")
-	assert.True(t, hasTest, "check must run make test")
+	assert.InDelta(t, 0, findStepByName(t, wf.Jobs["static"], "Check out").With["fetch-depth"], 0,
+		"gitleaks reads the whole history")
 
 	checkout := findStepByName(t, e2eJob, "Check out")
 	assert.InDelta(t, 2, checkout.With["fetch-depth"], 0)
@@ -188,7 +439,7 @@ func TestCIWorkflowStructure(t *testing.T) {
 	}
 
 	e2eGo := findStepByName(t, e2eJob, "Set up Go")
-	assert.Equal(t, false, e2eGo.With["cache"], "e2e Set up Go must disable cache saving so check is the sole writer")
+	assert.Equal(t, false, e2eGo.With["cache"], "e2e Set up Go must not save a cache")
 
 	restore := findStepByName(t, e2eJob, "Restore tool archives")
 	assert.True(t, strings.HasPrefix(restore.Uses, "actions/cache/restore@"), "e2e must use restore-only cache action")
@@ -713,9 +964,9 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 	report, ok := wf.Jobs["nightly-report"]
 	require.True(t, ok, "nightly-report job must exist")
 
-	t.Run("runs after check on a schedule, whatever check did", func(t *testing.T) {
+	t.Run("runs after the three jobs on a schedule, whatever they did", func(t *testing.T) {
 		t.Parallel()
-		assert.ElementsMatch(t, []any{"check"}, report.Needs)
+		assert.ElementsMatch(t, []any{"static", "unit", "hack"}, report.Needs)
 		assert.Contains(t, report.If, "always()")
 		assert.Contains(t, report.If, "github.event_name == 'schedule'")
 		assert.Positive(t, report.TimeoutMins)
@@ -740,7 +991,9 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 		t.Parallel()
 		step := report.Steps[0]
 		assert.Equal(t, "${{ github.token }}", step.Env["GH_TOKEN"])
-		assert.Equal(t, "${{ needs.check.result }}", step.Env["CHECK_RESULT"])
+		for name, job := range map[string]string{"STATIC_RESULT": "static", "UNIT_RESULT": "unit", "HACK_RESULT": "hack"} {
+			assert.Equal(t, "${{ needs."+job+".result }}", step.Env[name], name)
+		}
 		for _, name := range []string{"GH_REPO", "RUN_ID", "RUN_URL", "HEAD_SHA"} {
 			assert.NotEmpty(t, step.Env[name], name)
 		}
@@ -750,13 +1003,17 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 		}
 	})
 
-	t.Run("no other job has write permissions", func(t *testing.T) {
+	t.Run("no other job has write permissions, and only the two gates drop every permission", func(t *testing.T) {
 		t.Parallel()
 		for id, job := range wf.Jobs {
-			if id == "nightly-report" {
-				continue
+			switch id {
+			case "nightly-report":
+			case "check", "e2e-result":
+				require.NotNil(t, job.Permissions, "without the key job %s inherits contents: read", id)
+				assert.Empty(t, job.Permissions, "job %s", id)
+			default:
+				assert.Nil(t, job.Permissions, "job %s inherits the read-only default", id)
 			}
-			assert.Empty(t, job.Permissions, "job %s inherits the read-only default", id)
 		}
 	})
 }
@@ -870,8 +1127,8 @@ type nightlyRun struct {
 }
 
 // runNightlyScript runs script as `bash -c`, without -e, so only the script's own `set -euo pipefail`
-// can stop it on a failing command.
-func runNightlyScript(t *testing.T, f *fakeGH, script, checkResult string) nightlyRun {
+// can stop it on a failing command. checkResult is job static's result, beside two successes; env overrides.
+func runNightlyScript(t *testing.T, f *fakeGH, script, checkResult string, env ...string) nightlyRun {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", script) //nolint:gosec // repository workflow script
 	cmd.Dir = t.TempDir()
@@ -882,13 +1139,16 @@ func runNightlyScript(t *testing.T, f *fakeGH, script, checkResult string) night
 		"RUN_ID=42",
 		"RUN_URL=" + nightlyRunURL,
 		"HEAD_SHA=" + nightlyHeadSHA,
-		"CHECK_RESULT=" + checkResult,
+		"STATIC_RESULT=" + checkResult,
+		"UNIT_RESULT=success",
+		"HACK_RESULT=success",
 		"FAKE_GH_LOG=" + f.log,
 		"FAKE_GH_JQ=" + f.jq,
 		"FAKE_GH_LIST_JSON=" + f.listJSON,
 		"FAKE_GH_API_JSON=" + f.apiJSON,
 		"FAKE_GH_FAIL=" + f.fail,
 	}
+	cmd.Env = append(cmd.Env, env...) // a later duplicate wins
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -946,6 +1206,8 @@ const (
   {"name": "stopped", "conclusion": "cancelled", "steps": [
     {"name": "Image", "conclusion": "timed_out"}]},
   {"name": "skipped-job", "conclusion": "skipped", "steps": []},
+  {"name": "lint, unit tests, build, image, drift", "conclusion": "failure", "steps": [
+    {"name": "Require every job to pass", "conclusion": "failure"}]},
   {"name": "nightly-report", "conclusion": null, "steps": [
     {"name": "Open, update or close the nightly issue", "conclusion": null}]}
 ]}`
@@ -1005,7 +1267,7 @@ func TestCIWorkflowNightlyReportScript(t *testing.T) {
 				body := argAfter(f.withSub(t, "issue create")[0], "--body")
 				want := "Failing job / step:\n- check / Lint\n- e2e\n- slow / Drift\n- stopped / Image\n\n"
 				assert.Contains(t, body, want)
-				for _, absent := range []string{"image", "skipped-job", "nightly-report", "Set up Go", "unknown"} {
+				for _, absent := range []string{"image", "skipped-job", "nightly-report", "Set up Go", "unknown", "Require every job"} {
 					assert.NotContains(t, body, absent)
 				}
 			},
@@ -1114,6 +1376,47 @@ func TestCIWorkflowNightlyReportScript(t *testing.T) {
 			}
 			if tc.check != nil {
 				tc.check(t, f, res)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowNightlyReportResultOfThreeJobs: a cancelled job leaves the issue alone whatever the others did, a
+// failed one reports, three successes close, and anything else touches nothing.
+func TestCIWorkflowNightlyReportResultOfThreeJobs(t *testing.T) {
+	t.Parallel()
+	script := loadCIWorkflow(t).Jobs["nightly-report"].Steps[0].Run
+	for _, tc := range []struct {
+		static, unit, hack string
+		comments, closes   int
+	}{
+		{"success", "success", "success", 1, 1},
+		{"failure", "success", "success", 1, 0},
+		{"success", "failure", "success", 1, 0},
+		{"success", "success", "failure", 1, 0},
+		{"failure", "failure", "failure", 1, 0},
+		{"skipped", "failure", "success", 1, 0},
+		{"cancelled", "success", "success", 0, 0},
+		{"success", "cancelled", "success", 0, 0},
+		{"success", "success", "cancelled", 0, 0},
+		{"cancelled", "failure", "success", 0, 0},
+		{"failure", "success", "cancelled", 0, 0},
+		{"success", "skipped", "success", 0, 0},
+		{"success", "success", "", 0, 0},
+		{"success", "Success", "success", 0, 0},
+	} {
+		t.Run(strings.Join([]string{tc.static, tc.unit, tc.hack}, ","), func(t *testing.T) {
+			t.Parallel()
+			f := newFakeGH(t, issuesExactJSON, noJobsJSON, "")
+			assert.Contains(t, script, `select(.name != "`+ciCheckName+`")`, "the listing leaves out job check by its name")
+			res := runNightlyScript(t, f, script, tc.static, "UNIT_RESULT="+tc.unit, "HACK_RESULT="+tc.hack)
+			require.Equal(t, 0, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
+			assert.Len(t, f.withSub(t, "issue comment"), tc.comments)
+			assert.Len(t, f.withSub(t, "issue close"), tc.closes)
+			assert.Empty(t, f.withSub(t, "issue create"))
+			if tc.comments == 0 {
+				assert.Empty(t, f.calls(t))
+				assert.Contains(t, res.stdout, "leaving the nightly issue alone")
 			}
 		})
 	}

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Nightly run of the `check` job only. Off the hour: GitHub queues scheduled runs
+  # Nightly run of every job but the kind e2e. Off the hour: GitHub queues scheduled runs
   # at the top of the hour, and they can be delayed or dropped when load is high.
   schedule:
     - cron: "43 4 * * *"
@@ -20,8 +20,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: lint, unit tests, build, image, drift
+  # `static`, `unit` and `hack` run side by side, and `check` reports them as the one required check. Each keeps
+  # one Go cache (modules and compiled packages) under its own key, so the race objects, which only `unit`
+  # compiles, are never lost to a job that saves first. `unit` and `hack` expire cached test results, because
+  # ./hack's tests exec shell scripts that go does not track. Only main saves, so pull requests do not fill the
+  # 10 GB limit with their own copies.
+  static:
+    name: lint, build, image, drift
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -36,9 +41,11 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
 
-      - name: Cache tool archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore tool archives
+        id: tool-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .cache/gateway-api-v*-standard-install.yaml
@@ -50,19 +57,30 @@ jobs:
             .cache/jq-*
           key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
 
-      - name: Cache provider plugins
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore provider plugins
+        id: provider-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/tofu-plugins
           key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
 
-      - name: Cache golangci-lint
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore golangci-lint cache
+        id: golangci-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/golangci-lint
           key: drydock-golangci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.golangci.yml', 'go.sum', 'install/versions.env') }}
           restore-keys: |
             drydock-golangci-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: drydock-go-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
 
       - name: Tools
         run: make tools
@@ -72,14 +90,51 @@ jobs:
         run: |
           mkdir -p .cache/tofu-plugins
           make lint
-      - name: Test
-        run: make test
       - name: Build
         run: make build
       - name: Image
         run: make image
       - name: Drift
         run: make drift
+
+      # A pull request saves these too: one that bumps a pin would otherwise download it in every job of every
+      # run. This comes after the drift step, which downloads the archives of every platform.
+      - name: Save tool archives
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: ${{ steps.tool-cache.outputs.cache-primary-key }}
+
+      - name: Save provider plugins
+        if: github.ref == 'refs/heads/main' && steps.provider-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/tofu-plugins
+          key: ${{ steps.provider-cache.outputs.cache-primary-key }}
+
+      - name: Save golangci-lint cache
+        if: github.ref == 'refs/heads/main' && steps.golangci-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: ${{ steps.golangci-cache.outputs.cache-primary-key }}
+
+      - name: Save Go cache
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
       # Upstream releases change the answer, not a commit, so no pull request, push or manual run does this:
       # a red manual run on a pull request branch would put a failing check on its head commit. A stale pin
@@ -89,13 +144,154 @@ jobs:
         if: github.event_name == 'schedule'
         run: make check-latest-pins
 
+  unit:
+    name: unit tests, race detector
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore tool archives
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
+
+      # `hack/aws.sh test` initialises the AWS module alone, so this job never saves: `static` saves a cache
+      # with the providers of both modules.
+      - name: Restore provider plugins
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/tofu-plugins
+          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
+
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: drydock-go-unit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      - name: Tools
+        run: make tools
+      - name: Expire cached test results
+        run: go clean -testcache
+      - name: Test
+        run: make test-unit
+
+      - name: Save Go cache
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  hack:
+    name: unit tests, hack
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore tool archives
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
+
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: drydock-go-hack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      - name: Tools
+        run: make tools
+      - name: Expire cached test results
+        run: go clean -testcache
+      - name: Test
+        run: make test-hack
+
+      - name: Save Go cache
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The required status check, under the name branch protection lists. It runs even when a job above failed or
+  # was cancelled, because GitHub counts a skipped required job as passing.
+  check:
+    name: lint, unit tests, build, image, drift
+    needs: [static, unit, hack]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to pass
+        env:
+          STATIC_RESULT: ${{ needs.static.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+          HACK_RESULT: ${{ needs.hack.result }}
+        run: |
+          failed=0
+          for job in "static=$STATIC_RESULT" "unit=$UNIT_RESULT" "hack=$HACK_RESULT"; do
+            if [ "${job#*=}" != success ]; then
+              echo "job ${job%%=*} finished as '${job#*=}'"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   # Two shards, each on its own runner and kind cluster: `sweep` runs the e2e test that kills the worker
   # every sandbox runs on, first and alone, then the one that turns the sandbox shell on, alone, then the one
   # that waits out a six-minute grace with the tests beside it, and then the one that uninstalls the chart.
   # `main` runs everything else. The required check is `e2e-result`, below.
   e2e:
     name: kind e2e (${{ matrix.shard }})
-    # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.
+    # The nightly runs every job but this one; e2e stays on push, pull_request and manual dispatch.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -220,12 +416,12 @@ jobs:
             exit 1
           fi
 
-  # Keeps one open issue while the nightly `check` fails: a failure opens it or adds a comment,
-  # the next green nightly comments and closes it. Reads the failing step from the run's jobs
+  # Keeps one open issue while a nightly `static`, `unit` or `hack` job fails: a failure opens it or adds a
+  # comment, the next green nightly comments and closes it. Reads the failing step from the run's jobs
   # API, so it needs `actions: read` besides `issues: write`. No checkout, no third-party action.
   nightly-report:
     name: report the nightly result
-    needs: [check]
+    needs: [static, unit, hack]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
@@ -240,14 +436,24 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HEAD_SHA: ${{ github.sha }}
-          CHECK_RESULT: ${{ needs.check.result }}
+          STATIC_RESULT: ${{ needs.static.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+          HACK_RESULT: ${{ needs.hack.result }}
         run: |
           set -euo pipefail
           title='Nightly CI failed on main'
+          # One result from the three jobs, not from `check`, which reports a cancelled job as a failure. A
+          # cancelled job wins, so a run that was stopped leaves the issue alone.
+          case " $STATIC_RESULT $UNIT_RESULT $HACK_RESULT " in
+            *' cancelled '*) CHECK_RESULT=cancelled ;;
+            *' failure '*) CHECK_RESULT=failure ;;
+            ' success success success ') CHECK_RESULT=success ;;
+            *) CHECK_RESULT=incomplete ;;
+          esac
           case "$CHECK_RESULT" in
             failure | success) ;;
             *)
-              echo "check finished as '$CHECK_RESULT'; leaving the nightly issue alone"
+              echo "check finished as '$CHECK_RESULT' (static '$STATIC_RESULT', unit '$UNIT_RESULT', hack '$HACK_RESULT'); leaving the nightly issue alone"
               exit 0
               ;;
           esac
@@ -271,10 +477,12 @@ jobs:
 
           # shellcheck disable=SC2016 # `$job` and `$steps` are jq variables
           # Jobs and steps that failed, timed out or were cancelled; this job itself is still
-          # in progress (null conclusion) and skipped jobs have nothing to report. Naming the step is a
-          # convenience, so a failing lookup falls back to "unknown"; its error stays in this step's log.
+          # in progress (null conclusion) and skipped jobs have nothing to report, and `check` only repeats the
+          # jobs it gathers. Naming the step is a convenience, so a failing lookup falls back to "unknown"; its
+          # error stays in this step's log.
           failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '
-            .jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name as $job
+            .jobs[] | select(.name != "lint, unit tests, build, image, drift")
+            | select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name as $job
             | ((.steps // []) | map(select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name)) as $steps
             | if ($steps | length) == 0 then $job else $steps[] | "\($job) / \(.)" end
           ' || true)"
