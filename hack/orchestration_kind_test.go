@@ -1,12 +1,17 @@
 package hack_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,6 +59,7 @@ esac`)
 case "$1" in
   ps) [ "${EXISTING_KIND:-}" != yes ] || echo existing ;;
   port) echo "${API_ENDPOINT:-127.0.0.1:34567}" ;;
+  version) echo arm64 ;;
   build) ;;
   *) exit 64 ;;
 esac`)
@@ -180,6 +186,15 @@ case "$*" in
 esac`
 
 const kindGoStub = `
+case " $* " in
+  *" list "* | *" test -c "*)
+    # The warm-up of up: check_build_files lists the package's directory, then go compiles its test binary,
+    # with the same environment as the runs below and no token.
+    [ "$GOFLAGS" = "" ] && [ "$GOWORK" = off ] && [ "$GOTOOLCHAIN" = local ] || exit 69
+    [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}" ] || exit 66
+    case " $* " in *" list "*) for last in "$@"; do :; done; echo "$FIXTURE_ROOT/${last#./}" ;; esac
+    exit 0 ;;
+esac
 [ -f "$REC/review-ready" ] || exit 68
 [ -f "$DRYDOCK_GATEWAY_CA" ] && [ -z "${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] || exit 65
 [ "$GOFLAGS" = "" ] && [ "$GOWORK" = off ] && [ "$GOTOOLCHAIN" = local ] || exit 69
@@ -266,12 +281,12 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Contains(t, res.stderr, "confirmed successful A2A and MCP requests")
 		assert.Contains(t, res.stderr, "confirmed history completeness and MCP contract checks")
 		assert.Equal(t, []string{"make\tup", "make\te2e"}, f.callsTo(t, "make"))
-		assert.Equal(t, []string{
-			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
-			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
-			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewHistoryCompleteness$\t./test/gatewayreview",
-			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-timeout\t20m\t-run\t^TestGateway(Workspace|Cancel)TwoCallers$\t./test/gatewayreview",
-		}, f.callsTo(t, "go"))
+		assert.Equal(t, append(warmupGoCalls(f.root),
+			"go\t-C\t"+f.root+"\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
+			"go\t-C\t"+f.root+"\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
+			"go\t-C\t"+f.root+"\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewHistoryCompleteness$\t./test/gatewayreview",
+			"go\t-C\t"+f.root+"\ttest\t-count=1\t-v\t-timeout\t20m\t-run\t^TestGateway(Workspace|Cancel)TwoCallers$\t./test/gatewayreview",
+		), f.callsTo(t, "go"))
 		calls := strings.Join(f.calls(t), "\n")
 		assert.NotEmpty(t, f.callsTo(t, "env"), "env wrapper must capture argv of env -i calls")
 		for _, tok := range []string{"caller-a.fixture", "caller-a-renewed.fixture", "caller-b.fixture", "caller-a-workspace.fixture", "caller-b-workspace.fixture"} {
@@ -290,7 +305,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 				}
 			}
 		}
-		assert.Len(t, f.childEnvs(t, "go"), 4)
+		assert.Len(t, f.childEnvs(t, "go"), 8, "four of the warm-up and four test runs")
 		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
@@ -407,7 +422,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		resolved, err := filepath.EvalSymlinks(ciGo)
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(resolved, "go"), strings.TrimSpace(string(got)), "make e2e must run the verified go")
-		assert.Len(t, f.callsTo(t, "go"), 4, "the gateway tests ran the CI go")
+		assert.Len(t, f.callsTo(t, "go"), 8, "the warm-up and the gateway tests ran the CI go")
 	})
 
 	for _, tc := range []struct {
@@ -448,6 +463,9 @@ func TestOrchestrationKindCI(t *testing.T) {
 				res := f.run(t, kindFixtureScript, args, f.kindEnv(tc.env)...)
 				require.Equal(t, 1, res.code, res.stderr)
 				assert.Contains(t, res.stderr, tc.reason)
+				if tc.action == "up" {
+					assert.Empty(t, callsContaining(f.callsTo(t, "docker"), "docker\tbuild"), "nothing is built")
+				}
 				assert.Empty(t, f.callsTo(t, "curl"))
 				assert.Empty(t, f.callsTo(t, "go"))
 				assert.Empty(t, f.callsTo(t, "make"))
@@ -663,7 +681,7 @@ done`
 			}
 			assert.NotEmpty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the shard installs the fixture")
 
-			assert.Empty(t, f.callsTo(t, "go"), "no gateway acceptance run")
+			assert.Equal(t, warmupGoCalls(f.root), f.callsTo(t, "go"), "no gateway acceptance run")
 			assert.Empty(t, callsContaining(kubectl, "create\ttoken"), "no token is minted")
 			assert.NotContains(t, res.stderr, "in Gateway access logs")
 		})
@@ -1120,6 +1138,310 @@ esac`)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
 		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
-		assert.Empty(t, f.callsTo(t, "go"))
+		assert.Equal(t, warmupGoCalls(f.root), f.callsTo(t, "go"), "no test run")
 	})
+}
+
+// warmupGoCalls is what the go stub records for the warm-up of up: for each of the two test binaries, the
+// list of check_build_files and then the compile.
+func warmupGoCalls(root string) []string {
+	list := "go\t-C\t" + root + "\tlist\t-mod=readonly\t-deps\t-f\t{{if not .Standard}}{{.Dir}}{{end}}\t-test\t"
+	compile := "go\t-C\t" + root + "\ttest\t-c\t-o\t/dev/null\t"
+	return []string{
+		list + "./test/gatewayreview",
+		compile + "./test/gatewayreview",
+		list + "-tags\te2e\t./test/e2e",
+		compile + "-tags\te2e\t./test/e2e",
+	}
+}
+
+// untagged returns the docker build command COMMAND as the stub records it, without its -t: the words up to
+// the first redirection, unquoted, with each OLD, NEW pair replaced.
+func untagged(command string, oldNew ...string) string {
+	replacer := strings.NewReplacer(oldNew...)
+	words := strings.Fields(command)
+	out := []string{}
+	for i := 0; i < len(words) && !strings.HasPrefix(words[i], ">"); i++ {
+		if words[i] == "-t" {
+			i++
+			continue
+		}
+		out = append(out, replacer.Replace(strings.Trim(words[i], `"`)))
+	}
+	return strings.Join(out, "\t")
+}
+
+// realImageBuilds reads from the Makefile and hack/local-gateway.sh the docker build calls make up itself
+// makes for the three images, in its order and without their tags.
+func realImageBuilds(t *testing.T, root, arch string) []string {
+	t.Helper()
+	read := func(rel string) string {
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), rel)) //nolint:gosec // repo file
+		require.NoError(t, err)
+		return string(data)
+	}
+	recipe := regexp.MustCompile(`(?m)^image-load:.*\n(?:\t.*\n)+`).FindString(read("Makefile"))
+	mock := regexp.MustCompile(`(?m)^\tdocker build .*$`).FindString(recipe)
+	require.NotEmpty(t, mock, "no docker build in Makefile's image-load")
+
+	gateway := read(filepath.Join("hack", "local-gateway.sh"))
+	build := regexp.MustCompile(`(?m)^\s*docker build (?:.*\\\n)*.*$`).FindString(gateway)
+	require.NotEmpty(t, build, "no docker build in local-gateway.sh")
+	build = strings.ReplaceAll(build, "\\\n", " ")
+	names := regexp.MustCompile(`\$\(build_image ([a-z-]+) `).FindAllStringSubmatch(gateway, -1)
+	require.Len(t, names, 2, "the images local-gateway.sh builds")
+
+	out := []string{untagged(mock, "$$arch", arch)}
+	for _, name := range names {
+		out = append(out, untagged(build, "$ROOT", root, "$1", name[1]))
+	}
+	return out
+}
+
+// startedByStubs returns the process IDs the warm-up stubs wrote, and kills at the end of the test any that
+// the script left running.
+func startedByStubs(t *testing.T, f *fixture) []int {
+	t.Helper()
+	var pids []int
+	for _, field := range strings.Fields(recorded(t, f, "warm-pids")) {
+		pid, err := strconv.Atoi(field)
+		require.NoError(t, err)
+		pids = append(pids, pid)
+		t.Cleanup(func() {
+			if syscall.Kill(pid, 0) == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
+	}
+	return pids
+}
+
+func assertGone(t *testing.T, pids []int) {
+	t.Helper()
+	for _, pid := range pids {
+		// A process the signal has just reached can take a moment to be reaped.
+		assert.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
+			5*time.Second, 20*time.Millisecond, "process %d outlived the script", pid)
+	}
+}
+
+// awaitFile is a stub's bounded wait, ten seconds, for FILE in the recorder directory to hold LINES lines.
+func awaitFile(file string, lines int) string {
+	return `
+n=0
+until [ -f "$REC/` + file + `" ] && [ "$(grep -c . "$REC/` + file + `")" -ge ` + strconv.Itoa(lines) + ` ]; do
+  n=$((n + 1))
+  [ "$n" -lt 200 ] || { echo "stub: ` + file + ` never came" >&2; exit 1; }
+  sleep 0.05
+done
+`
+}
+
+// warmStubs replaces docker, go and make: each warm-up build and compile runs warm, and make runs makeBody.
+func warmStubs(t *testing.T, f *fixture, warm, makeBody string) {
+	t.Helper()
+	f.stub(t, "docker", `
+case "$1" in
+  ps) ;;
+  version) echo arm64 ;;
+  build) `+warm+` ;;
+  *) exit 64 ;;
+esac`)
+	f.goStub(t, f.goDir(), "1.27.4", `
+case " $* " in
+  *" list "*) for last in "$@"; do :; done; echo "$FIXTURE_ROOT/${last#./}" ;;
+  *" test -c "*) `+warm+` ;;
+  *) exit 64 ;;
+esac`)
+	f.stub(t, "make", `mkdir -p "$ROOT/.kube"
+`+makeBody)
+}
+
+func TestOrchestrationKindWarmup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("builds the three images and compiles both test binaries while make up runs", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		// Each side waits for the other, so neither passes unless they run at the same time.
+		warmStubs(t, f, "echo started >>\"$REC/warm-started\"\n"+awaitFile("make-started", 1)+"echo WARM-OUTPUT",
+			"echo started >>\"$REC/make-started\"\n"+awaitFile("warm-started", 1))
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, res.code, res.stderr)
+		assert.NotContains(t, res.stdout+res.stderr, "WARM-OUTPUT", "the warm-up's output stays out of make up's")
+		assert.NotContains(t, res.stderr, "warm-up")
+
+		var builds []string
+		for _, c := range callsContaining(f.callsTo(t, "docker"), "docker\tbuild") {
+			builds = append(builds, c)
+			assert.NotContains(t, strings.Split(c, "\t"), "-t", "a warm-up build tags nothing")
+		}
+		assert.Equal(t, realImageBuilds(t, f.root, "arm64"), builds)
+		assert.Contains(t, f.callsTo(t, "docker"), "docker\tversion\t--format\t{{.Server.Arch}}")
+		assert.Equal(t, warmupGoCalls(f.root), f.callsTo(t, "go"))
+		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+	})
+
+	t.Run("gives the warm-up no kubeconfig and removes its private directory", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		// Only the warm-up's children say so in their environment dump: docker ps, before it, has KUBECONFIG.
+		warmStubs(t, f, `echo "${KUBECONFIG-unset} $HOME" >>"$REC/warm-env"`, "")
+		tmp := filepath.Join(f.rec, "tmp")
+		require.NoError(t, os.Mkdir(tmp, 0o700))
+		res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+		require.Zero(t, res.code, res.stderr)
+
+		private := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+		lines := strings.Split(recorded(t, f, "warm-env"), "\n")
+		assert.Len(t, lines, 5, "three builds and two compiles")
+		for _, line := range lines {
+			assert.True(t, strings.HasPrefix(line, "unset "+private+"/drydock-home."), line)
+		}
+		left, err := os.ReadDir(private)
+		require.NoError(t, err)
+		assert.Empty(t, left, "the private directory, with the warm-up's logs, is gone at exit")
+	})
+
+	t.Run("the e2e test binary is compiled with the tags make e2e uses", func(t *testing.T) {
+		t.Parallel()
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+		require.NoError(t, err)
+		tags := regexp.MustCompile(`(?m)^\tgo test -tags (\S+) .* \./test/e2e/\.\.\.$`).FindStringSubmatch(string(data))
+		require.NotNil(t, tags, "no go test recipe for ./test/e2e in the Makefile")
+		assert.Contains(t, warmupGoCalls("root"), "go\t-C\troot\ttest\t-c\t-o\t/dev/null\t-tags\t"+tags[1]+"\t./test/e2e")
+	})
+
+	images := []string{"mock", "orchestration-filter", "snapshot-store"}
+	binaries := []string{"gatewayreview", "e2e"}
+	// More lines than the tail that is printed, the last one the error.
+	const failing = `i=1; while [ "$i" -le 40 ]; do echo "noise-$i."; i=$((i + 1)); done; echo WARM-ERROR; exit 1`
+	for _, tc := range []struct {
+		name   string
+		docker string
+		goBody string
+		failed []string
+		reason string
+	}{
+		{"every image build fails", `case "$1" in ps) ;; version) echo arm64 ;; build) ` + failing + ` ;; esac`, "", images, "WARM-ERROR"},
+		{"every compile fails", "", `case " $* " in *" list "*) for last in "$@"; do :; done; echo "$FIXTURE_ROOT/${last#./}" ;; *) ` + failing + ` ;; esac`, binaries, "WARM-ERROR"},
+		{"docker does not say its arch", `case "$1" in ps) ;; version) exit 1 ;; build) ;; esac`, "", images[:1], "did not report the server's arch"},
+		{"an arch the mock is not built for", `case "$1" in ps) ;; version) echo riscv64 ;; build) ;; esac`, "", images[:1], "unsupported Docker server arch: riscv64"},
+	} {
+		t.Run("a failed warm-up is logged and fails nothing: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			if tc.docker != "" {
+				f.stub(t, "docker", tc.docker)
+			}
+			if tc.goBody != "" {
+				f.goStub(t, f.goDir(), "1.27.4", tc.goBody)
+			}
+			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, res.code, res.stderr)
+			for _, name := range append(append([]string{}, images...), binaries...) {
+				line := "the cache warm-up of " + name + " failed"
+				if slices.Contains(tc.failed, name) {
+					assert.Equal(t, 1, strings.Count(res.stderr, line), res.stderr)
+				} else {
+					assert.NotContains(t, res.stderr, line)
+				}
+			}
+			assert.Contains(t, res.stderr, tc.reason, "the end of the log is printed")
+			assert.NotContains(t, res.stderr, "noise-1.", "only the end of the log is printed")
+			assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+			assert.FileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"), "the cluster is marked as this job's")
+		})
+	}
+
+	for _, tc := range []struct {
+		lane  string
+		in    string
+		other string
+	}{
+		{"images", "docker", "test-binaries"},
+		{"test-binaries", "go", "images"},
+	} {
+		t.Run("a killed "+tc.lane+" lane is logged and fails nothing", func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			// The process group of a warm-up child is its lane's shell, which alone is killed here.
+			warmStubs(t, f, `case "$0" in */`+tc.in+`) kill -KILL "$(ps -o pgid= -p "$$" | tr -d ' ')" ;; esac`, "")
+			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, res.code, res.stderr)
+			assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up of "+tc.lane+" failed"), res.stderr)
+			assert.NotContains(t, res.stderr, "the cache warm-up of "+tc.other+" failed")
+			assert.FileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"), "the cluster is marked as this job's")
+		})
+	}
+
+	// The real steps of make up do not check these sources; the warm-up compiles none that git does not track.
+	for _, tc := range []struct {
+		name    string
+		planted string
+		failed  string
+		skipped string
+	}{
+		{"the mock's sources", "internal/mockllm/planted.go", "mock", "docker\tbuild\t--platform"},
+		{"the e2e tests", "test/e2e/planted_test.go", "e2e", "test\t-c\t-o\t/dev/null\t-tags"},
+	} {
+		t.Run("an untracked file in "+tc.name+" skips that warm-up only", func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			f.write(t, tc.planted, "package planted\n")
+			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "the cache warm-up of "+tc.failed+" failed")
+			assert.Contains(t, res.stderr, "git does not track")
+			assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up of "))
+			assert.Empty(t, callsContaining(f.calls(t), tc.skipped), "it is not compiled")
+			assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+		})
+	}
+
+	for _, tc := range []struct {
+		planted string
+		reason  string
+	}{
+		{"internal/orchestration/planted.go", "the orchestration filter's sources hold files git does not track"},
+		{"internal/snapshotstore/planted.go", "the snapshot store's sources hold files git does not track"},
+		{"test/gatewayreview/planted_test.go", "the gateway acceptance test sources hold files git does not track"},
+	} {
+		t.Run("up stops before any build on the untracked "+tc.planted, func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			f.write(t, tc.planted, "package planted\n")
+			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.reason)
+			assert.Empty(t, callsContaining(f.callsTo(t, "docker"), "docker\tbuild"), "nothing is built")
+			assert.Empty(t, f.callsTo(t, "go"), "nothing is compiled")
+			assert.Empty(t, f.callsTo(t, "make"))
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		make string // how make up ends
+		code int
+	}{
+		{"INT", `kill -INT "$PPID"`, 130},
+		{"TERM", `kill -TERM "$PPID"`, 143},
+		{"a failing make up, whose exit status up keeps,", "exit 17", 17},
+	} {
+		t.Run(tc.name+" stops the warm-up and its children", func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			// Each build and compile has a child of its own, as go has its compilers. The first of each lane
+			// takes a minute by itself.
+			warmStubs(t, f, `sleep 60 & echo "$$ $!" >>"$REC/warm-pids"; wait`, awaitFile("warm-pids", 2)+tc.make)
+			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			assert.Equal(t, tc.code, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, "warm-up", "a warm-up that was stopped did not fail")
+			pids := startedByStubs(t, f)
+			assert.Len(t, pids, 4, "one build and one compile, each with its child; no later one started")
+			assertGone(t, pids)
+			assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
+		})
+	}
 }

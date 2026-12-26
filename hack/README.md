@@ -49,8 +49,8 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 
 | File | What it does | Run by |
 |---|---|---|
-| `ci-prep.sh` | Frees disk on the GitHub Actions runner and lets gVisor create user namespaces. Refuses to run unless `CI=true`. | `make ci-prep` |
-| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the other shards' tests. `test SHARD` (`sweep`, `cluster`, `profiles`, `failures`, `runs` or `tasks`) installs the same fixture, runs the tests the script lists for that shard and requires each to pass; `cluster` then runs the uninstall test, which removes the chart. | The seven shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test SHARD` |
+| `ci-prep.sh` | Frees disk on the GitHub Actions runner when `/` has less than 40 GB free and lets gVisor create user namespaces. Refuses to run unless `CI=true`. | `make ci-prep` |
+| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. Meanwhile it builds the mock, filter and snapshot store images and compiles the two test binaries to fill the caches; a failure there is logged and fails nothing. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the other shards' tests. `test SHARD` (`sweep`, `cluster`, `profiles`, `failures`, `runs` or `tasks`) installs the same fixture, runs the tests the script lists for that shard and requires each to pass; `cluster` then runs the uninstall test, which removes the chart. | The seven shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test SHARD` |
 
 ## Shared code
 
