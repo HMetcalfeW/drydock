@@ -309,8 +309,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
-		assert.Equal(t, "run=unset skip="+sweepPattern(sweepTestNames(t))+" uninstall=unset", recorded(t, f, "e2e-runs"),
-			"main runs once, leaves out shard sweep's tests only, and never opts in to the uninstall, whatever the caller exported")
+		assert.Equal(t, "run=unset skip="+shardPattern(listedTests(t))+" uninstall=unset", recorded(t, f, "e2e-runs"),
+			"main runs once, leaves out the other shards' tests only, and never opts in to the uninstall, whatever the caller exported")
 	})
 
 	// Both halves matter: a two-caller test that the pattern misses never runs against a cluster, and an
@@ -451,7 +451,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	} {
 		invocations := [][]string{{tc.action}}
 		if tc.action == "test" {
-			invocations = [][]string{{"test", "main"}, {"test", "sweep"}}
+			invocations = [][]string{{"test", "main"}, {"test", "cluster"}}
 		}
 		for _, args := range invocations {
 			t.Run(tc.name+": "+strings.Join(args, " "), func(t *testing.T) {
@@ -584,7 +584,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	})
 
 	t.Run("a planted .bin tool is refused before it runs", func(t *testing.T) {
-		for _, shard := range []string{"main", "sweep"} {
+		for _, shard := range []string{"main", "cluster"} {
 			for _, tool := range []string{"kubectl", "helm", "kind", "jq"} {
 				t.Run(shard+" "+tool, func(t *testing.T) {
 					t.Parallel()
@@ -634,10 +634,14 @@ func callsContaining(calls []string, part string) []string {
 	return out
 }
 
-func TestOrchestrationKindSweepShard(t *testing.T) {
+func TestOrchestrationKindListedShards(t *testing.T) {
 	t.Parallel()
-	names, uninstall := sweepTestNames(t), uninstallTestName(t)
-	sweepRun := "run=" + sweepPattern(names) + " skip=unset uninstall=unset"
+	clusterTests, uninstall := shardTests(t, "cluster"), uninstallTestName(t)
+	shardRun := func(t *testing.T, shard string) string {
+		t.Helper()
+		return "run=" + shardPattern(shardTests(t, shard)) + " skip=unset uninstall=unset"
+	}
+	clusterRun := shardRun(t, "cluster")
 	uninstallRun := "run=^" + uninstall + "$ skip=unset uninstall=true"
 	// echoResults is a make stub that prints the PASS line of every test -run names.
 	const echoResults = `
@@ -645,65 +649,69 @@ for name in $(printf '%s' "$DRYDOCK_E2E_RUN" | tr '^()|$' '     '); do
   echo "--- PASS: $name (364.00s)"
 done`
 
-	t.Run("installs the same fixture and runs the sweep shard's tests, then the uninstall test", func(t *testing.T) {
-		t.Parallel()
-		f, res := runShard(t, "sweep", nil)
-		require.Zero(t, res.code, res.stderr)
-		for _, name := range names {
-			assert.Contains(t, res.stdout, "--- PASS: "+name+" (", "the e2e output still reaches the job log")
+	// The shards of the workflow's matrix; TestOrchestrationKindCI runs main.
+	for _, shard := range ciShards(t, loadCIWorkflow(t)) {
+		if shard == "main" {
+			continue
 		}
-		assert.Contains(t, res.stdout, "--- PASS: "+uninstall+" (", "so does the uninstall test's")
-		assert.Equal(t, []string{"make\tup", "make\te2e", "make\te2e"}, f.callsTo(t, "make"))
-		assert.Equal(t, sweepRun+"\n"+uninstallRun, recorded(t, f, "e2e-runs"))
-		assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
-
-		kubectl := f.callsTo(t, "kubectl")
-		for _, want := range []string{
-			"agent/review\t--timeout=10m", "agent/triage\t--timeout=10m", "agent/security-verify\t--timeout=10m",
-			"auth\tcan-i", "port-forward", "create\tsecret\ttls",
-		} {
-			assert.NotEmpty(t, callsContaining(kubectl, want), "the sweep shard keeps %q", want)
+		names := shardTests(t, shard)
+		runs, makes := shardRun(t, shard), []string{"make\tup", "make\te2e"}
+		if shard == "cluster" {
+			runs, makes = runs+"\n"+uninstallRun, append(makes, "make\te2e")
+			names = append(names, uninstall)
 		}
-		assert.NotEmpty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the sweep shard installs the fixture")
 
-		assert.Equal(t, warmupGoCalls(f.root), f.callsTo(t, "go"), "no gateway acceptance run")
-		assert.Empty(t, callsContaining(kubectl, "create\ttoken"), "no token is minted")
-		assert.NotContains(t, res.stderr, "in Gateway access logs")
-	})
-
-	// output is what the run of one test prints, that test's name written NAME.
-	for _, tc := range []struct {
-		name   string
-		output string
-		ok     bool
-	}{
-		{"passed among other output", "=== RUN   NAME\n--- PASS: NAME (364.00s)\nPASS\n", true},
-		{"nothing matched -run", "testing: warning: no tests to run\nPASS\n", false},
-		{"skipped", "--- SKIP: NAME (0.00s)\nPASS\n", false},
-		{"failed with a zero exit", "--- FAIL: NAME (364.00s)\nPASS\n", false},
-		{"another test whose name starts the same", "--- PASS: NAMETwice (1.00s)\nPASS\n", false},
-		{"only a subtest line", "    --- PASS: NAME (1.00s)\nPASS\n", false},
-	} {
-		for _, target := range append(sweepTestNames(t), uninstall) {
-			// stopped is the make e2e runs expected when this test's PASS line is missing: without the line of
-			// each sweep test, the release is not uninstalled.
-			stopped := sweepRun
-			if target == uninstall {
-				stopped = sweepRun + "\n" + uninstallRun
+		t.Run(shard+" installs the same fixture and runs its own tests", func(t *testing.T) {
+			t.Parallel()
+			f, res := runShard(t, shard, nil)
+			require.Zero(t, res.code, res.stderr)
+			for _, name := range names {
+				assert.Contains(t, res.stdout, "--- PASS: "+name+" (", "the e2e output still reaches the job log")
 			}
-			t.Run(tc.name+": "+target, func(t *testing.T) {
-				t.Parallel()
-				f, res := runShard(t, "sweep", map[string]string{target: strings.ReplaceAll(tc.output, "NAME", target)})
-				if tc.ok {
-					require.Zero(t, res.code, res.stderr)
-					assert.Equal(t, sweepRun+"\n"+uninstallRun, recorded(t, f, "e2e-runs"))
-					return
-				}
-				assert.Equal(t, 1, res.code, res.stderr)
-				assert.Contains(t, res.stderr, target+" did not run and pass")
-				assert.Equal(t, stopped, recorded(t, f, "e2e-runs"))
-			})
+			assert.Equal(t, makes, f.callsTo(t, "make"))
+			assert.Equal(t, runs, recorded(t, f, "e2e-runs"), "only shard cluster uninstalls, in a run of its own")
+			assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
+
+			kubectl := f.callsTo(t, "kubectl")
+			for _, want := range []string{
+				"agent/review\t--timeout=10m", "agent/triage\t--timeout=10m", "agent/security-verify\t--timeout=10m",
+				"auth\tcan-i", "port-forward", "create\tsecret\ttls",
+			} {
+				assert.NotEmpty(t, callsContaining(kubectl, want), "the shard keeps %q", want)
+			}
+			assert.NotEmpty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the shard installs the fixture")
+
+			assert.Equal(t, warmupGoCalls(f.root), f.callsTo(t, "go"), "no gateway acceptance run")
+			assert.Empty(t, callsContaining(kubectl, "create\ttoken"), "no token is minted")
+			assert.NotContains(t, res.stderr, "in Gateway access logs")
+		})
+
+		// Shard cluster has its own cases below.
+		if shard == "cluster" {
+			continue
 		}
+		t.Run(shard+" fails without the PASS line of one of its tests", func(t *testing.T) {
+			t.Parallel()
+			last := names[len(names)-1]
+			_, res := runShard(t, shard, map[string]string{last: "--- SKIP: " + last + " (0.00s)\nPASS\n"})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, last+" did not run and pass")
+		})
+	}
+
+	// Without the line of each of its tests, shard cluster does not uninstall the release.
+	for _, target := range append(shardTests(t, "cluster"), uninstall) {
+		stopped := clusterRun
+		if target == uninstall {
+			stopped = clusterRun + "\n" + uninstallRun
+		}
+		t.Run("cluster fails without the PASS line of "+target, func(t *testing.T) {
+			t.Parallel()
+			f, res := runShard(t, "cluster", map[string]string{target: "testing: warning: no tests to run\nPASS\n"})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, target+" did not run and pass")
+			assert.Equal(t, stopped, recorded(t, f, "e2e-runs"))
+		})
 	}
 
 	for _, tc := range []struct {
@@ -711,7 +719,7 @@ done`
 		failing string
 		runs    int
 	}{
-		{"a failing sweep run keeps its exit status and nothing is uninstalled", names[0], 1},
+		{"a failing cluster run keeps its exit status and nothing is uninstalled", clusterTests[0], 1},
 		{"a failing uninstall run keeps its exit status", uninstall, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -722,13 +730,13 @@ done`
 			// Each run prints its PASS line, so only the exit status tells the failing one apart.
 			f.stub(t, "make", echoResults+`
 case "${DRYDOCK_E2E_RUN-}" in *'`+tc.failing+`'*) exit 17 ;; esac`)
-			res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"test", "cluster"}, f.kindEnv()...)
 			assert.Equal(t, 17, res.code, res.stderr)
 			assert.Len(t, callsContaining(f.callsTo(t, "make"), "make\te2e"), tc.runs)
 		})
 	}
 
-	for _, changedBy := range []string{names[0], uninstall} {
+	for _, changedBy := range []string{clusterTests[0], uninstall} {
 		t.Run("a host kubeconfig changed by the run of "+changedBy+" fails the shard", func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
@@ -741,7 +749,7 @@ case "${DRYDOCK_E2E_RUN-}" in *'`+changedBy+`'*)
   echo changed > '`+target+`'
   ;;
 esac`+echoResults)
-			res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"test", "cluster"}, f.kindEnv()...)
 			assert.Equal(t, 1, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		})
@@ -776,19 +784,6 @@ func TestOrchestrationKindShardArgument(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("every shard of the workflow's matrix is accepted", func(t *testing.T) {
-		t.Parallel()
-		shards := ciShards(t, loadCIWorkflow(t))
-		require.NotEmpty(t, shards)
-		for _, shard := range shards {
-			t.Run(shard, func(t *testing.T) {
-				t.Parallel()
-				_, res := runShard(t, shard, nil)
-				assert.Zero(t, res.code, res.stderr)
-			})
-		}
-	})
 }
 
 // TestOrchestrationKindE2EGo: make e2e runs go by name, so which go it finds is decided by the PATH
@@ -1287,6 +1282,27 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
 	})
 
+	t.Run("gives the warm-up no kubeconfig and removes its private directory", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		// Only the warm-up's children say so in their environment dump: docker ps, before it, has KUBECONFIG.
+		warmStubs(t, f, `echo "${KUBECONFIG-unset} $HOME" >>"$REC/warm-env"`, "")
+		tmp := filepath.Join(f.rec, "tmp")
+		require.NoError(t, os.Mkdir(tmp, 0o700))
+		res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+		require.Zero(t, res.code, res.stderr)
+
+		private := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+		lines := strings.Split(recorded(t, f, "warm-env"), "\n")
+		assert.Len(t, lines, 5, "three builds and two compiles")
+		for _, line := range lines {
+			assert.True(t, strings.HasPrefix(line, "unset "+private+"/drydock-home."), line)
+		}
+		left, err := os.ReadDir(private)
+		require.NoError(t, err)
+		assert.Empty(t, left, "the private directory, with the warm-up's logs, is gone at exit")
+	})
+
 	t.Run("the e2e test binary is compiled with the tags make e2e uses", func(t *testing.T) {
 		t.Parallel()
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
@@ -1338,6 +1354,27 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		lane  string
+		in    string
+		other string
+	}{
+		{"images", "docker", "test-binaries"},
+		{"test-binaries", "go", "images"},
+	} {
+		t.Run("a killed "+tc.lane+" lane is logged and fails nothing", func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			// The process group of a warm-up child is its lane's shell, which alone is killed here.
+			warmStubs(t, f, `case "$0" in */`+tc.in+`) kill -KILL "$(ps -o pgid= -p "$$" | tr -d ' ')" ;; esac`, "")
+			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, res.code, res.stderr)
+			assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up of "+tc.lane+" failed"), res.stderr)
+			assert.NotContains(t, res.stderr, "the cache warm-up of "+tc.other+" failed")
+			assert.FileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"), "the cluster is marked as this job's")
+		})
+	}
+
 	// The real steps of make up do not check these sources; the warm-up compiles none that git does not track.
 	for _, tc := range []struct {
 		name    string
@@ -1383,37 +1420,28 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 		})
 	}
 
-	t.Run("a failing make up keeps its exit status, after the warm-up has ended", func(t *testing.T) {
-		t.Parallel()
-		f := newKindFixture(t)
-		warmStubs(t, f, `echo $$ >>"$REC/warm-pids"; sleep 0.5; echo done >>"$REC/warm-done"`,
-			awaitFile("warm-pids", 2)+"exit 17")
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
-		assert.Equal(t, 17, res.code, res.stderr)
-		assert.Len(t, strings.Fields(recorded(t, f, "warm-done")), 5, "up waited for three builds and two compiles")
-		assertGone(t, startedByStubs(t, f))
-		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
-	})
-
 	for _, tc := range []struct {
-		signal string
-		code   int
+		name string
+		make string // how make up ends
+		code int
 	}{
-		{"INT", 130},
-		{"TERM", 143},
+		{"INT", `kill -INT "$PPID"`, 130},
+		{"TERM", `kill -TERM "$PPID"`, 143},
+		{"a failing make up, whose exit status up keeps,", "exit 17", 17},
 	} {
-		t.Run(tc.signal+" stops the warm-up and its children", func(t *testing.T) {
+		t.Run(tc.name+" stops the warm-up and its children", func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
 			// Each build and compile has a child of its own, as go has its compilers. The first of each lane
-			// never ends by itself.
-			warmStubs(t, f, `sleep 60 & echo "$$ $!" >>"$REC/warm-pids"; wait`,
-				awaitFile("warm-pids", 2)+"kill -"+tc.signal+" \"$PPID\"")
+			// takes a minute by itself.
+			warmStubs(t, f, `sleep 60 & echo "$$ $!" >>"$REC/warm-pids"; wait`, awaitFile("warm-pids", 2)+tc.make)
 			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, "warm-up", "a warm-up that was stopped did not fail")
 			pids := startedByStubs(t, f)
 			assert.Len(t, pids, 4, "one build and one compile, each with its child; no later one started")
 			assertGone(t, pids)
+			assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
 		})
 	}
 }

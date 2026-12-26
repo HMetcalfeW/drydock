@@ -3,19 +3,17 @@
 #   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns,
 #                                          filling the build caches in the background meanwhile
 #   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
-#                                          make e2e through the gateway, without SWEEP_TESTS
-#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TESTS alone
-#                                          and, once they passed, again with UNINSTALL_TEST alone; each must
-#                                          run and pass
-# CI runs the two shards side by side, each on its own runner and cluster: one of SWEEP_TESTS waits out a
-# six-minute grace. Two of them do not call t.Parallel, so go test finishes each of them, one after the other, before
-# the others resume. TestCrashedRunEndsFailed kills the worker that runs every sandbox.
-# TestSandboxNetworkFromInside turns the sandbox shell on, and ends the run if it cannot turn it off again.
+#                                          make e2e through the gateway, without the other shards' tests
+#   hack/orchestration-kind.sh test SHARD  installs the same fixture, then runs make e2e with SHARD's tests alone,
+#                                          each of which must run and pass. SHARD is sweep, cluster, profiles,
+#                                          failures, runs or tasks; cluster then runs UNINSTALL_TEST alone
+# CI runs the seven shards side by side, each on its own runner and cluster. The test lists are below.
 # While make up runs, up builds the mock, filter and snapshot store images, untagged, and compiles the two
 # test binaries, so the later steps find their layers in the BuildKit cache and their packages in the Go
-# build cache. Those steps still build and check everything. A failed warm-up fails nothing: up logs it and
-# the end of its log once make up is done, and it waits for the warm-up, or on INT or TERM stops it, before
-# it exits.
+# build cache. Those steps still build and check everything. A failed warm-up fails nothing: once make up is
+# done, up waits for the rest of the warm-up and logs each part that failed, with the end of its log. When
+# make up fails, or on INT or TERM, up stops the warm-up instead. bash runs a trap only when its foreground
+# child has ended, so a signal sent to this script alone takes effect once make up returns.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
@@ -52,9 +50,21 @@ readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
-# The e2e tests of shard sweep. Shard main skips SWEEP_TESTS by name, so every other test, a new one included,
-# runs in main; UNINSTALL_TEST skips itself there, because only shard sweep sets DRYDOCK_E2E_UNINSTALL.
-readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository TestSandboxNetworkFromInside TestCrashedRunEndsFailed)
+# The e2e tests of each shard but main. Shard main skips every name in these lists, so a test that no list
+# names, a new one included, runs in main.
+# sweep: both call t.Parallel and run side by side; the first waits out a six-minute grace.
+readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository)
+# cluster: each changes the whole cluster, so neither calls t.Parallel. The first kills the worker that runs every
+# sandbox; the second turns the sandbox shell on, and ends the run if it cannot turn it off again.
+readonly CLUSTER_TESTS=(TestCrashedRunEndsFailed TestSandboxNetworkFromInside)
+readonly PROFILES_TESTS=(TestOpenRouterProfileThroughMock TestBedrockProfileThroughMock TestCombinedProfileThroughMock TestSelfHostedModelThroughMock TestReasoningEffortReachesTheModel TestProfileDeploymentFileDeclaresAnAgent TestProfileKeepsSubscription TestProfileAppliesOnlyWhatIsDeclared TestProfileRefusesBeforeChanging)
+# failures: TestDeadBackendFailsTask breaks inference and puts the mock back when it ends. TestProfileSwapRestores
+# runs after it and checks that applying the mock profile points every model at the mock.
+readonly FAILURES_TESTS=(TestRefusedModelCalls TestDeadBackendFailsTask TestProfileSwapRestores TestOrchestratorFailedInvocationKeepsReference TestOrchestratorLabelsRefusedModelCall TestInferenceResilience)
+readonly RUNS_TESTS=(TestPerRequestResendAfterRecreate TestPerRequestEffortThroughGateway TestPerRequestTaskOutlivesItsAgent TestPerRequestRunThroughGateway TestRunSessionsListedOnlyToTheirCaller TestPerRequestBranchRefThroughGateway TestPerRequestAgentCannotBeNamed TestPerRequestAgentsAreMCPOnly TestPerRequestSessionAfterAgentDeleted TestPerRequestAgentFinalizerRemoval TestPerRequestRefusals TestPerRequestEffortAdmission)
+readonly TASKS_TESTS=(TestCancelTaskThroughGateway TestOrchestratorGateway TestListRunsThroughGateway TestParallelRunsOverlap TestOutputSchemaThroughGateway TestTaskRedeliveryRunsTheModelOnce TestReviewLostAckRecoveryDispatchesOnce TestPersonasThroughGateway)
+# UNINSTALL_TEST removes the release. It skips itself unless DRYDOCK_E2E_UNINSTALL=true, which only shard
+# cluster sets, in a run of its own.
 readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
 
 KUBECTL=""
@@ -68,8 +78,8 @@ verify_on_exit=0
 overlay=""
 private_values=""
 forward_pid=""
-# The cache warm-up of up: the process groups of its two lanes and the directory of its logs.
-warm_pids=""
+# The cache warm-up of up: its two lanes, each as NAME:PROCESS_GROUP, and the directory of its logs.
+warm_lanes=""
 warm_dir=""
 
 # The verified tools, called by name below.
@@ -98,12 +108,15 @@ ci_env() {
   done
 }
 
-# warm NAME COMMAND...: runs COMMAND, which only fills a cache, with its output in a log of its own. A
-# failure, a die included, leaves NAME.failed for report_warmup and goes no further.
+# warm NAME COMMAND...: runs COMMAND, which only fills a cache, without the kubeconfig and with its output in
+# a log of its own. A failure, a die included, leaves NAME.failed for report_warmup and goes no further.
 warm() {
   local name="$1"
   shift
-  ("$@") >"$warm_dir/$name.log" 2>&1 || : >"$warm_dir/$name.failed"
+  (
+    export -n KUBECONFIG
+    "$@"
+  ) >"$warm_dir/$name.log" 2>&1 || : >"$warm_dir/$name.failed"
 }
 
 # warm_mock: the build of Makefile's image-load, untagged.
@@ -135,14 +148,12 @@ warm_test_binary() {
 }
 
 warm_images() {
-  export -n KUBECONFIG
   warm mock warm_mock
   warm orchestration-filter warm_image orchestration-filter
   warm snapshot-store warm_image snapshot-store
 }
 
 warm_test_binaries() {
-  export -n KUBECONFIG
   warm gatewayreview warm_test_binary ./test/gatewayreview
   warm e2e warm_test_binary ./test/e2e -tags e2e
 }
@@ -152,25 +163,27 @@ warm_test_binaries() {
 start_warmup() {
   warm_dir="$(mktemp -d "$SCRATCH_HOME/warm.XXXXXX")"
   set -m
-  warm_images </dev/null >"$warm_dir/images.lane" 2>&1 &
-  warm_pids="$!"
-  warm_test_binaries </dev/null >"$warm_dir/test-binaries.lane" 2>&1 &
-  warm_pids="$warm_pids $!"
+  warm_images </dev/null >"$warm_dir/images.log" 2>&1 &
+  warm_lanes="images:$!"
+  warm_test_binaries </dev/null >"$warm_dir/test-binaries.log" 2>&1 &
+  warm_lanes="$warm_lanes test-binaries:$!"
   set +m
 }
 
+# wait_warmup: returns when both lanes have ended. A lane reports its own failures and exits 0, so one that
+# did not was killed; it leaves LANE.failed for report_warmup.
 wait_warmup() {
-  local pid
-  for pid in $warm_pids; do
-    wait "$pid" || true
+  local lane
+  for lane in $warm_lanes; do
+    wait "${lane#*:}" || : >"$warm_dir/${lane%%:*}.failed"
   done
-  warm_pids=""
+  warm_lanes=""
 }
 
 stop_warmup() {
-  local pid
-  for pid in $warm_pids; do
-    kill -TERM -- "-$pid" 2>/dev/null || true
+  local lane
+  for lane in $warm_lanes; do
+    kill -TERM -- "-${lane#*:}" 2>/dev/null || true
   done
   wait_warmup
 }
@@ -208,8 +221,12 @@ up() {
   trap 'exit 143' TERM
   start_warmup
   INFERENCE_PROFILE=mock make up || rc=$?
-  wait_warmup
-  report_warmup
+  if [ "$rc" -eq 0 ]; then
+    wait_warmup
+    report_warmup
+  else
+    stop_warmup
+  fi
   "$ROOT/hack/host-kubeconfig.sh" verify "$baseline_tmp" || verify_rc=$?
   [ "$rc" -eq 0 ] || exit "$rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
@@ -454,33 +471,51 @@ run_e2e() {
     make e2e | tee "$log"
 }
 
-# passed NAME LOG: go test passes when -run matches nothing and when the test skips, so the sweep shard asks
-# for the test's own PASS line.
+# passed NAME LOG: go test passes when -run matches nothing and when the test skips, so every shard but main
+# asks for the test's own PASS line.
 passed() {
   grep -q "^--- PASS: $1 (" "$2"
 }
 
-# sweep_pattern: the -run and -skip pattern that matches SWEEP_TESTS exactly, ^(A|B)$.
-sweep_pattern() {
-  local IFS='|'
-  printf '^(%s)$' "${SWEEP_TESTS[*]}"
+# shard_tests SHARD: prints the tests that SHARD's selector names, one a line: the shard's own or, for main,
+# which skips them, those of every other shard.
+shard_tests() {
+  case "$1" in
+    main) printf '%s\n' "${SWEEP_TESTS[@]}" "${CLUSTER_TESTS[@]}" "${PROFILES_TESTS[@]}" \
+      "${FAILURES_TESTS[@]}" "${RUNS_TESTS[@]}" "${TASKS_TESTS[@]}" ;;
+    sweep) printf '%s\n' "${SWEEP_TESTS[@]}" ;;
+    cluster) printf '%s\n' "${CLUSTER_TESTS[@]}" ;;
+    profiles) printf '%s\n' "${PROFILES_TESTS[@]}" ;;
+    failures) printf '%s\n' "${FAILURES_TESTS[@]}" ;;
+    runs) printf '%s\n' "${RUNS_TESTS[@]}" ;;
+    tasks) printf '%s\n' "${TASKS_TESTS[@]}" ;;
+  esac
 }
 
-# sweep_unpassed LOG: prints the first of SWEEP_TESTS with no PASS line in LOG, or nothing.
-sweep_unpassed() {
+# shard_pattern SHARD: the -run pattern, for main the -skip pattern, that matches shard_tests exactly, ^(A|B)$.
+shard_pattern() {
+  local name pattern=""
+  for name in $(shard_tests "$1"); do
+    pattern="$pattern|$name"
+  done
+  printf '^(%s)$' "${pattern#|}"
+}
+
+# shard_unpassed SHARD LOG: prints the first of SHARD's tests with no PASS line in LOG, or nothing.
+shard_unpassed() {
   local name
-  for name in "${SWEEP_TESTS[@]}"; do
-    passed "$name" "$1" || {
+  for name in $(shard_tests "$1"); do
+    passed "$name" "$2" || {
       printf '%s\n' "$name"
       return 0
     }
   done
 }
 
-# test_fixture SHARD: installs the fixture and runs SHARD's tests (main or sweep).
+# test_fixture SHARD: installs the fixture and runs SHARD's tests.
 test_fixture() {
   local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0 unpassed
-  [ "$shard" != sweep ] || selector=DRYDOCK_E2E_RUN
+  [ "$shard" = main ] || selector=DRYDOCK_E2E_RUN
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
   KIND="$(trusted_tool kind)"
@@ -523,10 +558,10 @@ test_fixture() {
   [ "$shard" != main ] || gateway_acceptance
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
-  run_e2e "$selector=$(sweep_pattern)" "$scratch/e2e.log" || e2e_rc=$?
-  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: the parallel ones of
-  # SWEEP_TESTS call t.Parallel, so in one run go test would pause them and uninstall the filter they need first.
-  if [ "$shard" = sweep ] && [ "$e2e_rc" -eq 0 ] && [ -z "$(sweep_unpassed "$scratch/e2e.log")" ]; then
+  run_e2e "$selector=$(shard_pattern "$shard")" "$scratch/e2e.log" || e2e_rc=$?
+  # UNINSTALL_TEST destroys the release, so it runs last, in a run of its own, and only once every test of
+  # shard cluster ran and passed.
+  if [ "$shard" = cluster ] && [ "$e2e_rc" -eq 0 ] && [ -z "$(shard_unpassed cluster "$scratch/e2e.log")" ]; then
     run_e2e "DRYDOCK_E2E_RUN=^$UNINSTALL_TEST\$" "$scratch/uninstall.log" DRYDOCK_E2E_UNINSTALL=true || e2e_rc=$?
   fi
   verify_on_exit=0
@@ -534,10 +569,10 @@ test_fixture() {
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || verify_rc=$?
   [ "$e2e_rc" -eq 0 ] || exit "$e2e_rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
-  [ "$shard" = sweep ] || return 0
-  unpassed="$(sweep_unpassed "$scratch/e2e.log")"
+  [ "$shard" != main ] || return 0
+  unpassed="$(shard_unpassed "$shard" "$scratch/e2e.log")"
   [ -z "$unpassed" ] || die "$unpassed did not run and pass"
-  passed "$UNINSTALL_TEST" "$scratch/uninstall.log" || die "$UNINSTALL_TEST did not run and pass"
+  [ "$shard" != cluster ] || passed "$UNINSTALL_TEST" "$scratch/uninstall.log" || die "$UNINSTALL_TEST did not run and pass"
 }
 
 cd "$ROOT" || exit 1
@@ -546,9 +581,9 @@ case "${1:-}" in
   up) up ;;
   test)
     case "${2:-}" in
-      main | sweep) test_fixture "$2" ;;
-      *) die "usage: orchestration-kind.sh test main|sweep" ;;
+      main | sweep | cluster | profiles | failures | runs | tasks) test_fixture "$2" ;;
+      *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks" ;;
     esac
     ;;
-  *) die "usage: orchestration-kind.sh up | test main|sweep" ;;
+  *) die "usage: orchestration-kind.sh up | test main|sweep|cluster|profiles|failures|runs|tasks" ;;
 esac

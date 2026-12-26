@@ -48,15 +48,16 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 ## Gates
 
 CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
-merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is two shards,
-each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but five) and
-`sweep` (`TestCrashedRunEndsFailed` first and alone, because it kills the worker that runs every sandbox,
-then `TestSandboxNetworkFromInside`, also alone, because it turns the sandbox shell on until it ends,
-then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
-`TestHostileRepository` beside it, and then, once all four passed, `TestControllerPolicySurvivesChartUninstall`).
-The last test uninstalls the chart, so it runs in a run of its own, and only where
-`DRYDOCK_E2E_UNINSTALL=true`. The required check
-`end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
+merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is seven shards,
+each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
+acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
+which waits out a six-minute grace, with the hostile repository test beside it), `cluster`
+(`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
+`TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
+both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs` and `tasks`.
+Every shard but `main` fails unless each of its tests passed. The uninstall test uninstalls the chart, so it
+runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
+is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the
 checks by hand should follow the same order; locally
 you normally run targeted tests instead (see below). CI only sets up Go
 and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
