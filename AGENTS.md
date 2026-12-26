@@ -26,8 +26,9 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   explaining why. Commits are GPG-signed and signed off: `git commit -S --signoff`.
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
   bodies or files.
-- Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
-  before merge. Merge on GitHub with a squash commit.
+- Every change goes through a pull request. Both required CI checks on arm64,
+  `lint, unit tests, build, image, drift` and `end-to-end on kind`, must be green before merge. Merge on
+  GitHub with a squash commit.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
@@ -47,8 +48,14 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 
 ## Gates
 
-CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
-merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is seven shards,
+CI runs jobs `static`, `unit`, `hack` and `e2e` in parallel (the two required checks must be green before
+merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). `static` runs `make tools`,
+`lint`, `build`, `image` and `drift`; `unit` runs `make tools` and `test-unit`; `hack` runs `make tools` and
+`test-hack`. The required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
+they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
+`go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
+saves caches, except the tool archives, which `static` also saves for a pull request that misses them. Job
+`e2e` is seven shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
 which waits out a six-minute grace, with the hostile repository test beside it), `cluster`
@@ -67,14 +74,17 @@ run and a CI run use the same tools.
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (eleven tools)
 make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
+make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
+make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
 make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
-The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
+The scheduled nightly (cron) runs `static`, `unit`, `hack` and `check`: never `e2e`, never a live profile. When
+one of the first three fails (a run in which one was cancelled and none failed leaves the issue alone), job
 `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
-comments on it and closes it. The nightly's last `check` step, `make check-latest-pins` (`hack/check-latest-pins.sh`),
+comments on it and closes it. The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
 images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
 highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential; git runs with only `PATH` of
@@ -84,9 +94,9 @@ not count. Its exit status is 0 when every pin is current, 1 when a pin is behin
 up to date) and 3 when the script could not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that
 `hack/lib.sh` refuses). A stale pin keeps the nightly issue open, with a new comment each night, until the bump
 lands; each comment names the failing job and step, so a new lint, test or drift failure stays visible there (and
-a failure earlier in `check` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
+a failure earlier in `static` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
 a stale pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want
-the answer. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`) and never touches the
+the answer. A manual `workflow_dispatch` run executes every job, `e2e` included, and never touches the
 issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
 days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
 workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
@@ -436,7 +446,7 @@ non-admin recipes).
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
-`fetch-depth: 0` in job `check` so the scan sees the whole history.
+`fetch-depth: 0` in job `static` so the scan sees the whole history.
 
 Secret paths use only hash-verified tools and a clean environment. `.bin/` is ignored by git, so anything
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
