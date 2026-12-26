@@ -236,10 +236,14 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 # both always finish even if one fails, and the target fails if either does.
 # ./hack has no code of its own, so leaving it out loses no coverage.
 # CI runs the two halves apart, `test-unit` and `test-hack`, each on its own runner. All three targets are made
-# of the pieces below, so the halves cannot drift from `test`.
+# of the pieces below, so the halves cannot drift from `test`. Each Go run gets a process group of its own, and
+# on INT or TERM the recipe stops that group: go test alone would leave its test binaries running.
 LIST_PKGS = pkgs=$$(go list ./...) || exit 1
 RACE_TEST = go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$")
 HACK_TEST = go test -timeout 40m ./hack
+IN_GROUP = /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])"
+# $(call STOPPABLE,COMMAND): runs COMMAND, the one Go run of a half, and exits with its status.
+STOPPABLE = pid=""; stop() { trap "" INT TERM; if [ -n "$$pid" ]; then kill -TERM -- -"$$pid" 2>/dev/null || kill -TERM "$$pid" 2>/dev/null || true; wait "$$pid" 2>/dev/null || true; fi; exit "$$1"; }; trap "stop 130" INT; trap "stop 143" TERM; $(IN_GROUP) $(1) & pid=$$!; wait "$$pid"
 
 define NON_GO_TESTS
 hack/aws.sh test
@@ -254,16 +258,16 @@ endef
 
 test: ## Run the mocked tofu tests and the unit tests (race detector on every package but ./hack); fail under 85.0% total coverage
 	$(NON_GO_TESTS)
-	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(LIST_PKGS); hack_out=$$(mktemp) || exit 1; race_pid=""; hack_pid=""; cleanup() { if [ -n "$$race_pid" ]; then kill -TERM -- -"$$race_pid" 2>/dev/null || kill -TERM "$$race_pid" 2>/dev/null || true; wait "$$race_pid" 2>/dev/null || true; fi; if [ -n "$$hack_pid" ]; then kill -TERM -- -"$$hack_pid" 2>/dev/null || kill -TERM "$$hack_pid" 2>/dev/null || true; wait "$$hack_pid" 2>/dev/null || true; fi; rm -f -- "$$hack_out"; }; stop() { cleanup; trap - EXIT; exit "$$1"; }; trap cleanup EXIT; trap "stop 130" INT; trap "stop 143" TERM; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" $(RACE_TEST) & race_pid=$$!; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" $(HACK_TEST) >"$$hack_out" 2>&1 & hack_pid=$$!; wait "$$race_pid"; race=$$?; race_pid=""; wait "$$hack_pid"; hack=$$?; hack_pid=""; cat "$$hack_out"; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
+	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(LIST_PKGS); hack_out=$$(mktemp) || exit 1; race_pid=""; hack_pid=""; cleanup() { if [ -n "$$race_pid" ]; then kill -TERM -- -"$$race_pid" 2>/dev/null || kill -TERM "$$race_pid" 2>/dev/null || true; wait "$$race_pid" 2>/dev/null || true; fi; if [ -n "$$hack_pid" ]; then kill -TERM -- -"$$hack_pid" 2>/dev/null || kill -TERM "$$hack_pid" 2>/dev/null || true; wait "$$hack_pid" 2>/dev/null || true; fi; rm -f -- "$$hack_out"; }; stop() { cleanup; trap - EXIT; exit "$$1"; }; trap cleanup EXIT; trap "stop 130" INT; trap "stop 143" TERM; $(IN_GROUP) $(RACE_TEST) & race_pid=$$!; $(IN_GROUP) $(HACK_TEST) >"$$hack_out" 2>&1 & hack_pid=$$!; wait "$$race_pid"; race=$$?; race_pid=""; wait "$$hack_pid"; hack=$$?; hack_pid=""; cat "$$hack_out"; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
 	$(COVERAGE_GATE)
 
 test-unit: ## make test without ./hack: the mocked tofu tests, the Python tests, the race run and the 85.0% coverage gate
 	$(NON_GO_TESTS)
-	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(LIST_PKGS); $(RACE_TEST)'
+	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(LIST_PKGS); $(call STOPPABLE,$(RACE_TEST))'
 	$(COVERAGE_GATE)
 
 test-hack: ## The ./hack tests of make test, without the race detector
-	/usr/bin/python3 -I -B hack/test-slots.py $(HACK_TEST)
+	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(call STOPPABLE,$(HACK_TEST))'
 
 drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, an image base is stale, or install/binaries.sha256 differs from the binaries in the pinned tool archives of every platform
 	hack/drift.sh
@@ -274,7 +278,7 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 check-latest-pins: ## Fail when KAGENT_VERSION, SUBSTRATE_VERSION, AGENTGATEWAY_VERSION or GATEWAY_API_VERSION is behind the latest stable upstream release (needs network; the nightly runs it, and so can you)
 	hack/check-latest-pins.sh
 
-# DRYDOCK_E2E_RUN and DRYDOCK_E2E_SKIP are go test's -run and -skip patterns, which CI's two e2e shards set
+# DRYDOCK_E2E_RUN and DRYDOCK_E2E_SKIP are go test's -run and -skip patterns, which CI's e2e shards set
 # (hack/orchestration-kind.sh). Unset or empty, every test runs.
 e2e: ## Run the end-to-end tests against the running cluster
 	go test -tags e2e -count=1 -timeout 50m -v -run "$$DRYDOCK_E2E_RUN" -skip "$$DRYDOCK_E2E_SKIP" ./test/e2e/...

@@ -285,10 +285,9 @@ jobs:
           done
           exit "$failed"
 
-  # Two shards, each on its own runner and kind cluster: `sweep` runs the e2e test that kills the worker
-  # every sandbox runs on, first and alone, then the one that turns the sandbox shell on, alone, then the one
-  # that waits out a six-minute grace with the tests beside it, and then the one that uninstalls the chart.
-  # `main` runs everything else. The required check is `e2e-result`, below.
+  # Seven shards, each on its own runner and kind cluster; hack/orchestration-kind.sh lists each one's tests.
+  # `main` runs the gateway acceptance tests and every e2e test no other shard lists. The required check is
+  # `e2e-result`, below.
   e2e:
     name: kind e2e (${{ matrix.shard }})
     # The nightly runs every job but this one; e2e stays on push, pull_request and manual dispatch.
@@ -298,15 +297,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # make up (about 8 min), the gateway acceptance runs (about 15 min, with the per-request workspace
-          # run) and make e2e (go test -timeout 50m) run in this order, so the job outlasts all three.
+          # Every job runs make up (about 8 min) and the fixture install before its tests. Each timeout is above
+          # go test's own (50m) by enough for that, so a hung run still prints its goroutines and the
+          # diagnostics. main also runs the gateway acceptance tests (about 15 min) before make e2e.
           - shard: main
             timeout: 90
-          # make up, the fixture install and its readiness waits, the crash test (its own limit is 15 min, usually
-          # a few), the shell test (two controller restarts), then parallel tests of about 7 min and the one that
-          # uninstalls the chart. It outlasts go test's own timeout for one hung run, so that still prints its
-          # goroutines and the diagnostics.
           - shard: sweep
+            timeout: 75
+          - shard: cluster
+            timeout: 75
+          - shard: profiles
+            timeout: 75
+          - shard: failures
+            timeout: 75
+          - shard: runs
+            timeout: 75
+          - shard: tasks
             timeout: 75
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -443,10 +449,11 @@ jobs:
           set -euo pipefail
           title='Nightly CI failed on main'
           # One result from the three jobs, not from `check`, which reports a cancelled job as a failure. A
-          # cancelled job wins, so a run that was stopped leaves the issue alone.
+          # failed job wins, so that a job stopped beside it does not hide it. A run that was stopped with no
+          # failure leaves the issue alone.
           case " $STATIC_RESULT $UNIT_RESULT $HACK_RESULT " in
-            *' cancelled '*) CHECK_RESULT=cancelled ;;
             *' failure '*) CHECK_RESULT=failure ;;
+            *' cancelled '*) CHECK_RESULT=cancelled ;;
             ' success success success ') CHECK_RESULT=success ;;
             *) CHECK_RESULT=incomplete ;;
           esac

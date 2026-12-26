@@ -3725,7 +3725,7 @@ func TestMakeDryRunTargets(t *testing.T) {
 		}},
 		{"test", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go test -timeout 40m ./hack"}},
 		{"test-unit", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go tool cover"}},
-		{"test-hack", []string{"hack/test-slots.py go test -timeout 40m ./hack"}},
+		{"test-hack", []string{"hack/test-slots.py", "go test -timeout 40m ./hack"}},
 		{"aws-plan", []string{"hack/aws.sh plan"}},
 		{"aws-up", []string{"hack/aws.sh up"}},
 		{"aws-down", []string{"hack/aws.sh down"}},

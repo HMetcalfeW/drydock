@@ -55,15 +55,16 @@ merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it)
 they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
 saves caches, except the tool archives, which `static` also saves for a pull request that misses them. Job
-`e2e` is two shards,
-each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but five) and
-`sweep` (`TestCrashedRunEndsFailed` first and alone, because it kills the worker that runs every sandbox,
-then `TestSandboxNetworkFromInside`, also alone, because it turns the sandbox shell on until it ends,
-then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
-`TestHostileRepository` beside it, and then, once all four passed, `TestControllerPolicySurvivesChartUninstall`).
-The last test uninstalls the chart, so it runs in a run of its own, and only where
-`DRYDOCK_E2E_UNINSTALL=true`. The required check
-`end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
+`e2e` is seven shards,
+each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
+acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
+which waits out a six-minute grace, with the hostile repository test beside it), `cluster`
+(`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
+`TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
+both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs` and `tasks`.
+Every shard but `main` fails unless each of its tests passed. The uninstall test uninstalls the chart, so it
+runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
+is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the
 checks by hand should follow the same order; locally
 you normally run targeted tests instead (see below). CI only sets up Go
 and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
@@ -81,7 +82,7 @@ make drift    # install/kagent-export matches what the pinned CLI would install;
 ```
 
 The scheduled nightly (cron) runs `static`, `unit`, `hack` and `check`: never `e2e`, never a live profile. When
-one of the first three fails (a cancelled one leaves the issue alone, whatever the others did), job
+one of the first three fails (a run in which one was cancelled and none failed leaves the issue alone), job
 `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
 comments on it and closes it. The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and

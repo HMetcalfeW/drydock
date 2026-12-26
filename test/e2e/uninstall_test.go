@@ -17,7 +17,7 @@ import (
 
 const (
 	// uninstallEnv opts in to TestControllerPolicySurvivesChartUninstall, which destroys the release.
-	// hack/orchestration-kind.sh sets it in shard sweep, whose cluster is deleted next.
+	// hack/orchestration-kind.sh sets it in shard cluster, whose cluster is deleted next.
 	uninstallEnv = "DRYDOCK_E2E_UNINSTALL"
 
 	// basePolicy is the deny-all policy make install applies; chartPolicy is the chart's, which adds the peers.

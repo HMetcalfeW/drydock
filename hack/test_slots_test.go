@@ -271,12 +271,12 @@ func TestTestSlotsDefaultsToFourSlotsUnderTheHomeCache(t *testing.T) {
 }
 
 // recipeLine is the line of `make -n test` that runs the Go tests.
-func recipeLine(t *testing.T) string {
+func recipeLine(t *testing.T, target string) string {
 	t.Helper()
-	res := makeFixture(t).make(t, "-n", "test")
+	res := makeFixture(t).make(t, "-n", target)
 	require.Equal(t, 0, res.code, res.stderr)
 	for _, l := range strings.Split(res.stdout, "\n") {
-		if strings.Contains(l, "go test -race") {
+		if strings.Contains(l, "hack/test-slots.py") {
 			return l
 		}
 	}
@@ -284,12 +284,21 @@ func recipeLine(t *testing.T) string {
 	return ""
 }
 
+// recipeScript is the shell script that the line of recipeLine runs in its slot.
+func recipeScript(t *testing.T, target string) string {
+	t.Helper()
+	line := recipeLine(t, target)
+	_, rest, ok := strings.Cut(line, " -c '")
+	require.True(t, ok, line)
+	return strings.TrimSuffix(rest, "'")
+}
+
 // TestMakeTestRacesEveryPackageButHack: make test takes a slot for its Go test runs, keeps the race detector and
 // the coverage profile CI reads (coverage.out) for the other packages, and runs ./hack, whose tests mostly exec
 // scripts, without the race detector.
 func TestMakeTestRacesEveryPackageButHack(t *testing.T) {
 	t.Parallel()
-	line := recipeLine(t)
+	line := recipeLine(t, "test")
 	assert.Contains(t, line, "/usr/bin/python3 -I -B hack/test-slots.py", "the Go runs hold a slot")
 	list, race, hack := strings.Index(line, "pkgs=$(go list ./...) || exit 1"), strings.Index(line, "go test -race"), strings.Index(line, "go test -timeout 40m ./hack")
 	require.True(t, list >= 0 && list < race && race < hack, "list, then the race run, then ./hack: %s", line)
@@ -399,10 +408,7 @@ func TestMakeTestSplitRunsWhatTestRuns(t *testing.T) {
 // ./hack, runs ./hack even when the race run fails, and fails when either run or go list does.
 func TestMakeTestRecipeRunsGoTest(t *testing.T) {
 	t.Parallel()
-	line := recipeLine(t)
-	_, rest, ok := strings.Cut(line, " -c '")
-	require.True(t, ok, line)
-	script := strings.TrimSuffix(rest, "'")
+	script := recipeScript(t, "test")
 	run := func(t *testing.T, listBody string, extra ...string) (int, []string, string) {
 		t.Helper()
 		bin, tmp, log := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "go.log")
@@ -451,89 +457,108 @@ func TestMakeTestRecipeRunsGoTest(t *testing.T) {
 	code, calls, _ = run(t, "echo 'go list failed' >&2; exit 1")
 	assert.NotEqual(t, 0, code, "a failing go list fails the recipe")
 	assert.Empty(t, calls, "no go test ran")
+}
 
-	for _, sigCase := range []struct {
-		name     string
-		sig      syscall.Signal
-		wantCode int
+// TestMakeTestStopsItsGoRunsOnASignal: a signal to the recipe of make test, or of either half that CI runs, ends
+// each go test it started with everything that run started, and leaves no temp file.
+func TestMakeTestStopsItsGoRunsOnASignal(t *testing.T) {
+	t.Parallel()
+	const list = "printf '%s\\n' example.test/a example.test/hack example.test/hack/crdschemas; exit 0"
+	for _, target := range []struct {
+		name string
+		tags []string // the go test runs it starts, as the stub names them
 	}{
-		{"SIGINT", syscall.SIGINT, 130},
-		{"SIGTERM", syscall.SIGTERM, 143},
+		{"test", []string{"race", "hack"}},
+		{"test-unit", []string{"race"}},
+		{"test-hack", []string{"hack"}},
 	} {
-		t.Run(sigCase.name+" cleans up background go test process groups and temp file", func(t *testing.T) {
-			t.Parallel()
-			bin, tmp, markerDir := t.TempDir(), t.TempDir(), t.TempDir()
-			writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\n"+
-				"if [ \"$1\" = list ]; then "+list+"; fi\n"+
-				"case \"$*\" in *-race*) tag=race ;; *) tag=hack ;; esac\n"+
-				"echo $$ > '"+markerDir+"/'\"$tag\"'.pid'\n"+
-				"sleep 60 &\n"+
-				"echo $! > '"+markerDir+"/'\"$tag\"'.desc.pid'\n"+
-				"wait\n", 0o700)
-			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", script) //nolint:gosec // the Makefile's own recipe
-			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + tmp}
-			require.NoError(t, cmd.Start())
-			done := make(chan struct{})
-			var waitErr error
-			go func() {
-				defer close(done)
-				waitErr = cmd.Wait()
-			}()
-			t.Cleanup(func() {
-				_ = cmd.Process.Kill()
-				<-done
-			})
+		script := recipeScript(t, target.name)
+		var markerNames []string
+		for _, tag := range target.tags {
+			markerNames = append(markerNames, tag+".pid", tag+".desc.pid")
+		}
+		for _, sigCase := range []struct {
+			name     string
+			sig      syscall.Signal
+			wantCode int
+		}{
+			{"SIGINT", syscall.SIGINT, 130},
+			{"SIGTERM", syscall.SIGTERM, 143},
+		} {
+			t.Run("make "+target.name+" on "+sigCase.name, func(t *testing.T) {
+				t.Parallel()
+				bin, tmp, markerDir := t.TempDir(), t.TempDir(), t.TempDir()
+				writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\n"+
+					"if [ \"$1\" = list ]; then "+list+"; fi\n"+
+					"case \"$*\" in *-race*) tag=race ;; *) tag=hack ;; esac\n"+
+					"echo $$ > '"+markerDir+"/'\"$tag\"'.pid'\n"+
+					"sleep 60 &\n"+
+					"echo $! > '"+markerDir+"/'\"$tag\"'.desc.pid'\n"+
+					"wait\n", 0o700)
+				cmd := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", script) //nolint:gosec // the Makefile's own recipe
+				cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + tmp}
+				require.NoError(t, cmd.Start())
+				done := make(chan struct{})
+				var waitErr error
+				go func() {
+					defer close(done)
+					waitErr = cmd.Wait()
+				}()
+				t.Cleanup(func() {
+					_ = cmd.Process.Kill()
+					<-done
+				})
 
-			markerNames := []string{"race.pid", "race.desc.pid", "hack.pid", "hack.desc.pid"}
-			eventually(t, "both go test processes and their descendants start", func() bool {
-				for _, m := range markerNames {
-					if !exists(filepath.Join(markerDir, m))() {
-						return false
+				eventually(t, "every go test run and its descendant start", func() bool {
+					for _, m := range markerNames {
+						if !exists(filepath.Join(markerDir, m))() {
+							return false
+						}
 					}
-				}
-				return true
-			})
-			readPID := func(name string) int {
-				t.Helper()
-				var pid int
-				require.Eventually(t, func() bool {
-					data, err := os.ReadFile(filepath.Join(markerDir, name)) //nolint:gosec // test temp path
-					if err != nil {
-						return false
-					}
-					n, err := strconv.Atoi(strings.TrimSpace(string(data)))
-					if err != nil {
-						return false
-					}
-					pid = n
 					return true
-				}, 5*time.Second, 10*time.Millisecond)
-				return pid
-			}
-			pids := make(map[string]int, len(markerNames))
-			for _, m := range markerNames {
-				pid := readPID(m)
-				pids[m] = pid
-				t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-			}
+				})
+				readPID := func(name string) int {
+					t.Helper()
+					var pid int
+					require.Eventually(t, func() bool {
+						data, err := os.ReadFile(filepath.Join(markerDir, name)) //nolint:gosec // test temp path
+						if err != nil {
+							return false
+						}
+						n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+						if err != nil {
+							return false
+						}
+						pid = n
+						return true
+					}, 5*time.Second, 10*time.Millisecond)
+					return pid
+				}
+				pids := make(map[string]int, len(markerNames))
+				for _, m := range markerNames {
+					pid := readPID(m)
+					pids[m] = pid
+					t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+				}
 
-			require.NoError(t, cmd.Process.Signal(sigCase.sig))
-			select {
-			case <-done:
-				var ee *exec.ExitError
-				require.ErrorAs(t, waitErr, &ee)
-				assert.Equal(t, sigCase.wantCode, ee.ExitCode())
-			case <-time.After(15 * time.Second):
-				t.Fatalf("recipe did not exit after %s", sigCase.name)
-			}
-			for _, m := range markerNames {
-				require.Eventually(t, func() bool {
-					return errors.Is(syscall.Kill(pids[m], 0), syscall.ESRCH)
-				}, 5*time.Second, 10*time.Millisecond, "%s (%d) must be gone after %s", m, pids[m], sigCase.name)
-			}
-			left, readErr := os.ReadDir(tmp)
-			require.NoError(t, readErr)
-			assert.Empty(t, left, "no temp file left in TMPDIR after %s", sigCase.name)
-		})
+				require.NoError(t, cmd.Process.Signal(sigCase.sig))
+				select {
+				case <-done:
+					var ee *exec.ExitError
+					require.ErrorAs(t, waitErr, &ee)
+					assert.Equal(t, sigCase.wantCode, ee.ExitCode())
+				case <-time.After(15 * time.Second):
+					t.Fatalf("recipe did not exit after %s", sigCase.name)
+				}
+				for _, m := range markerNames {
+					require.Eventually(t, func() bool {
+						return errors.Is(syscall.Kill(pids[m], 0), syscall.ESRCH)
+					}, 5*time.Second, 10*time.Millisecond, "%s (%d) must be gone after %s", m, pids[m], sigCase.name)
+				}
+				left, readErr := os.ReadDir(tmp)
+				require.NoError(t, readErr)
+				assert.Empty(t, left, "no temp file left in TMPDIR after %s", sigCase.name)
+			})
+		}
 	}
 }
