@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -23,21 +24,75 @@ func shardTestName(t *testing.T, variable string) string {
 	return m[0][1]
 }
 
-// sweepTestNames returns the tests shard sweep runs together, which shard main skips (SWEEP_TESTS).
-func sweepTestNames(t *testing.T) []string {
+// listShards are the shards that list their tests, in the order main's -skip pattern names them. Shard main
+// runs every test that no list names.
+var listShards = []string{"sweep", "cluster", "profiles", "failures", "runs", "tasks"}
+
+// pinnedShardTests is written out, so a test that the script drops or moves fails here.
+var pinnedShardTests = map[string][]string{
+	"sweep":   {"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository"},
+	"cluster": {"TestCrashedRunEndsFailed", "TestSandboxNetworkFromInside"},
+	"profiles": {
+		"TestOpenRouterProfileThroughMock", "TestBedrockProfileThroughMock", "TestCombinedProfileThroughMock",
+		"TestSelfHostedModelThroughMock", "TestReasoningEffortReachesTheModel",
+		"TestProfileDeploymentFileDeclaresAnAgent", "TestProfileKeepsSubscription",
+		"TestProfileAppliesOnlyWhatIsDeclared", "TestProfileRefusesBeforeChanging",
+	},
+	"failures": {
+		"TestRefusedModelCalls", "TestDeadBackendFailsTask", "TestProfileSwapRestores",
+		"TestOrchestratorFailedInvocationKeepsReference", "TestOrchestratorLabelsRefusedModelCall",
+		"TestInferenceResilience",
+	},
+	"runs": {
+		"TestPerRequestResendAfterRecreate", "TestPerRequestEffortThroughGateway",
+		"TestPerRequestTaskOutlivesItsAgent", "TestPerRequestRunThroughGateway",
+		"TestRunSessionsListedOnlyToTheirCaller", "TestPerRequestBranchRefThroughGateway",
+		"TestPerRequestAgentCannotBeNamed", "TestPerRequestAgentsAreMCPOnly",
+		"TestPerRequestSessionAfterAgentDeleted", "TestPerRequestAgentFinalizerRemoval",
+		"TestPerRequestRefusals", "TestPerRequestEffortAdmission",
+	},
+	"tasks": {
+		"TestCancelTaskThroughGateway", "TestOrchestratorGateway", "TestListRunsThroughGateway",
+		"TestParallelRunsOverlap", "TestOutputSchemaThroughGateway", "TestTaskRedeliveryRunsTheModelOnce",
+		"TestReviewLostAckRecoveryDispatchesOnce", "TestPersonasThroughGateway",
+	},
+}
+
+// shardTests returns the tests orchestration-kind.sh lists for shard (SHARD_TESTS).
+func shardTests(t *testing.T, shard string) []string {
 	t.Helper()
-	m := regexp.MustCompile(`(?m)^readonly SWEEP_TESTS=\((Test[A-Za-z0-9_]+(?: Test[A-Za-z0-9_]+)*)\)$`).
+	variable := strings.ToUpper(shard) + "_TESTS"
+	m := regexp.MustCompile(`(?m)^readonly `+variable+`=\((Test[A-Za-z0-9_]+(?: Test[A-Za-z0-9_]+)*)\)$`).
 		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1)
-	require.Len(t, m, 1, "%s must set SWEEP_TESTS once, to a list of test names", kindFixtureScript)
+	require.Len(t, m, 1, "%s must set %s once, to a list of test names", kindFixtureScript, variable)
 	return strings.Fields(m[0][1])
 }
 
-// sweepPattern is the -run and -skip pattern that matches names exactly.
-func sweepPattern(names []string) string {
+// listedTests returns every test of every list, which shard main skips.
+func listedTests(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, shard := range listShards {
+		out = append(out, shardTests(t, shard)...)
+	}
+	return out
+}
+
+// scriptShards returns the shard names that `orchestration-kind.sh test` accepts.
+func scriptShards(t *testing.T) []string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^      ([a-z]+(?: \| [a-z]+)*)\) test_fixture "\$2" ;;$`).
+		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1)
+	require.Len(t, m, 1, "%s must allow-list its shards once", kindFixtureScript)
+	return strings.Split(m[0][1], " | ")
+}
+
+// shardPattern is the -run and -skip pattern that matches names exactly.
+func shardPattern(names []string) string {
 	return "^(" + strings.Join(names, "|") + ")$"
 }
 
-// uninstallTestName returns the test shard sweep runs after it (UNINSTALL_TEST).
+// uninstallTestName returns the test shard cluster runs after its own (UNINSTALL_TEST).
 func uninstallTestName(t *testing.T) string {
 	t.Helper()
 	return shardTestName(t, "UNINSTALL_TEST")
@@ -84,19 +139,19 @@ func callsParallel(fn *ast.FuncDecl) bool {
 	return found
 }
 
-// TestSweepShardRunsClusterChangingTestsAlone: TestSandboxNetworkFromInside turns the sandbox shell on, and
-// TestCrashedRunEndsFailed kills the worker that runs every sandbox, so go test must finish each before the
-// shard's other tests run. They must not call t.Parallel, and the others must.
-func TestSweepShardRunsClusterChangingTestsAlone(t *testing.T) {
+// TestShardTestsParallel: each test of shard cluster changes the whole cluster, so go test must finish one
+// before the other starts: neither calls t.Parallel. The two of shard sweep do, and run side by side.
+func TestShardTestsParallel(t *testing.T) {
 	t.Parallel()
-	alone := map[string]bool{"TestSandboxNetworkFromInside": true, "TestCrashedRunEndsFailed": true}
-	for _, name := range sweepTestNames(t) {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fn := e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), name)
-			require.NotNil(t, fn, "test/e2e has no test %s", name)
-			assert.Equal(t, !alone[name], callsParallel(fn), "%s calls t.Parallel", name)
-		})
+	for shard, parallel := range map[string]bool{"sweep": true, "cluster": false} {
+		for _, name := range shardTests(t, shard) {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				fn := e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), name)
+				require.NotNil(t, fn, "test/e2e has no test %s", name)
+				assert.Equal(t, parallel, callsParallel(fn), "%s calls t.Parallel", name)
+			})
+		}
 	}
 
 	for name, tc := range map[string]struct {
@@ -121,34 +176,53 @@ func TestSweepShardRunsClusterChangingTestsAlone(t *testing.T) {
 	}
 }
 
-// TestSweepShardTestExists fails in job check when a test of shard sweep is renamed or removed: go test -run
-// passes when nothing matches, and -skip of a stale name would put the renamed test back into shard main.
-func TestSweepShardTestExists(t *testing.T) {
+// TestShardNames: the workflow's matrix, the script's allow-list and its test lists name the same shards.
+func TestShardNames(t *testing.T) {
 	t.Parallel()
-	names := sweepTestNames(t)
-	name := names[0]
+	want := append([]string{"main"}, listShards...)
+	names := scriptShards(t)
+	assert.ElementsMatch(t, want, names, "the shards the script accepts")
+	assert.ElementsMatch(t, names, ciShards(t, loadCIWorkflow(t)), "the matrix of job e2e")
 
-	// The tests themselves are written out, so dropping one from the script's list fails here.
-	t.Run("shard sweep runs the sweep, the hostile repository, the sandbox network and the crash tests", func(t *testing.T) {
+	script := readRepoFile(t, "hack", kindFixtureScript)
+	var lists []string
+	for _, m := range regexp.MustCompile(`(?m)^readonly ([A-Z]+)_TESTS=`).FindAllStringSubmatch(script, -1) {
+		lists = append(lists, strings.ToLower(m[1]))
+	}
+	assert.ElementsMatch(t, listShards, lists, "every shard but main has a list, and every list a shard")
+	assert.Contains(t, script, "test "+strings.Join(names, "|")+`"`, "the usage message names the shards")
+}
+
+// TestShardTests fails in job check when a listed test is renamed or removed: go test -run passes when nothing
+// matches, and -skip of a stale name would put the renamed test back into shard main.
+func TestShardTests(t *testing.T) {
+	t.Parallel()
+	require.Len(t, pinnedShardTests, len(listShards))
+	for _, shard := range listShards {
+		t.Run("shard "+shard+" lists its tests", func(t *testing.T) {
+			t.Parallel()
+			assert.ElementsMatch(t, pinnedShardTests[shard], shardTests(t, shard))
+		})
+	}
+
+	listed, uninstall := listedTests(t), uninstallTestName(t)
+	name := listed[0]
+	t.Run("no test is in two shards", func(t *testing.T) {
 		t.Parallel()
-		assert.ElementsMatch(t, []string{
-			"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository", "TestSandboxNetworkFromInside",
-			"TestCrashedRunEndsFailed",
-		}, names)
+		seen := map[string]bool{uninstall: true}
+		for _, n := range listed {
+			assert.False(t, seen[n], "%s is listed twice, or is the uninstall test", n)
+			seen[n] = true
+		}
 	})
 
-	for _, declared := range append(sweepTestNames(t), uninstallTestName(t)) {
+	for _, declared := range append(listedTests(t), uninstall) {
 		t.Run("test/e2e declares "+declared, func(t *testing.T) {
 			t.Parallel()
 			assert.NotNil(t, e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), declared),
 				"test/e2e has no test %s: rename it in hack/%s too", declared, kindFixtureScript)
 		})
 	}
-
-	t.Run("the uninstall test is not one of the parallel ones", func(t *testing.T) {
-		t.Parallel()
-		assert.NotContains(t, names, uninstallTestName(t))
-	})
 
 	const header = "//go:build e2e\n\npackage e2e\n\nimport \"testing\"\n\n"
 	for _, tc := range []struct {
@@ -167,6 +241,85 @@ func TestSweepShardTestExists(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "x_test.go"), tc.src, 0o600)
 			assert.Equal(t, tc.want, e2eTest(t, dir, name) != nil)
+		})
+	}
+}
+
+// shardFunctions returns orchestration-kind.sh's test lists and the functions that read them, as the script
+// declares them, so a case can ask them about a log without a fixture run.
+func shardFunctions(t *testing.T) string {
+	t.Helper()
+	script := readRepoFile(t, "hack", kindFixtureScript)
+	out := regexp.MustCompile(`(?m)^readonly [A-Z]+_TESTS=\(.*\)$`).FindAllString(script, -1)
+	require.Len(t, out, len(listShards))
+	for _, name := range []string{"passed", "shard_tests", "shard_unpassed"} {
+		fn := regexp.MustCompile(`(?ms)^` + name + `\(\) \{\n.*?^\}$`).FindString(script)
+		require.NotEmpty(t, fn, "%s must declare %s", kindFixtureScript, name)
+		out = append(out, fn)
+	}
+	return strings.Join(out, "\n")
+}
+
+// shardUnpassed runs the script's shard_unpassed with /bin/bash, on macOS the 3.2 the scripts must run under,
+// on a log that holds log.
+func shardUnpassed(t *testing.T, functions, shard, log string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "e2e.log")
+	writeFile(t, path, log, 0o600)
+	out, err := exec.CommandContext(t.Context(), "/bin/bash", "-c", "set -euo pipefail\n"+functions+"\nshard_unpassed \"$1\" \"$2\"", //nolint:gosec // repository script
+		"bash", shard, path).CombinedOutput()
+	require.NoError(t, err, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+// TestShardRequiresEveryPassLine: a shard is done only with the PASS line of each of its tests.
+func TestShardRequiresEveryPassLine(t *testing.T) {
+	t.Parallel()
+	functions := shardFunctions(t)
+	passLines := func(names []string, but string) string {
+		var log strings.Builder
+		for _, n := range names {
+			if n != but {
+				log.WriteString("--- PASS: " + n + " (364.00s)\n")
+			}
+		}
+		return log.String()
+	}
+
+	for _, shard := range listShards {
+		t.Run(shard, func(t *testing.T) {
+			t.Parallel()
+			names := shardTests(t, shard)
+			assert.Empty(t, shardUnpassed(t, functions, shard, passLines(names, "")), "every test passed")
+			for _, name := range names {
+				assert.Equal(t, name, shardUnpassed(t, functions, shard, passLines(names, name)))
+			}
+		})
+	}
+
+	// output is what go test prints for the first test of shard sweep, that test's name written NAME; the
+	// others passed.
+	names := shardTests(t, "sweep")
+	for _, tc := range []struct {
+		name   string
+		output string
+		ok     bool
+	}{
+		{"passed among other output", "=== RUN   NAME\n--- PASS: NAME (364.00s)\nPASS\n", true},
+		{"nothing matched -run", "testing: warning: no tests to run\nPASS\n", false},
+		{"skipped", "--- SKIP: NAME (0.00s)\nPASS\n", false},
+		{"failed", "--- FAIL: NAME (364.00s)\nPASS\n", false},
+		{"another test whose name starts the same", "--- PASS: NAMETwice (1.00s)\nPASS\n", false},
+		{"only a subtest line", "    --- PASS: NAME (1.00s)\nPASS\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := names[0]
+			if tc.ok {
+				want = ""
+			}
+			log := passLines(names, names[0]) + strings.ReplaceAll(tc.output, "NAME", names[0])
+			assert.Equal(t, want, shardUnpassed(t, functions, "sweep", log))
 		})
 	}
 }

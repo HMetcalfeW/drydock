@@ -131,12 +131,22 @@ func sweepRemovals(t testing.TB, name string) []string {
 	return out
 }
 
+// removalAge reads the age of the Agent from a line of sweepRemovals.
+func removalAge(line string) (time.Duration, error) {
+	for _, field := range strings.Fields(line) {
+		if value, ok := strings.CutPrefix(field, "age="); ok {
+			return time.ParseDuration(value)
+		}
+	}
+	return 0, fmt.Errorf("no age in the removal line %q", line)
+}
+
 // TestPerRequestSweepRemovesAFailedAgent is the one proof on a real cluster that the filter's sweep lists and
 // deletes with its own identity. Nobody calls the filter and nobody deletes anything: an Agent that cannot
 // become Ready (a well-formed commit that GitHub does not serve, so its checkout never succeeds) is gone soon
 // after the grace of the deployed filter, while an Agent of the same age that is Ready and the release's own
 // agent `sample` stay. The grace is one minute more than orchestration.runStartMinutes: 6 minutes by default,
-// 3 in CI's sweep shard. The test waits it out, so CI runs it in that shard.
+// 4 in CI's sweep shard. The test waits it out, so CI runs it in that shard.
 func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	requireWorkspaceFixture(t)
 	t.Parallel()
@@ -185,6 +195,11 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	lines := sweepRemovals(t, failing)
 	require.Len(t, lines, 1, "the filter's log must report the removal of %s once", failing)
 	assert.Contains(t, lines[0], "rule=not_ready", "the Agent went by the not-ready rule")
+	// The test looks only every sweepPoll and its clock is not the filter's, so its own ages leave a minute of
+	// margin. The age the filter logs has none: it is the one the sweep compared with its grace.
+	sweptAt, err := removalAge(lines[0])
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, sweptAt, timing.grace, "the sweep took the Agent before its grace: %s", lines[0])
 	assert.Empty(t, sweepRemovals(t, healthy), "the sweep must not report the Ready Agent")
 
 	state, ok := getRunAgent(t, healthy)
@@ -204,7 +219,8 @@ func TestSweepTimingOf(t *testing.T) {
 		want    sweepTiming
 		fail    string
 	}{
-		{"CI's sweep shard", "2", sweepTiming{3 * time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}, ""},
+		{"the shortest", "2", sweepTiming{3 * time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}, ""},
+		{"CI's sweep shard", "3", sweepTiming{4 * time.Minute, 3 * time.Minute, 6 * time.Minute, 3 * time.Minute}, ""},
 		{"the default", "5", sweepTiming{6 * time.Minute, 5 * time.Minute, 8 * time.Minute, 5 * time.Minute}, ""},
 		{"the longest", "30", sweepTiming{31 * time.Minute, 30 * time.Minute, 33 * time.Minute, 5 * time.Minute}, ""},
 		{"no ready budget", "1", sweepTiming{}, "needs 2 or more"},
@@ -223,6 +239,21 @@ func TestSweepTimingOf(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRemovalAge(t *testing.T) {
+	t.Parallel()
+	const line = "2026/12/26 14:00:00 INFO orchestration sweep removed a per-request agent func=pass agent=dd-run-a rule=not_ready"
+	age, err := removalAge(line + " age=4m1s")
+	require.NoError(t, err)
+	assert.Equal(t, 4*time.Minute+time.Second, age)
+	for name, bad := range map[string]string{"no age": line, "not a duration": line + " age=241", "empty": line + " age="} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := removalAge(bad)
+			assert.Error(t, err)
 		})
 	}
 }

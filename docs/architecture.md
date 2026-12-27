@@ -496,7 +496,7 @@ CNI that ignores NetworkPolicy would leave authentication as the only protection
 
 **The base policy stays when the chart goes.** `TestControllerPolicySurvivesChartUninstall`
 uninstalls the chart and checks that pods still cannot reach the controller. Because it destroys the
-release, it runs only in CI's `sweep` shard, or where `DRYDOCK_E2E_UNINSTALL=true`. The base policy
+release, it runs only in CI's `cluster` shard, or where `DRYDOCK_E2E_UNINSTALL=true`. The base policy
 has a limit. kindnet applies a policy to a new pod only once it has seen the pod's address, so a
 controller pod that has just started can be reached for a short time. The estimate is 1 to 3 seconds;
 it is not measured. kindnet also passes traffic while it is down, and it never filters traffic from
