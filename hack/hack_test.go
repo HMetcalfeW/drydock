@@ -3809,18 +3809,47 @@ func TestCIPrep(t *testing.T) {
 		assert.Contains(t, res.stderr, "Linux runners only")
 		assert.Empty(t, f.callsTo(t, "sudo"))
 	})
-	t.Run("on a CI Linux runner it prepares the disk and the sysctl", func(t *testing.T) {
-		f := stubs(t, "Linux")
-		res := f.run(t, "ci-prep.sh", nil, "CI=true")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, []string{
-			"sudo\trm\t-rf\t/usr/share/dotnet\t/opt/ghc\t/usr/local/lib/android\t/opt/hostedtoolcache/CodeQL",
-			"sudo\tsysctl\t-w\tkernel.apparmor_restrict_unprivileged_userns=0",
-		}, f.callsTo(t, "sudo"))
-		assert.Len(t, f.callsTo(t, "df"), 2, "disk is reported before and after")
-		assert.Len(t, f.callsTo(t, "nproc"), 1)
-		assert.Len(t, f.callsTo(t, "free"), 1)
-	})
+	const rmSDKs = "sudo\trm\t-rf\t/usr/share/dotnet\t/opt/ghc\t/usr/local/lib/android\t/opt/hostedtoolcache/CodeQL"
+	const sysctl = "sudo\tsysctl\t-w\tkernel.apparmor_restrict_unprivileged_userns=0"
+	// df answers -Pk with a POSIX report whose Available column, in KB, is the given text.
+	dfAvailable := func(available string) string {
+		return `[ "$1" != -Pk ] || printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 152000000 1 %s 30%% /\n' '` + available + `'`
+	}
+	const fortyGB = 40 * 1024 * 1024
+	for _, tc := range []struct {
+		name  string
+		df    string
+		clean bool
+	}{
+		{"plenty of disk", dfAvailable("110000000"), false},
+		{"exactly enough", dfAvailable(strconv.Itoa(fortyGB)), false},
+		{"one KB short of enough", dfAvailable(strconv.Itoa(fortyGB - 1)), true},
+		{"short disk", dfAvailable("9000000"), true},
+		{"df fails", `[ "$1" != -Pk ] || exit 1`, true},
+		{"df prints no report", "exit 0", true},
+		{"df prints no number", dfAvailable("-"), true},
+		{"df prints a number with a unit", dfAvailable("105G"), true},
+	} {
+		t.Run("cleans the disk only when it is short: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := stubs(t, "Linux")
+			f.stub(t, "df", tc.df)
+			res := f.run(t, "ci-prep.sh", nil, "CI=true")
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, f.callsTo(t, "df"), "df\t-Pk\t/")
+			assert.Len(t, f.callsTo(t, "nproc"), 1)
+			assert.Len(t, f.callsTo(t, "free"), 1)
+			if tc.clean {
+				assert.Equal(t, []string{rmSDKs, sysctl}, f.callsTo(t, "sudo"))
+				assert.Len(t, f.callsTo(t, "df"), 3, "disk is reported before and after, and read once")
+				assert.NotContains(t, res.stderr, "keeping the preinstalled SDKs")
+				return
+			}
+			assert.Equal(t, []string{sysctl}, f.callsTo(t, "sudo"), "nothing is removed and the sysctl still runs")
+			assert.Len(t, f.callsTo(t, "df"), 2, "disk is reported once and read once")
+			assert.Contains(t, res.stderr, "/ has at least 40 GB free; keeping the preinstalled SDKs")
+		})
+	}
 	t.Run("an unsupported sysctl is tolerated, a failed cleanup is not", func(t *testing.T) {
 		f := stubs(t, "Linux")
 		f.stub(t, "sudo", `[ "$1" = sysctl ] && exit 1; exit 0`)
