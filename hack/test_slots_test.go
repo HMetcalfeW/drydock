@@ -270,10 +270,10 @@ func TestTestSlotsDefaultsToFourSlotsUnderTheHomeCache(t *testing.T) {
 	assert.Equal(t, 0, fifth.code, fifth.stderr.String())
 }
 
-// recipeLine is the line of `make -n test` that runs the Go tests.
-func recipeLine(t *testing.T, target string) string {
+// recipeLine is the line of `make -n ARGS` that runs the Go tests, for a target and any variables in args.
+func recipeLine(t *testing.T, args ...string) string {
 	t.Helper()
-	res := makeFixture(t).make(t, "-n", target)
+	res := makeFixture(t).make(t, append([]string{"-n"}, args...)...)
 	require.Equal(t, 0, res.code, res.stderr)
 	for _, l := range strings.Split(res.stdout, "\n") {
 		if strings.Contains(l, "hack/test-slots.py") {
@@ -307,7 +307,11 @@ func TestMakeTestRacesEveryPackageButHack(t *testing.T) {
 	assert.NotContains(t, line[hack:], "-race")
 	workflow := readRepoFile(t, ".github", "workflows", "ci.yml")
 	for _, target := range []string{"test-unit", "test-hack"} {
-		assert.Contains(t, workflow, "run: make "+target+"\n", "CI calls the two halves of make test")
+		assert.Contains(t, workflow, "run: make "+target+" TEST_TIMEOUT=10m\n", "CI calls the two halves of make test")
+		assert.Contains(t, recipeLine(t, target), " -timeout 40m ", "the default of make %s", target)
+		inCI := recipeLine(t, target, "TEST_TIMEOUT=10m")
+		assert.Contains(t, inCI, " -timeout 10m ", "make %s takes CI's shorter limit", target)
+		assert.NotContains(t, inCI, "40m", "make %s", target)
 	}
 
 	// The pipeline drops the hack package and nothing else: hack/crdschemas keeps its race run.

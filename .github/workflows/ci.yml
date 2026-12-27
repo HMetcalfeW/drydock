@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Nightly run of every job but the kind e2e. Off the hour: GitHub queues scheduled runs
+  # Nightly run of every job but the kind e2e and its result. Off the hour: GitHub queues scheduled runs
   # at the top of the hour, and they can be delayed or dropped when load is high.
   schedule:
     - cron: "43 4 * * *"
@@ -24,7 +24,10 @@ jobs:
   # one Go cache (modules and compiled packages) under its own key, so the race objects, which only `unit`
   # compiles, are never lost to a job that saves first. `unit` and `hack` expire cached test results, because
   # ./hack's tests exec shell scripts that go does not track. Only main saves, so pull requests do not fill the
-  # 10 GB limit with their own copies.
+  # 10 GB limit with their own copies; the tool archives are the one exception, explained where they are saved.
+  # Each save comes after the last step that adds to its cache, because a key that exists is never written again.
+  # Go stops a hung test after 10 minutes, before the job's own limit, so that it fails with its goroutines
+  # printed: GitHub cancels a job at its limit, and the nightly report leaves a cancelled job alone.
   static:
     name: lint, build, image, drift
     runs-on: ubuntu-24.04-arm
@@ -97,8 +100,8 @@ jobs:
       - name: Drift
         run: make drift
 
-      # A pull request saves these too: one that bumps a pin would otherwise download it in every job of every
-      # run. This comes after the drift step, which downloads the archives of every platform.
+      # Any run that misses these saves them, a pull request's too: one that bumps a pin would otherwise download
+      # it in every job of every run. This comes after the drift step, which downloads the archives of every platform.
       - name: Save tool archives
         if: steps.tool-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -195,7 +198,7 @@ jobs:
       - name: Expire cached test results
         run: go clean -testcache
       - name: Test
-        run: make test-unit
+        run: make test-unit TEST_TIMEOUT=10m
 
       - name: Save Go cache
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -249,7 +252,7 @@ jobs:
       - name: Expire cached test results
         run: go clean -testcache
       - name: Test
-        run: make test-hack
+        run: make test-hack TEST_TIMEOUT=10m
 
       - name: Save Go cache
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -290,7 +293,7 @@ jobs:
   # `e2e-result`, below.
   e2e:
     name: kind e2e (${{ matrix.shard }})
-    # The nightly runs every job but this one; e2e stays on push, pull_request and manual dispatch.
+    # The nightly runs every job but this one and e2e-result; both stay on push, pull_request and manual dispatch.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     strategy:

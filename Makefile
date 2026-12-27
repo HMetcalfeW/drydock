@@ -238,9 +238,11 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 # CI runs the two halves apart, `test-unit` and `test-hack`, each on its own runner. All three targets are made
 # of the pieces below, so the halves cannot drift from `test`. Each Go run gets a process group of its own, and
 # on INT or TERM the recipe stops that group: go test alone would leave its test binaries running.
+# CI passes a TEST_TIMEOUT below its job's limit; a loaded workstation needs the longer one.
+TEST_TIMEOUT = 40m
 LIST_PKGS = pkgs=$$(go list ./...) || exit 1
-RACE_TEST = go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$")
-HACK_TEST = go test -timeout 40m ./hack
+RACE_TEST = go test -race -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$")
+HACK_TEST = go test -timeout $(TEST_TIMEOUT) ./hack
 IN_GROUP = /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])"
 # $(call STOPPABLE,COMMAND): runs COMMAND, the one Go run of a half, and exits with its status.
 STOPPABLE = pid=""; stop() { trap "" INT TERM; if [ -n "$$pid" ]; then kill -TERM -- -"$$pid" 2>/dev/null || kill -TERM "$$pid" 2>/dev/null || true; wait "$$pid" 2>/dev/null || true; fi; exit "$$1"; }; trap "stop 130" INT; trap "stop 143" TERM; $(IN_GROUP) $(1) & pid=$$!; wait "$$pid"

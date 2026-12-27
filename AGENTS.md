@@ -54,7 +54,8 @@ merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it)
 `test-hack`. The required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
 they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
-saves caches, except the tool archives, which `static` also saves for a pull request that misses them. Job
+saves caches, except the tool archives, which `static` saves in any run that misses them. In CI `go test`
+stops a hung test after 10 minutes, before the job's limit of 15 (`TEST_TIMEOUT`, 40 minutes by default). Job
 `e2e` is seven shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,

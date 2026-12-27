@@ -32,6 +32,7 @@ type ciJob struct {
 	Name            string            `json:"name"`
 	Needs           any               `json:"needs"`
 	If              string            `json:"if"`
+	RunsOn          string            `json:"runs-on"`
 	TimeoutMins     any               `json:"timeout-minutes"` // a number, or a matrix expression
 	Permissions     map[string]string `json:"permissions"`
 	ContinueOnError any               `json:"continue-on-error"`
@@ -99,6 +100,13 @@ func findStepByID(t *testing.T, job ciJob, id string) ciStep {
 }
 
 const latestPinsStepName = "Latest upstream pins"
+
+// The two halves of make test as CI runs them. go test's limit is below the jobs' 15 minutes by enough for the
+// steps before it, so a hung test fails and prints its goroutines; at the job's own limit GitHub would cancel it.
+const (
+	ciUnitTests = "make test-unit TEST_TIMEOUT=10m"
+	ciHackTests = "make test-hack TEST_TIMEOUT=10m"
+)
 
 func TestCIWorkflowLatestPinsStep(t *testing.T) {
 	t.Parallel()
@@ -253,7 +261,7 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 	wf := loadCIWorkflow(t)
 	for command, want := range map[string]string{
 		"make lint": "static", "make build": "static", "make image": "static", "make drift": "static",
-		"make check-latest-pins": "static", "make test-unit": "unit", "make test-hack": "hack",
+		"make check-latest-pins": "static", ciUnitTests: "unit", ciHackTests: "hack",
 	} {
 		var jobs []string
 		for id, job := range wf.Jobs {
@@ -266,7 +274,9 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 		assert.Equal(t, []string{want}, jobs, "%s runs in exactly one job", command)
 	}
 	for id, job := range wf.Jobs {
-		assert.NotContains(t, ciRunLines(job), "make test", "job %s: the two halves replace the whole", id)
+		for _, line := range ciRunLines(job) {
+			assert.NotRegexp(t, `^make test( |$)`, line, "job %s: the two halves replace the whole", id)
+		}
 	}
 	for id := range ciGateJobs {
 		lines := ciRunLines(wf.Jobs[id])
@@ -279,8 +289,8 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 	}
 }
 
-// TestCIWorkflowCaches: every job restores, and only main saves, except the tool archives, which a pull request
-// that bumps a pin saves too.
+// TestCIWorkflowCaches: every job restores, and only main saves, except the tool archives, which any run that
+// misses them saves.
 func TestCIWorkflowCaches(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
@@ -355,6 +365,21 @@ func TestCIWorkflowCaches(t *testing.T) {
 		}
 	})
 
+	t.Run("a job saves only once every gate it runs has finished", func(t *testing.T) {
+		t.Parallel()
+		for id, job := range wf.Jobs {
+			saving := ""
+			for _, s := range job.Steps {
+				if strings.HasPrefix(s.Uses, "actions/cache/save@") {
+					saving = s.Name
+				}
+				if s.Run != "" && s.Name != latestPinsStepName { // which fills no cache, and may fail the nightly
+					assert.Empty(t, saving, "job %s: step %q comes after a save, whose key is never written again", id, s.Name)
+				}
+			}
+		}
+	})
+
 	t.Run("one Go cache for each job, keyed by go.mod and go.sum alone", func(t *testing.T) {
 		t.Parallel()
 		for id := range ciGateJobs {
@@ -366,7 +391,7 @@ func TestCIWorkflowCaches(t *testing.T) {
 			assert.Nil(t, restore.With["restore-keys"], "job %s", id)
 		}
 		// A restored cache holds the test results of the commit that saved it.
-		for id, target := range map[string]string{"unit": "make test-unit", "hack": "make test-hack"} {
+		for id, target := range map[string]string{"unit": ciUnitTests, "hack": ciHackTests} {
 			var order []string
 			for _, s := range wf.Jobs[id].Steps {
 				if s.Name == "Restore Go cache" || s.Run == "go clean -testcache" || s.Run == target {
@@ -426,6 +451,9 @@ func TestCIWorkflowStructure(t *testing.T) {
 				assert.Empty(t, s.If, "%s step %q must run unconditionally", id, s.Name)
 			}
 		}
+	}
+	for id, job := range wf.Jobs {
+		assert.Equal(t, "ubuntu-24.04-arm", job.RunsOn, id)
 	}
 	assert.InDelta(t, 0, findStepByName(t, wf.Jobs["static"], "Check out").With["fetch-depth"], 0,
 		"gitleaks reads the whole history")
