@@ -1216,11 +1216,12 @@ func startedByStubs(t *testing.T, f *fixture) []int {
 	return pids
 }
 
-// hangingWarm is a warm-up stub whose child runs CHILD, about a minute long, as go has its compilers. The child
+// hangingWarm is a warm-up stub whose child runs CHILD, a minute long, as go has its compilers. The child
 // writes "outlived" if nothing ends it before that. Only the first build and the first compile hang, so a script
 // that stops neither ends too, and the test fails by name.
 func hangingWarm(child, onTerm string) string {
 	return `
+export REC
 if [ -f "$REC/warm-pids" ] && [ "$(grep -c . "$REC/warm-pids")" -ge 2 ]; then
   echo "$$" >>"$REC/warm-pids"
   exit 1
@@ -1512,7 +1513,7 @@ esac`, "")
 			tmp := filepath.Join(f.rec, "tmp")
 			require.NoError(t, os.Mkdir(tmp, 0o700))
 			// The child keeps writing in the private directory, so the directory can go only once the child has.
-			const writing = `trap "$1" TERM; i=0; while [ "$i" -lt 3000 ]; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done`
+			const writing = `trap "$1" TERM; end=$(($(date +%s) + 60)); i=0; while [ "$(date +%s)" -lt "$end" ]; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done`
 			warmStubs(t, f, hangingWarm(writing, tc.onTerm), `echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+tc.make)
 			res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
