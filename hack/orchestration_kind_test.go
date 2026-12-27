@@ -1257,6 +1257,11 @@ esac`)
 `+makeBody)
 }
 
+// unfinishedPart is the line up logs for a part of the warm-up that failed or was stopped.
+func unfinishedPart(name string) string {
+	return "the cache warm-up of " + name + " did not complete"
+}
+
 func TestOrchestrationKindWarmup(t *testing.T) {
 	t.Parallel()
 
@@ -1340,7 +1345,7 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 			require.Zero(t, res.code, res.stderr)
 			for _, name := range append(append([]string{}, images...), binaries...) {
-				line := "the cache warm-up of " + name + " failed"
+				line := unfinishedPart(name)
 				if slices.Contains(tc.failed, name) {
 					assert.Equal(t, 1, strings.Count(res.stderr, line), res.stderr)
 				} else {
@@ -1355,25 +1360,57 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		lane  string
-		in    string
-		other string
+		in    string // the command that the lane runs
+		parts []string
+		other []string
 	}{
-		{"images", "docker", "test-binaries"},
-		{"test-binaries", "go", "images"},
+		{"docker", images, binaries},
+		{"go", binaries, images},
 	} {
-		t.Run("a killed "+tc.lane+" lane is logged and fails nothing", func(t *testing.T) {
+		t.Run("a killed "+tc.in+" lane is logged and fails nothing", func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
-			// The process group of a warm-up child is its lane's shell, which alone is killed here.
-			warmStubs(t, f, `case "$0" in */`+tc.in+`) kill -KILL "$(ps -o pgid= -p "$$" | tr -d ' ')" ;; esac`, "")
+			// The process group of a warm-up child is named after its lane's shell, which alone is killed here.
+			// Were the lane not in a group of its own, that would be the group of whoever runs this test.
+			warmStubs(t, f, `
+case "$0" in */`+tc.in+`)
+  group="$(ps -o pgid= -p "$$" | tr -d ' ')"
+  [ "$group" != `+strconv.Itoa(syscall.Getpgrp())+` ] || { : >"$REC/shared-group"; exit 1; }
+  kill -KILL "$group" ;;
+esac`, "")
 			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.NoFileExists(t, filepath.Join(f.rec, "shared-group"), "each lane has a process group of its own")
 			require.Zero(t, res.code, res.stderr)
-			assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up of "+tc.lane+" failed"), res.stderr)
-			assert.NotContains(t, res.stderr, "the cache warm-up of "+tc.other+" failed")
+			for _, name := range tc.parts {
+				assert.Equal(t, 1, strings.Count(res.stderr, unfinishedPart(name)), res.stderr)
+			}
+			for _, name := range tc.other {
+				assert.NotContains(t, res.stderr, unfinishedPart(name))
+			}
 			assert.FileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"), "the cluster is marked as this job's")
 		})
 	}
+
+	t.Run("a warm-up that hangs is stopped, logged and fails nothing", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		script := filepath.Join(f.root, "hack", kindFixtureScript)
+		data, err := os.ReadFile(script) //nolint:gosec // the fixture's copy
+		require.NoError(t, err)
+		require.Equal(t, 1, strings.Count(string(data), "readonly WARM_LIMIT=300\n"))
+		short := strings.Replace(string(data), "readonly WARM_LIMIT=300\n", "readonly WARM_LIMIT=1\n", 1)
+		require.NoError(t, os.WriteFile(script, []byte(short), 0o700)) //nolint:gosec // a script the test runs
+		warmStubs(t, f, `echo WARM-HUNG; sleep 60 & echo "$$ $!" >>"$REC/warm-pids"; wait`, awaitFile("warm-pids", 2))
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, res.code, res.stderr)
+		assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up still ran 1 seconds after make up; stopping it"), res.stderr)
+		for _, name := range append(append([]string{}, images...), binaries...) {
+			assert.Equal(t, 1, strings.Count(res.stderr, unfinishedPart(name)), res.stderr)
+		}
+		assert.Equal(t, 2, strings.Count(res.stderr, "WARM-HUNG"), "the log of each part that hung is printed")
+		assertGone(t, startedByStubs(t, f))
+		assert.FileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"), "the cluster is marked as this job's")
+	})
 
 	// The real steps of make up do not check these sources; the warm-up compiles none that git does not track.
 	for _, tc := range []struct {
@@ -1391,7 +1428,7 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 			f.write(t, tc.planted, "package planted\n")
 			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 			require.Zero(t, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "the cache warm-up of "+tc.failed+" failed")
+			assert.Contains(t, res.stderr, unfinishedPart(tc.failed))
 			assert.Contains(t, res.stderr, "git does not track")
 			assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up of "))
 			assert.Empty(t, callsContaining(f.calls(t), tc.skipped), "it is not compiled")
@@ -1444,4 +1481,47 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
 		})
 	}
+
+	for _, tc := range []struct {
+		name   string
+		onTerm string // what a warm-up child does on TERM, which does not end it
+		make   string // how make up ends
+		code   int
+	}{
+		{"after a failing make up", "", "exit 17", 17},
+		{"through a second signal", `kill -TERM "$(cat "$REC/up-pid")"`, `kill -TERM "$PPID"`, 143},
+	} {
+		t.Run("cleanup outlasts a child that TERM does not end, "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			tmp := filepath.Join(f.rec, "tmp")
+			require.NoError(t, os.Mkdir(tmp, 0o700))
+			// The child keeps writing in the private directory, so the directory can go only once the child has.
+			warmStubs(t, f, `
+sh -c 'trap "$1" TERM; i=0; while :; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done' child '`+tc.onTerm+`' &
+echo "$$ $!" >>"$REC/warm-pids"
+wait`, `echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+tc.make)
+			res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+			pids := startedByStubs(t, f)
+			assert.Equal(t, tc.code, res.code, res.stderr)
+			assert.Len(t, pids, 4)
+			assertGone(t, pids)
+			left, err := os.ReadDir(filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid())))
+			require.NoError(t, err)
+			assert.Empty(t, left, "the private directory is gone at exit")
+		})
+	}
+
+	t.Run("a private directory that cannot be removed does not change the exit status", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		tmp := filepath.Join(f.rec, "tmp")
+		require.NoError(t, os.Mkdir(tmp, 0o700))
+		f.stub(t, "make", `mkdir -p "$HOME/locked/in"; chmod 500 "$HOME/locked"; echo "$HOME/locked" >"$REC/locked"; exit 17`)
+		res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+		locked := strings.TrimSpace(recorded(t, f, "locked"))
+		require.NoError(t, os.Chmod(locked, 0o700)) //nolint:gosec // so that the test's own cleanup can remove it
+		assert.DirExists(t, filepath.Join(locked, "in"), "rm could not remove it")
+		assert.Equal(t, 17, res.code, res.stderr)
+	})
 }

@@ -11,9 +11,10 @@
 # While make up runs, up builds the mock, filter and snapshot store images, untagged, and compiles the two
 # test binaries, so the later steps find their layers in the BuildKit cache and their packages in the Go
 # build cache. Those steps still build and check everything. A failed warm-up fails nothing: once make up is
-# done, up waits for the rest of the warm-up and logs each part that failed, with the end of its log. When
-# make up fails, or on INT or TERM, up stops the warm-up instead. bash runs a trap only when its foreground
-# child has ended, so a signal sent to this script alone takes effect once make up returns.
+# done, up waits for the rest of the warm-up, stops it after five minutes, and logs each part that did not
+# complete, with the end of its log. When make up fails, or on INT or TERM, up stops the warm-up at once. bash
+# runs a trap only when its foreground child has ended, so a signal sent to this script alone takes effect
+# once make up returns.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
@@ -50,6 +51,9 @@ readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
+# The parts of the cache warm-up, and how many seconds up waits for them once make up is done.
+readonly WARM_PARTS="mock orchestration-filter snapshot-store gatewayreview e2e"
+readonly WARM_LIMIT=300
 # The e2e tests of each shard but main. Shard main skips every name in these lists, so a test that no list
 # names, a new one included, runs in main.
 # sweep: both call t.Parallel and run side by side; the first waits out a six-minute grace.
@@ -109,14 +113,16 @@ ci_env() {
 }
 
 # warm NAME COMMAND...: runs COMMAND, which only fills a cache, without the kubeconfig and with its output in
-# a log of its own. A failure, a die included, leaves NAME.failed for report_warmup and goes no further.
+# a log of its own. A failure, a die included, goes no further: it leaves NAME.unfinished for finish_warmup.
 warm() {
   local name="$1"
   shift
-  (
+  if (
     export -n KUBECONFIG
     "$@"
-  ) >"$warm_dir/$name.log" 2>&1 || : >"$warm_dir/$name.failed"
+  ) >"$warm_dir/$name.log" 2>&1; then
+    rm -f "$warm_dir/$name.unfinished"
+  fi
 }
 
 # warm_mock: the build of Makefile's image-load, untagged.
@@ -137,8 +143,8 @@ warm_image() {
   docker build --provenance=false --sbom=false -q -f "$ROOT/images/$1/Dockerfile" "$ROOT"
 }
 
-# warm_test_binary PACKAGE [FLAG...]: compiles the test binary of PACKAGE with the go, environment and
-# flags of the test step, and throws the binary away.
+# warm_test_binary PACKAGE [FLAG...]: compiles the test binary of PACKAGE with the go, the build environment and
+# the build tags of the test step, and throws the binary away.
 warm_test_binary() {
   local package="$1"
   shift
@@ -158,49 +164,74 @@ warm_test_binaries() {
   warm e2e warm_test_binary ./test/e2e -tags e2e
 }
 
-# start_warmup: runs the two lanes in the background, their output away from make up's. set -m gives each
-# lane a process group of its own, so that stop_warmup reaches docker, go and the compilers too.
+# start_warmup: runs the two lanes in the background. set -m gives each lane a process group of its own, so that
+# the functions below reach docker, go and the compilers too, which can outlive the lane's shell.
 start_warmup() {
+  local name
   warm_dir="$(mktemp -d "$SCRATCH_HOME/warm.XXXXXX")"
+  for name in $WARM_PARTS; do
+    : >"$warm_dir/$name.log"
+    : >"$warm_dir/$name.unfinished"
+  done
   set -m
-  warm_images </dev/null >"$warm_dir/images.log" 2>&1 &
-  warm_lanes="images:$!"
-  warm_test_binaries </dev/null >"$warm_dir/test-binaries.log" 2>&1 &
-  warm_lanes="$warm_lanes test-binaries:$!"
+  warm_images </dev/null &
+  warm_lanes="$!"
+  warm_test_binaries </dev/null &
+  warm_lanes="$warm_lanes $!"
   set +m
 }
 
-# wait_warmup: returns when both lanes have ended. A lane reports its own failures and exits 0, so one that
-# did not was killed; it leaves LANE.failed for report_warmup.
-wait_warmup() {
+# lanes_end LIMIT: waits up to LIMIT seconds for every process of both lanes to end; fails if one has not.
+lanes_end() {
+  local lane end=$((SECONDS + $1))
+  for lane in $warm_lanes; do
+    while kill -0 -- "-$lane" 2>/dev/null; do
+      [ "$SECONDS" -lt "$end" ] || return 1
+      sleep 0.2
+    done
+  done
+}
+
+signal_lanes() {
   local lane
   for lane in $warm_lanes; do
-    wait "${lane#*:}" || : >"$warm_dir/${lane%%:*}.failed"
+    kill "-$1" -- "-$lane" 2>/dev/null || true
   done
+}
+
+# stop_warmup: ends what is left of the warm-up, with KILL if TERM has not done it in three seconds. GitHub
+# kills a cancelled step about ten seconds after its first signal.
+stop_warmup() {
+  signal_lanes TERM
+  if ! lanes_end 3; then
+    signal_lanes KILL
+    lanes_end 3 || true
+  fi
   warm_lanes=""
 }
 
-stop_warmup() {
-  local lane
-  for lane in $warm_lanes; do
-    kill -TERM -- "-${lane#*:}" 2>/dev/null || true
-  done
-  wait_warmup
-}
-
-report_warmup() {
-  local failed
-  for failed in "$warm_dir"/*.failed; do
-    [ -e "$failed" ] || continue
-    failed="${failed%.failed}"
-    log "warning: the cache warm-up of ${failed##*/} failed; the real step still builds it. The end of its log:"
-    tail -n 20 "$failed.log" >&2
+# finish_warmup: waits for the warm-up, stops it after WARM_LIMIT seconds, and logs each part that did not
+# complete.
+finish_warmup() {
+  local name
+  if ! lanes_end "$WARM_LIMIT"; then
+    log "warning: the cache warm-up still ran $WARM_LIMIT seconds after make up; stopping it"
+    stop_warmup
+  fi
+  warm_lanes=""
+  for name in $WARM_PARTS; do
+    [ -e "$warm_dir/$name.unfinished" ] || continue
+    log "warning: the cache warm-up of $name did not complete; the real step still builds it. The end of its log:"
+    tail -n 20 "$warm_dir/$name.log" >&2
   done
 }
 
+# up_cleanup: up's EXIT trap. A second signal must not cut it short, and a directory that cannot be removed,
+# which rm reports, must not change the exit status.
 up_cleanup() {
+  trap '' INT TERM
   stop_warmup
-  remove_private_dirs
+  remove_private_dirs || true
 }
 
 up() {
@@ -222,8 +253,7 @@ up() {
   start_warmup
   INFERENCE_PROFILE=mock make up || rc=$?
   if [ "$rc" -eq 0 ]; then
-    wait_warmup
-    report_warmup
+    finish_warmup
   else
     stop_warmup
   fi
