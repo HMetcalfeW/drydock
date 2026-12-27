@@ -176,7 +176,7 @@ func TestProfileSwapRestores(t *testing.T) {
 	res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
 	require.Equal(t, 0, res.code, res.combined())
 	waitGatewayMock(t)
-	// The dead-backend fixture rewrote spec.baseURL; the chart is the source of truth and puts it back.
+	// The chart is the source of truth for spec.baseURL, which the dead-backend fixture rewrites.
 	assertModelsPointAtMock(t)
 
 	before := readStats(t)

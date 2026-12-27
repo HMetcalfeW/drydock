@@ -385,11 +385,14 @@ func (h *hostileRun) results(t *testing.T, script hostileScript) []string {
 	return out
 }
 
-// filterPods is the UID and restart count of each of the orchestration filter's pods.
+// filterPods is the UID and restart count of each of the orchestration filter's pods. A pod that is being
+// deleted is left out: CI's fixture replaces the filter just before the tests, and the old pod is still
+// draining when the first one starts.
 func filterPods(t *testing.T) string {
 	t.Helper()
 	return kubectl(t, "-n", nsKagent, "get", "pods", "-l", "app.kubernetes.io/name=orchestration-filter", "-o",
-		"jsonpath={range .items[*]}{.metadata.uid}/{.status.containerStatuses[*].restartCount} {end}")
+		"go-template={{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.uid}}/"+
+			"{{range .status.containerStatuses}}{{.restartCount}}{{end}} {{end}}{{end}}")
 }
 
 // storedKey reads the OpenRouter key Secret, or "" when there is none.
