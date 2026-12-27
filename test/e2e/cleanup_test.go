@@ -196,7 +196,8 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	require.Len(t, lines, 1, "the filter's log must report the removal of %s once", failing)
 	assert.Contains(t, lines[0], "rule=not_ready", "the Agent went by the not-ready rule")
 	// The test looks only every sweepPoll and its clock is not the filter's, so its own ages leave a minute of
-	// margin. The age the filter logs has none: it is the one the sweep compared with its grace.
+	// margin. The age the filter logs needs none: it is the one the sweep compared with its grace, rounded to the
+	// second.
 	sweptAt, err := removalAge(lines[0])
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, sweptAt, timing.grace, "the sweep took the Agent before its grace: %s", lines[0])
