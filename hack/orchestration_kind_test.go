@@ -1216,13 +1216,32 @@ func startedByStubs(t *testing.T, f *fixture) []int {
 	return pids
 }
 
-func assertGone(t *testing.T, pids []int) {
+// hangingWarm is a warm-up stub whose child runs CHILD, about a minute long, as go has its compilers. The child
+// writes "outlived" if nothing ends it before that. Only the first build and the first compile hang, so a script
+// that stops neither ends too, and the test fails by name.
+func hangingWarm(child, onTerm string) string {
+	return `
+if [ -f "$REC/warm-pids" ] && [ "$(grep -c . "$REC/warm-pids")" -ge 2 ]; then
+  echo "$$" >>"$REC/warm-pids"
+  exit 1
+fi
+sh -c '` + child + `; echo "$$" >>"$REC/outlived"' child '` + onTerm + `' &
+echo "$$ $!" >>"$REC/warm-pids"
+wait`
+}
+
+// assertStopped checks that the script ended the two stubs of hangingWarm and their children, and that no later
+// build or compile started.
+func assertStopped(t *testing.T, f *fixture) {
 	t.Helper()
+	pids := startedByStubs(t, f)
+	assert.Len(t, pids, 4, "one build and one compile, each with its child; no later one started")
 	for _, pid := range pids {
 		// A process the signal has just reached can take a moment to be reaped.
 		assert.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) },
 			5*time.Second, 20*time.Millisecond, "process %d outlived the script", pid)
 	}
+	assert.NoFileExists(t, filepath.Join(f.rec, "outlived"), "a child ran to its own end: nothing stopped it")
 }
 
 // awaitFile is a stub's bounded wait, ten seconds, for FILE in the recorder directory to hold LINES lines.
@@ -1400,7 +1419,7 @@ esac`, "")
 		require.Equal(t, 1, strings.Count(string(data), "readonly WARM_LIMIT=300\n"))
 		short := strings.Replace(string(data), "readonly WARM_LIMIT=300\n", "readonly WARM_LIMIT=1\n", 1)
 		require.NoError(t, os.WriteFile(script, []byte(short), 0o700)) //nolint:gosec // a script the test runs
-		warmStubs(t, f, `echo WARM-HUNG; sleep 60 & echo "$$ $!" >>"$REC/warm-pids"; wait`, awaitFile("warm-pids", 2))
+		warmStubs(t, f, "echo WARM-HUNG"+hangingWarm("sleep 60", ""), awaitFile("warm-pids", 2))
 		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
 		assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up still ran 1 seconds after make up; stopping it"), res.stderr)
@@ -1408,7 +1427,7 @@ esac`, "")
 			assert.Equal(t, 1, strings.Count(res.stderr, unfinishedPart(name)), res.stderr)
 		}
 		assert.Equal(t, 2, strings.Count(res.stderr, "WARM-HUNG"), "the log of each part that hung is printed")
-		assertGone(t, startedByStubs(t, f))
+		assertStopped(t, f)
 		assert.FileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"), "the cluster is marked as this job's")
 	})
 
@@ -1469,15 +1488,11 @@ esac`, "")
 		t.Run(tc.name+" stops the warm-up and its children", func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
-			// Each build and compile has a child of its own, as go has its compilers. The first of each lane
-			// takes a minute by itself.
-			warmStubs(t, f, `sleep 60 & echo "$$ $!" >>"$REC/warm-pids"; wait`, awaitFile("warm-pids", 2)+tc.make)
+			warmStubs(t, f, hangingWarm("sleep 60", ""), awaitFile("warm-pids", 2)+tc.make)
 			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
 			assert.NotContains(t, res.stderr, "warm-up", "a warm-up that was stopped did not fail")
-			pids := startedByStubs(t, f)
-			assert.Len(t, pids, 4, "one build and one compile, each with its child; no later one started")
-			assertGone(t, pids)
+			assertStopped(t, f)
 			assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
 		})
 	}
@@ -1497,15 +1512,11 @@ esac`, "")
 			tmp := filepath.Join(f.rec, "tmp")
 			require.NoError(t, os.Mkdir(tmp, 0o700))
 			// The child keeps writing in the private directory, so the directory can go only once the child has.
-			warmStubs(t, f, `
-sh -c 'trap "$1" TERM; i=0; while :; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done' child '`+tc.onTerm+`' &
-echo "$$ $!" >>"$REC/warm-pids"
-wait`, `echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+tc.make)
+			const writing = `trap "$1" TERM; i=0; while [ "$i" -lt 3000 ]; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done`
+			warmStubs(t, f, hangingWarm(writing, tc.onTerm), `echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+tc.make)
 			res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
-			pids := startedByStubs(t, f)
 			assert.Equal(t, tc.code, res.code, res.stderr)
-			assert.Len(t, pids, 4)
-			assertGone(t, pids)
+			assertStopped(t, f)
 			left, err := os.ReadDir(filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid())))
 			require.NoError(t, err)
 			assert.Empty(t, left, "the private directory is gone at exit")

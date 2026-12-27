@@ -12,7 +12,7 @@
 # test binaries, so the later steps find their layers in the BuildKit cache and their packages in the Go
 # build cache. Those steps still build and check everything. A failed warm-up fails nothing: once make up is
 # done, up waits for the rest of the warm-up, stops it after five minutes, and logs each part that did not
-# complete, with the end of its log. When make up fails, or on INT or TERM, up stops the warm-up at once. bash
+# complete, with the end of its log. When make up fails, or on INT or TERM, up stops the warm-up as it exits. bash
 # runs a trap only when its foreground child has ended, so a signal sent to this script alone takes effect
 # once make up returns.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
@@ -82,7 +82,7 @@ verify_on_exit=0
 overlay=""
 private_values=""
 forward_pid=""
-# The cache warm-up of up: its two lanes, each as NAME:PROCESS_GROUP, and the directory of its logs.
+# The cache warm-up of up: the process groups of its two lanes, and the directory of its logs.
 warm_lanes=""
 warm_dir=""
 
@@ -199,7 +199,7 @@ signal_lanes() {
   done
 }
 
-# stop_warmup: ends what is left of the warm-up, with KILL if TERM has not done it in three seconds. GitHub
+# stop_warmup: ends what is left of the warm-up, with KILL if TERM has not done it in about three seconds. GitHub
 # kills a cancelled step about ten seconds after its first signal.
 stop_warmup() {
   signal_lanes TERM
@@ -252,11 +252,7 @@ up() {
   trap 'exit 143' TERM
   start_warmup
   INFERENCE_PROFILE=mock make up || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    finish_warmup
-  else
-    stop_warmup
-  fi
+  [ "$rc" -ne 0 ] || finish_warmup
   "$ROOT/hack/host-kubeconfig.sh" verify "$baseline_tmp" || verify_rc=$?
   [ "$rc" -eq 0 ] || exit "$rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
