@@ -51,7 +51,7 @@ CI runs job `check` (the targets below, in order) and job `e2e` in parallel (bot
 merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is seven shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
-which waits out a six-minute grace, with the hostile repository test beside it), `cluster`
+which waits out a four-minute grace, with the hostile repository test beside it), `cluster`
 (`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
 `TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
 both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs` and `tasks`.

@@ -56,7 +56,8 @@ readonly WARM_PARTS="mock orchestration-filter snapshot-store gatewayreview e2e"
 readonly WARM_LIMIT=300
 # The e2e tests of each shard but main. Shard main skips every name in these lists, so a test that no list
 # names, a new one included, runs in main.
-# sweep: both call t.Parallel and run side by side; the first waits out a six-minute grace.
+# sweep: both call t.Parallel and run side by side. The first waits out the grace of the filter's sweep, which is
+# four minutes here: only this shard's fixture sets orchestration.runStartMinutes, to 3.
 readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository)
 # cluster: each changes the whole cluster, so neither calls t.Parallel. The first kills the worker that runs every
 # sandbox; the second turns the sandbox shell on, and ends the run if it cannot turn it off again.
@@ -275,6 +276,7 @@ require_owned_cluster() {
 }
 
 install_fixture() {
+  local shard="$1"
   docker build -f images/orchestration-filter/Dockerfile -t "$IMAGE" .
   kind load docker-image "$IMAGE" --name "$CLUSTER"
   docker build -f images/snapshot-store/Dockerfile -t "$STORE_IMAGE" .
@@ -290,6 +292,7 @@ install_fixture() {
   overlay="$scratch/orchestration.yaml"
   {
     printf 'orchestration:\n  enabled: true\n  hostname: localhost\n  tlsSecretRef: drydock-e2e-orchestration-tls\n'
+    [ "$shard" != sweep ] || printf '  runStartMinutes: 3\n'
     printf '  publicPort: %s\n  filterImage: %s\n  snapshotImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE" "$STORE_IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
@@ -570,7 +573,7 @@ test_fixture() {
     jq -e '.version == 2 and .info.status == "deployed"' >/dev/null ||
     die "the orchestration fixture requires the freshly deployed drydock release"
 
-  install_fixture
+  install_fixture "$shard"
   wait_for_gateway
   kubectl -n "$NS" wait --for=condition=Ready agent/review --timeout=10m ||
     die "the review agent did not become ready"

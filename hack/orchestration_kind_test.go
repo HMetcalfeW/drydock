@@ -756,6 +756,33 @@ esac`+echoResults)
 	}
 }
 
+// TestOrchestrationKindStartDeadline: only shard sweep shortens the start deadline of a per-request Agent, so
+// that the sweep test waits less. Every other shard runs its tests with the chart's default.
+func TestOrchestrationKindStartDeadline(t *testing.T) {
+	t.Parallel()
+	for _, shard := range ciShards(t, loadCIWorkflow(t)) {
+		var want []string
+		if shard == "sweep" {
+			want = []string{"  runStartMinutes: 3"}
+		}
+		t.Run(shard, func(t *testing.T) {
+			t.Parallel()
+			f, res := runShard(t, shard, nil)
+			require.Zero(t, res.code, res.stderr)
+			values := recorded(t, f, "e2e-values.yaml")
+			var got []string
+			for _, line := range strings.Split(values, "\n") {
+				if strings.Contains(line, "runStartMinutes") {
+					got = append(got, line)
+				}
+			}
+			assert.Equal(t, want, got, "make e2e saw:\n%s", values)
+			assert.True(t, strings.HasPrefix(values, "orchestration:\n"), "the key is under orchestration:\n%s", values)
+			assert.Equal(t, 1, strings.Count("\n"+values, "\norchestration:\n"))
+		})
+	}
+}
+
 // TestOrchestrationKindShardArgument: the shard is allow-listed, and anything else stops before any work.
 func TestOrchestrationKindShardArgument(t *testing.T) {
 	t.Parallel()
