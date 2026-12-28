@@ -288,5 +288,5 @@ e2e: ## Run the end-to-end tests against the running cluster
 diag: ## Print bounded, redacted cluster diagnostics (never fails on kind; fails closed on existing/disposable)
 	hack/diag.sh
 
-ci-prep: ## CI only (needs CI=true): free runner disk and allow user namespaces for the e2e job
+ci-prep: ## CI only (needs CI=true): free runner disk when it is short, and allow user namespaces for the e2e job
 	hack/ci-prep.sh
