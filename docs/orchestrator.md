@@ -319,6 +319,11 @@ then shows `finish=max_tokens` or `finish=length` on the gateway's log line for 
 the last 200 lines of the log. Raise the model's [`maxOutputTokens`](deployment.md#set-the-output-limit-of-a-model)
 or lower its reasoning effort.
 
+A failed task whose `reply` names `MALFORMED_FUNCTION_CALL` had a model call whose tool arguments were not a JSON
+object. kagent ran none of the tool calls of that answer. If the text also names finish reason `length`, the model
+reached its output limit in the middle of the call, and the same two remedies apply. Otherwise the model wrote bad
+arguments: send the request again, or use another model.
+
 `summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, with or without
 `summary`. Without it the limit is 128 KiB by default
 ([`orchestration.resultPageKiB`](deployment.md#limits-of-workspace-runs-and-results)). On a summary it bounds

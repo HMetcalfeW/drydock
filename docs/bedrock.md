@@ -505,8 +505,9 @@ and `api_error` for a 503.
 **An answer on Converse can be cut short with no error.** When AWS sends an exception in the middle of a
 ConverseStream, the pinned gateway (agentgateway 1.8.1) drops it for a chat completions client: the stream ends with
 `[DONE]` and no `finish_reason`, as if it were whole. kagent's agents are such clients, so the task completes with
-the part that arrived. A Messages client gets an `error` event. On the Messages route both clients get the error and
-the task fails.
+the part that arrived. Only a cut in the middle of a tool call's arguments fails the task, with
+`MALFORMED_FUNCTION_CALL` in its text. A Messages client gets an `error` event. On the Messages route both clients
+get the error and the task fails.
 
 What to look for:
 
