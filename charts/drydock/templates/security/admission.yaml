@@ -145,7 +145,7 @@ spec:
 # only from the drydock release and the per-request creator. The rule matches every api.kagent.dev
 # kind by '*', so a kind a kagent upgrade adds is refused to the controller until it is named here.
 # '*' matches main resources only, never a subresource, so the /status writes of reconciliation pass.
-# The kagent 1.1.0 kinds have no other subresource: a finalizer write is an UPDATE of the main resource
+# The kagent 1.1.1 kinds have no other subresource: a finalizer write is an UPDATE of the main resource
 # and is matched. The rule also names kagent-tools' ServiceAccount as a tripwire. drydock disables the
 # kagent-tools server (install/values/kagent.yaml), so that account does not exist. The kagent-tools
 # 0.3.2 chart binds it to a cluster-admin ClusterRole (rbac.readOnly is false by default), so if someone

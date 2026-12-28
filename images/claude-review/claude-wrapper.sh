@@ -10,7 +10,7 @@ invalid_args() {
   exit 2
 }
 
-# kagent v1.1.0 driver.ProcessDriver.Args builds this streaming prefix. Retain
+# kagent v1.1.1 driver.ProcessDriver.Args builds this streaming prefix. Retain
 # only protocol, routing, and prompt arguments from that pinned driver.
 [ "$#" -ge 8 ] &&
   [ "$1" = -p ] &&

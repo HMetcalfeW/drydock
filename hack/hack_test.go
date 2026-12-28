@@ -31,10 +31,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// pinnedKagentDarwinArm64 is the sha256 of the kagent v1.1.0 darwin-arm64 release asset, checked by hand
+// pinnedKagentDarwinArm64 is the sha256 of the kagent v1.1.1 darwin-arm64 release asset, checked by hand
 // against the release's own .sha256 file. It is deliberately independent of install/checksums.txt, the
-// file under test, so it must change in the same commit as every KAGENT_VERSION bump (last updated for 1.1.0).
-const pinnedKagentDarwinArm64 = "9339f2aee352d68462b5dd8f249502281e01039ccdddf511472aade802d12314"
+// file under test, so it must change in the same commit as every KAGENT_VERSION bump (last updated for 1.1.1).
+const pinnedKagentDarwinArm64 = "0d487a4598e01d04792ad71308fe526d4365eb94ad677679e3df9ead4f50a6a7"
 
 // recorderLib appends a whole invocation as one line in a single write. Stubs in a pipeline
 // (kagent | jq) run concurrently, so per-argument appends would interleave.
@@ -3362,7 +3362,7 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 }
 
 // examplesDisabled reports whether a kagent values document sets examples.enabled to the boolean false. A
-// missing key, a non-boolean and true all fail: the pinned kagent 1.1.0 CLI writes `examples: enabled: true`
+// missing key, a non-boolean and true all fail: the pinned kagent 1.1.1 CLI writes `examples: enabled: true`
 // into the export unless the values override it, which installs example agents whose tools can apply,
 // delete and exec in the cluster.
 func examplesDisabled(doc string) error {
@@ -3424,7 +3424,7 @@ func TestExamplesAreDisabled(t *testing.T) {
 }
 
 // toolsServerSafe reports whether a kagent values document keeps the kagent-tools server from holding
-// cluster-admin. kagent 1.1.0's chart depends on kagent-tools 0.3.2, whose ClusterRole (rbac.readOnly false,
+// cluster-admin. kagent 1.1.1's chart depends on kagent-tools 0.3.2, whose ClusterRole (rbac.readOnly false,
 // the default) grants every verb on every resource and is bound to the tool server's ServiceAccount. Either
 // the server is off (kagent-tools.enabled is the boolean false) or rbac.readOnly is the boolean true with
 // rbac.allowSecrets not true, which keeps Secrets out of the read-only role. A missing key means the chart

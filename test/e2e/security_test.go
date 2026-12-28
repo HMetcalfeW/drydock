@@ -444,7 +444,7 @@ func TestOrchestrationControllerPolicy(t *testing.T) {
 }
 
 // TestKagentInstallsNoExampleAgents checks that the install did not create kagent's example agents. The pinned
-// kagent 1.1.0 CLI turns them on unless install/values/kagent.yaml sets examples.enabled to false, and they bring
+// kagent 1.1.1 CLI turns them on unless install/values/kagent.yaml sets examples.enabled to false, and they bring
 // tools that can apply, delete and exec in the cluster. The chart renders each drydock agent as an AgentTemplate, so
 // the second check is that every AgentTemplate in the cluster belongs to the drydock Helm release: a kagent example
 // template still fails it.
@@ -477,7 +477,7 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 		port                       int
 	}{
 		{"controller", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8083},
-		// kagent 1.1.0 serves a TLS listener beside 8083 and adds the controller-tls Service port. The policy
+		// kagent 1.1.1 serves a TLS listener beside 8083 and adds the controller-tls Service port. The policy
 		// admits only 8083, so 8444 must stay closed to these two sources too.
 		{"controller TLS", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8444},
 		{"gateway", nsInference, "svc/inference-gateway", "gateway.networking.k8s.io/gateway-name=inference-gateway", 8080},

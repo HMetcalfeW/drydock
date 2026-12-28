@@ -85,7 +85,7 @@ func TestWildcardWriteRule(t *testing.T) {
 
 // TestKagentServiceAccountsAreNotClusterAdmin checks that no ServiceAccount in kagent is bound, by a
 // ClusterRoleBinding or a RoleBinding, to a role that writes to every resource of every API group, and that the
-// kagent-tools ServiceAccount does not exist. kagent 1.1.0's chart installs kagent-tools 0.3.2 with exactly
+// kagent-tools ServiceAccount does not exist. kagent 1.1.1's chart installs kagent-tools 0.3.2 with exactly
 // such a ClusterRole unless install/values/kagent.yaml sets kagent-tools.enabled to false; drydock's agents use
 // none of its tools.
 func TestKagentServiceAccountsAreNotClusterAdmin(t *testing.T) {

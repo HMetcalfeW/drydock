@@ -35,7 +35,7 @@ const (
 	agentAPIVersion = "api.kagent.dev/v1alpha3"
 )
 
-// preReadyReasons are the reasons kagent v1.1.0 gives a Ready=False condition while an Agent has not built
+// preReadyReasons are the reasons kagent v1.1.1 gives a Ready=False condition while an Agent has not built
 // its golden snapshot: ActorTemplatePending (go/core/internal/controller/status.go:54), Blocked
 // (status.go:72, a failure at an earlier stage), ActorTemplateRetrying (golden_retry.go:21, :170),
 // ActorTemplateRejected (reconciler.go:435), ActorTemplateConflict (reconciler.go:450) and
@@ -130,7 +130,7 @@ type agentState struct {
 	Ready   bool
 	// NeverReady is true only on positive evidence that the Agent has not been Ready yet, and it is the one
 	// state a Ready deadline may act on: an Agent that was ever Ready may hold sessions that a delete would
-	// orphan. The evidence is status.latestSuccessfulRevision empty (kagent v1.1.0 sets it in the same write
+	// orphan. The evidence is status.latestSuccessfulRevision empty (kagent v1.1.1 sets it in the same write
 	// as Ready=True, go/core/internal/controller/status.go:57-58, and carries it into every later write,
 	// status.go:20 and :28) and either no status conditions at all (before kagent's first status write) or a
 	// Ready condition of status False with a reason in preReadyReasons. Any other shape (Ready Unknown, an

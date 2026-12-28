@@ -497,11 +497,11 @@ func TestOutputSchemaThroughGateway(t *testing.T) {
 		task := pollA2ATaskTerminal(ctx, t, httpClient, a2aURL, sent.Task.ID)
 		assertStructuredStats(t, before, readStats(t), wantSHA256)
 		assert.Equal(t, "TASK_STATE_FAILED", task.Status.State)
-		// kagent 1.1.0 builds with google.golang.org/adk v2.9.0, whose adka2a executor (server/adka2a/v2,
+		// Since 1.1.0 kagent builds with google.golang.org/adk v2.9.0, whose adka2a executor (server/adka2a/v2,
 		// processor.go defaultFailedTaskMessage and toTaskFailedUpdateEvent) sends a generic "agent run failed"
 		// as the failed status text unless ExecutorConfig.ExposeErrorDetails is set; kagent's go/adk/pkg/a2a
 		// executor.go does not set it. Through 1.0.1 (adk v2.6.0) the text carried the validation error, so
-		// "output_validation_failed" was readable here. 1.1.0 keeps the code out of the status message, whose part
+		// "output_validation_failed" was readable here. Now the code stays out of the status message, whose part
 		// carries only the adk_is_error_message marker, and out of the event metadata (adk_error_code is set
 		// only from an LLM error response). The MCP path never exposed it, and the cases below still assert that.
 		require.NotNil(t, task.Status.Message, "a failed task must carry a status message")

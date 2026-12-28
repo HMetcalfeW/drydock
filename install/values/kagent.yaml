@@ -14,7 +14,7 @@ ui:
 # roles.
 global:
   watchNamespaces: [kagent]
-# The kagent-tools server is off. kagent 1.1.0's chart installs it with a ClusterRole that grants every
+# The kagent-tools server is off. kagent 1.1.1's chart installs it with a ClusterRole that grants every
 # verb on every resource (rbac.readOnly defaults to false), so a compromised tool server would hold
 # cluster-admin. drydock's agents use none of its tools (kubectl, helm, istio and the like), and the
 # example agents that call it are off below. test/e2e/kagent_tools_test.go checks the cluster.
@@ -70,7 +70,7 @@ substrateWorkerPool:
       limits:
         cpu: "4"
         memory: 4Gi
-# kagent 1.1.0's installer turns on example agents whose tools can apply, delete and exec in the
+# kagent 1.1.1's installer turns on example agents whose tools can apply, delete and exec in the
 # cluster; drydock installs only its own agents.
 examples:
   enabled: false

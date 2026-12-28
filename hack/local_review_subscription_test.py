@@ -16,7 +16,7 @@ PREFIX = [
     "--include-partial-messages", "--strict-mcp-config", "--dangerously-skip-permissions",
 ]
 MODEL = ["--model", "claude-opus-5-6"]
-# kagent v1.1.0 adds both after the prefix: the snapshot flag always, --add-dir with the approval broker.
+# kagent v1.1.1 adds both after the prefix: the snapshot flag always, --add-dir with the approval broker.
 # The wrapper forwards the snapshot flag (always `off`) and drops --add-dir.
 SNAPSHOT = ["--system-prompt-snapshot", "off"]
 ADD_DIR = ["--add-dir", "/data/workspace"]
