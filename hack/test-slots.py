@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Runs a command while holding one of N slots, so at most N full test suites run at once on a
-workstation, across every worktree (make test wraps its Go test runs in it).
+workstation, across every worktree (make test, make test-unit and make test-hack wrap their Go test runs in it).
 
   hack/test-slots.py COMMAND [ARG...]
 
