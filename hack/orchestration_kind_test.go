@@ -1539,9 +1539,12 @@ esac`, "")
 			f := newKindFixture(t)
 			tmp := filepath.Join(f.rec, "tmp")
 			require.NoError(t, os.Mkdir(tmp, 0o700))
-			// The child keeps writing in the private directory, so the directory can go only once the child has.
-			const writing = `trap "$1" TERM; end=$(($(date +%s) + 60)); i=0; while [ "$(date +%s)" -lt "$end" ]; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done`
-			warmStubs(t, f, hangingWarm(writing, tc.onTerm), `echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+tc.make)
+			// The child keeps writing in the private directory, so the directory can go only once the child has. It counts
+			// its rounds, a minute's worth: TERM reaches its whole process group, so it would also end a date that the
+			// loop's condition runs, and the loop with it. make up ends only once both children have set their trap.
+			const writing = `trap "$1" TERM; echo "$$" >>"$REC/trapped"; i=0; while [ "$i" -lt 3000 ]; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done`
+			warmStubs(t, f, hangingWarm(writing, tc.onTerm),
+				`echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+awaitFile("trapped", 2)+tc.make)
 			res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
 			assertStopped(t, f)
