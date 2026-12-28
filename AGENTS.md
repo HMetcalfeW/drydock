@@ -67,9 +67,9 @@ Every shard but `main` fails unless each of its tests passed. The uninstall test
 runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
 is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the
 checks by hand should follow the same order; locally
-you normally run targeted tests instead (see below). CI only sets up Go
-and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
-run and a CI run use the same tools.
+you normally run targeted tests instead (see below). For the gates below, CI only sets up Go, expires cached
+test results and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a
+local run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (eleven tools)
@@ -107,12 +107,13 @@ Locally, run the tests for what you changed, not the whole suite: `go test ./hac
 script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every
 pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
 only when you really need the whole suite (a change to shared helpers such as `hack/lib.sh`, or the coverage
-gate). Its Go test runs (not the `tofu` and python steps before them) take one of four slots
-(`DRYDOCK_TEST_SLOTS` changes the number) under `${XDG_CACHE_HOME:-$HOME/.cache}/drydock/test-slots`, shared by
-every worktree, and print a line and wait while all are taken; the kernel frees a slot when its run and
-everything it started have exited, even after a SIGKILL (`hack/test-slots.py`). CI takes no slot. The ./hack
-tests run in parallel: a new test calls `t.Parallel()` first, unless it uses `t.Setenv`, changes the working
-directory, counts real clock time (a timeout measured in seconds) or touches state shared between tests.
+gate). The Go test runs of `make test`, `make test-unit` and `make test-hack` (not the `tofu` and python steps
+before them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
+`${XDG_CACHE_HOME:-$HOME/.cache}/drydock/test-slots`, shared by every worktree, and print a line and wait while
+all are taken; the kernel frees a slot when its run and everything it started have exited, even after a SIGKILL
+(`hack/test-slots.py`). CI takes no slot. The ./hack tests run in parallel: a new test calls `t.Parallel()`
+first, unless it uses `t.Setenv`, changes the working directory, counts real clock time (a timeout measured in
+seconds) or touches state shared between tests.
 
 With a cluster (Docker running):
 

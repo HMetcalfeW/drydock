@@ -954,6 +954,9 @@ func TestCIWorkflowNightlyTriggers(t *testing.T) {
 		for _, event := range []string{"push", "pull_request", "schedule", "workflow_dispatch"} {
 			assert.Contains(t, on, event, "ci must trigger on %s", event)
 		}
+		// With a filter here, a pull request it leaves out never gets the required checks and can't merge.
+		assert.Empty(t, on["pull_request"], "ci must run for every pull request, with no filter")
+		assert.Equal(t, map[string]any{"branches": []any{"main"}}, on["push"], "ci must run for every push to main")
 	})
 
 	t.Run("cron is a nightly off the hour", func(t *testing.T) {
