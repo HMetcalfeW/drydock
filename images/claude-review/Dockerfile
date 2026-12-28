@@ -1,5 +1,5 @@
 # Same upstream harness pin as images/claude-subscription.
-FROM ghcr.io/kagent-dev/kagent/claude-harness@sha256:555f9e9b36bb7d3640bbb8b87eb4e2bc40ee3dd2b51552fdbd4cc5de03e6a435
+FROM ghcr.io/kagent-dev/kagent/claude-harness@sha256:3a0ef45ebf6bff25b39f5463f106197b6ce9fac19a9371450b7c19b02d76ec9c
 
 USER root
 RUN mkdir -p /usr/local/sbin

@@ -253,8 +253,8 @@ bumped.
 - **The clone step holds the grant while it handles the repository's content.** A flaw in git there could
   reach every repository the token covers. One token and Secret for each repository narrows that to one.
 - **The egress gateway's log records the owner and name** of each cloned repository.
-- **A running agent can also reach `https://api.openai.com`** with kagent 1.1.0. drydock reaches its gateway
+- **A running agent can also reach `https://api.openai.com`** with kagent 1.1.1. drydock reaches its gateway
   through a model of provider type OpenAI, and kagent adds that provider's public host to the agent's network
   policy. No key is injected there, and drydock's agents have no shell. kagent has fixed this upstream
-  ([kagent-dev/kagent#3537](https://github.com/kagent-dev/kagent/pull/3537)); 1.1.0 does not have the fix.
+  ([kagent-dev/kagent#3537](https://github.com/kagent-dev/kagent/pull/3537)); 1.1.1 does not have the fix.
 - **Text in the repository can steer the agent.** A clean review is not an approval.

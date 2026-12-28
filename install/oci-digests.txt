@@ -3,9 +3,9 @@
 # moved the tag: find out why before you commit it (AGENTS.md, Versions).
 cr.agentgateway.dev/charts/agentgateway-crds:v1.8.1 sha256:52711651d4afe72d690bc2c500094054a0a63f665ccc85b50b76062487d4d408
 cr.agentgateway.dev/charts/agentgateway:v1.8.1 sha256:cd6f775d60e421c877823c51b4b07bfedefae35d5c62eee0a40431794ba4f03a
-ghcr.io/kagent-dev/kagent/controller:1.1.0 sha256:f08eed251c7d5a7fd4c5441575b776c7bd26a63a8989cabd2f003c4caee89ac4
-ghcr.io/kagent-dev/kagent/helm/kagent-crds:1.1.0 sha256:d181713f787ef50a0f76a6edcb0f205c3c6ea50ee7e1ae6162f74bb572f0547a
-ghcr.io/kagent-dev/kagent/helm/kagent:1.1.0 sha256:5fb0e75ce673aaf8d03cbe5b2b38e8c3ba13004fd7f9f07e820c649c57faca2e
+ghcr.io/kagent-dev/kagent/controller:1.1.1 sha256:3da84fec87b638a48eb85ca42486f39420285f1db09f47f02ddc347983428e17
+ghcr.io/kagent-dev/kagent/helm/kagent-crds:1.1.1 sha256:a0d04c8bec25cde5e1105d3cfa9dceedcbf146869a50a15da01761e12362c346
+ghcr.io/kagent-dev/kagent/helm/kagent:1.1.1 sha256:0dbdcf96ac630381b8760f1dac8619fa691f574757a5fdbb9fc7d2b295bfe351
 ghcr.io/kagent-dev/substrate/ate-idp-server:v1.1.0 sha256:437256c878c697233f75078475ac89860ddc2e440fa5857fdc9aba336a56b43d
 ghcr.io/kagent-dev/substrate/ateapi:v1.1.0 sha256:de3bd74b35256ea1e8217eca0b7e046bb3712ddbcafa55686ca7adcf5f192261
 ghcr.io/kagent-dev/substrate/atecontroller:v1.1.0 sha256:f94f665315804d17309b4126563b75122e53bb3b78ed324371162d4a4f524f3c

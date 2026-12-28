@@ -340,7 +340,7 @@ func TestResultPageFollowsLimit(t *testing.T) {
 }
 
 // The largest page_size with no max_bytes must be accepted at every default page an operator may set. kagent
-// v1.1.0 refuses a list_tasks whose budget gives each task under 256 bytes: the formula is the one that
+// v1.1.1 refuses a list_tasks whose budget gives each task under 256 bytes: the formula is the one that
 // test/gatewayreview/history_test.go mirrors.
 func TestLeastResultPageHoldsTheLargestPage(t *testing.T) {
 	t.Parallel()

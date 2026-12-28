@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # The store needs git. Base: kagent's golang-adk image, the one the golden actor clones with, so both ends run
 # one git. Its tag is KAGENT_VERSION of install/versions.env: bump the digest with it.
-FROM ghcr.io/kagent-dev/kagent/golang-adk@sha256:bc9914f741a06f21cd440f8f7ddbc32b9c5bb1978e27f1c8d80d6da69ac08a7e
+FROM ghcr.io/kagent-dev/kagent/golang-adk@sha256:6dbe1c41417233d03f1b69d8ce6dd386c7aeeef0b10a0ff657e9b37fe20c2c28
 COPY --from=build /out/snapshot-store /snapshot-store
 USER 65532:65532
 EXPOSE 8080 8443

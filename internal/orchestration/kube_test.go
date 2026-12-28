@@ -650,7 +650,7 @@ func TestAgentAPIContext(t *testing.T) {
 	assert.NotContains(t, err.Error(), "127.0.0.1")
 }
 
-// kagentFirstStatus is the status kagent v1.1.0 writes first for an Agent whose golden snapshot is not
+// kagentFirstStatus is the status kagent v1.1.1 writes first for an Agent whose golden snapshot is not
 // built yet (go/core/internal/controller/status.go:34-55): every condition set, Ready False with reason
 // ActorTemplatePending, no latestSuccessfulRevision. A failed build writes Ready False with a failure reason
 // (or Blocked) and the same absence.
