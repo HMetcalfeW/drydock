@@ -321,8 +321,11 @@ or lower its reasoning effort.
 
 A failed task whose `reply` names `MALFORMED_FUNCTION_CALL` had a model call whose tool arguments were not a JSON
 object. kagent ran none of the tool calls of that answer. If the text also names finish reason `length`, the model
-reached its output limit in the middle of the call, and the same two remedies apply. Otherwise the model wrote bad
-arguments: send the request again, or use another model.
+reached its output limit in the middle of the call, and the same two remedies apply. Rarely it filled its context
+window instead, which they do not fix. Without that reason, the model wrote bad arguments or the answer was cut
+short, for example [on Bedrock's Converse route](bedrock.md#errors). A client never resubmits on its own. The person
+decides between continuing the session and starting over, which is a new, separately billed run, and may choose
+another model.
 
 `summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, with or without
 `summary`. Without it the limit is 128 KiB by default
