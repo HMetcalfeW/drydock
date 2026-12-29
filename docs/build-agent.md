@@ -177,77 +177,55 @@ sha256 <the sha256 of the patch>
 -----END DRYDOCK PATCH-----
 ```
 
-That output is part of the task's transcript, which `get_task` without `summary` returns. A patch must be copied
-byte for byte, so fetch it with a program and do not have an assistant retype it. With `make orchestrator`
-running, from your drydock checkout:
+That output is part of the task's transcript. A patch must be copied byte for byte, so do not have an assistant
+retype it: [`drydock-patch-fetch`](../cmd/README.md#drydock-patch-fetch) copies it to your machine and checks it. It
+never applies it. With `make orchestrator` running, from your drydock checkout:
 
 ```sh
-umask 077
-out="$(mktemp -d)"
-.bin/jq -n --arg s '<session_id>' --arg t '<task_id>' \
-  '{jsonrpc: "2.0", id: 1, method: "tools/call",
-    params: {name: "get_task", arguments: {session_id: $s, task_id: $t, max_bytes: 1048576}}}' \
-  >"$out/request.json"
 hack/orchestrator.sh header |
-  .bin/jq -r '"header = \"Authorization: \(.Authorization)\""' |
-  curl -q -sS --fail --config - --noproxy localhost --cacert .kube/orchestration-ca.pem \
-    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    -H 'MCP-Protocol-Version: 2025-06-18' \
-    --data-binary "@$out/request.json" -o "$out/page.json" https://localhost:18443/mcp
-.bin/jq -j '
-  [ .result.structuredContent.items[]
-    | (.message, .artifact) | .parts[]?
-    | .data?.response?.result?
-    | if type == "array" then map(.text) | add else . end
-    | strings
-    | select(contains("-----BEGIN DRYDOCK PATCH-----\nbase "))
-  ] | last // empty' "$out/page.json" |
-  sed -n '/^-----BEGIN DRYDOCK PATCH-----$/,$p' >"$out/block"
+  DRYDOCK_GATEWAY_URL=https://localhost:18443 DRYDOCK_GATEWAY_CA="$PWD/.kube/orchestration-ca.pem" \
+  go run ./cmd/drydock-patch-fetch --session <session_id> --task <task_id> \
+    --commit <the commit you gave the run> --out change.patch
 ```
 
-The token goes to curl on standard input. It is never in an argument, a variable or a file.
+The token goes to the command on standard input. It is never in an argument, a variable or a file.
 
-Check what you got before you use it:
+The command writes `change.patch`, which must not exist yet, only when:
 
-```sh
-sed -n '1,4p' "$out/block" | cat -v                  # the frame's first four lines
-bytes=$(sed -n '3s/^bytes //p' "$out/block")
-tail -n +6 "$out/block" | head -c "$bytes" >"$out/change.patch"
-wc -c <"$out/change.patch"                           # must equal "bytes"
-shasum -a 256 "$out/change.patch"                    # must equal "sha256" (on Linux: sha256sum)
-echo "$out"
-```
+- the task has finished, and its shell tool printed exactly one patch;
+- the patch is against that commit, and its length and checksum match its frame;
+- it is `git diff` output from the first line to the last, with no symbolic link, submodule, rename or copy, and no
+  path outside the work tree or in `.git`.
 
-- `base` must be the commit that you sent.
-- **If the length or the checksum differs, do not apply the patch.**
-- If `block` is empty, the patch may be on a later page. `.bin/jq .result.structuredContent.next_item
-  "$out/page.json"` prints a number when there is one. Add `from_item: <number>` to `arguments` and fetch again.
-- If jq says `Cannot iterate over null`, the gateway refused the call. See
-  `.bin/jq '.error // .result.content' "$out/page.json"`.
+Otherwise it writes nothing and says which check failed. If the agent printed two different patches, ask it for one
+in a new run.
 
-A matching checksum shows that your copy is what the sandbox printed. It does not show that the patch is good:
-the sandbox can print anything. Results stay for [25 hours](orchestrator.md#cleanup) after the task's last
-event, and nowhere after that.
+A passing check shows that your copy is what the sandbox printed. It does not show that the patch is good: the
+sandbox can print anything. Results stay for [25 hours](orchestrator.md#cleanup) after the task's last event, and
+nowhere after that.
 
 ## Read it, then apply it
 
 Treat the patch as code from a stranger. Read all of it before you run anything.
 
 ```sh
-less "$out/change.patch"                             # less shows control characters; cat would act on them
-cd <your clone of the repository>
-git apply --stat --summary "$out/change.patch"       # which files, new modes, new links
-git worktree add --detach ../build-review <base>     # a fresh copy at the commit
-cd ../build-review
-git apply --check "$out/change.patch"
-git apply "$out/change.patch"
-git status
+less change.patch                                     # less shows control characters; cat would act on them
 ```
 
-Look hardest at files that run on your machine or in your CI: `Makefile`, scripts, `.github/workflows`, `go.mod`
-and `go.sum`, and `go:generate` lines. Look for removed or weakened tests, symbolic links (mode `120000`),
-submodules (mode `160000`) and build outputs that do not belong. Never pass `--unsafe-paths` to `git apply`.
-Commit and push yourself.
+`drydock-patch-fetch` prints the commands that apply the patch, for the top of your clone of the repository. They
+make a fresh worktree at the commit, so your own working copy stays as it is:
+
+```sh
+git worktree add --detach ../patch-<commit> <commit>
+cd ../patch-<commit>
+git apply --check '<path>/change.patch'
+git apply '<path>/change.patch'
+```
+
+It also lists the changed paths, and first those that can run code on your machine or in your CI, or steer a tool:
+the Makefile, scripts, `.github/workflows`, `go.mod` and `go.sum`, editor and agent settings, and tests. That list is
+a help, not a safety check. Look also for `go:generate` lines, removed or weakened tests, and build outputs that do
+not belong. Never pass `--unsafe-paths` to `git apply`. Commit and push yourself.
 
 ## Limits
 
@@ -267,8 +245,9 @@ sandbox reaches the inference gateway and the controller.
 
 - Your list replaces the default list. An entry is `https://` and a hostname: no port, path, wildcard or IP
   address.
-- **List public hostnames only.** The chart does not refuse a name inside the cluster, and such a name can open a
-  service that relies on the sandbox not reaching it, such as the store of [uploaded folders](local-folders.md).
+- **List public hostnames only.** The chart refuses names inside the cluster (`.svc`, `.local`, `.kagent` and the
+  like), because such a name could open a service that relies on the sandbox not reaching it, such as the store of
+  [uploaded folders](local-folders.md). It cannot know a name of yours that points into the cluster.
 - `GOPROXY` and `GOSUMDB` are fixed to the two Go hosts above. Adding another proxy to the list does not make Go
   use it.
 - **The memory and CPU limits are bookings on one worker.** With the defaults, two build sandboxes fill kind's
@@ -394,8 +373,8 @@ Not verified:
 
 - The chart's objects and admission rules together with the gateway on a cluster.
 - The `bedrock` and `anthropic` profiles with a build agent.
-- The steps and commands on this page, run as written. The commands under [Get the patch](#get-the-patch) were
-  written from the code and have never been run.
+- The steps and commands on this page, run as written. `drydock-patch-fetch` has its own tests
+  (`cmd/drydock-patch-fetch` and `internal/patch`), against a stand-in for the gateway.
 - A second message in a session that builds on the files of the first.
 - What happens to a command that passes its time limit, to a sandbox that runs out of memory, and to a build when
   the worker is full.
