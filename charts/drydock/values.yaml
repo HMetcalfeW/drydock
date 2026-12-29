@@ -94,6 +94,7 @@ build:
   maxPatchKiB: 24
   # The origins a build sandbox may connect to, to fetch dependencies, 1 to 16 of them, each https:// and a
   # hostname. No credential goes with any of them. Whatever an origin accepts, the sandbox can send to it.
+  # Names inside the cluster, such as a service and its namespace, are refused.
   egressOrigins:
     - https://proxy.golang.org
     - https://sum.golang.org

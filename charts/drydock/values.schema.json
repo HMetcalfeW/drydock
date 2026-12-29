@@ -75,7 +75,8 @@
           "items": {
             "type": "string",
             "maxLength": 261,
-            "pattern": "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+            "pattern": "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])$",
+            "not": { "pattern": "\\.(svc|local|internal|localhost|cluster|kagent|default)$" }
           }
         }
       },

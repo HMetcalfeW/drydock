@@ -44,9 +44,10 @@ const (
     message: "spec.egressPolicyRefs must be exactly [{name: drydock-build}] on a build Agent and absent on every other"
   - expression: >-
       request.operation == 'DELETE' || !variables.isBuild ||
-      !has(object.spec.workspace) || !has(object.spec.workspace.repositories) ||
-      object.spec.workspace.repositories.all(r,
-        has(r.url) && r.url.startsWith('https://github.com/') && !has(r.credentialRef))
+      (has(object.spec.workspace) && has(object.spec.workspace.repositories) &&
+       size(object.spec.workspace.repositories) == 1 &&
+       object.spec.workspace.repositories.all(r,
+         has(r.url) && r.url.startsWith('https://github.com/') && !has(r.credentialRef)))
     message: "a build Agent takes one public github.com repository: no credentialRef and no snapshot address"
 `
 )
@@ -269,8 +270,11 @@ func judge(t *testing.T, policy object, agent object) string {
 		case strings.HasPrefix(message, "a build Agent takes one public"):
 			found(expr, `\|\| !variables\.(isBuild) \|\|`)
 			passes = true
-			if !isBuild {
+			if !isBuild || (spec["workspace"] == nil && strings.Contains(expr, "|| !has(object.spec.workspace) ||")) {
 				break
+			}
+			if strings.Contains(expr, "size(object.spec.workspace.repositories) == 1 &&") {
+				passes = len(repos) == 1
 			}
 			for _, r := range repos {
 				if m := regexp.MustCompile(`r\.url\.startsWith\('([^']+)'\)`).FindStringSubmatch(expr); m != nil {
@@ -332,7 +336,6 @@ func TestBuildAdmission(t *testing.T) {
 	}{
 		{"a build run at a 40-hex ref", run(), ""},
 		{"a build run at a 64-hex ref", run(repositories(repo(public, strings.Repeat("a", 64)))), ""},
-		{"a build run with no repository, which the filter refuses", runAgent("build", buildName, withEntry), ""},
 		{"a review run on kagent-default", plain("review", "kagent-default"), ""},
 		{"a review run at another level on kagent-default", plain("review.high", "kagent-default"), ""},
 		{"a sample run on a snapshot address", plain("sample", "kagent-default", repositories(repo(snapshot, commit))), ""},
@@ -350,6 +353,9 @@ func TestBuildAdmission(t *testing.T) {
 		{"a build run with another policy", run(egressRefs(entry("claude-subscription"))), egress},
 		{"a build run with a group on the entry", run(egressRefs(entry(buildName, "group", "api.kagent.dev"))), egress},
 		{"a build run with a kind on the entry", run(egressRefs(entry(buildName, "kind", "ConfigMap"))), egress},
+		{"a build run with no repository", runAgent("build", buildName, withEntry), publicOnly},
+		{"a build run with a workspace that lists nothing", run(specField("workspace", object{})), publicOnly},
+		{"a build run with an empty repository list", run(repositories()), publicOnly},
 		{"a build run on a listed private repository", run(repositories(listedRepo)), publicOnly},
 		{"a build run on a snapshot address", run(repositories(repo(snapshot, commit))), publicOnly},
 		{"a build run with a credentialProvider", run(repositories(object{"url": public, "ref": commit, "credentialProvider": "x"})), workspace},
@@ -451,6 +457,8 @@ func TestBuildAdmission(t *testing.T) {
 		{"an egress entry on any agent", buildEgressRule, ": !has(object.spec.egressPolicyRefs))", ": true)", "a sample template with the build entry"},
 		{"any repository url", buildRepoRule, publicPrefix + " &&", "", "a build run on a snapshot address"},
 		{"a credential on a build run", buildRepoRule, "&& !has(r.credentialRef)", "", "a build run on a listed private repository"},
+		{"no count of the repositories", buildRepoRule, "size(object.spec.workspace.repositories) == 1 &&", "", "a build run with an empty repository list"},
+		{"a build run without a workspace", buildRepoRule, "!variables.isBuild ||", "!variables.isBuild || !has(object.spec.workspace) ||", "a build run with no repository"},
 	} {
 		t.Run("mutation: "+m.name, func(t *testing.T) {
 			t.Parallel()
@@ -614,6 +622,21 @@ func TestBuildObjects(t *testing.T) {
 				memory: "30720Mi", cpu: "16000m", timeout: "7200000", patch: "24",
 				destinations: []any{object{"origin": "https://a-1.example.test"}},
 			},
+			{
+				// The six shipped origins, an internationalised top-level domain, and names the schema refuses
+				// only as a top-level domain.
+				name: "public origins",
+				values: "build:\n  egressOrigins: [\"https://proxy.golang.org\", \"https://sum.golang.org\", \"https://github.com\", " +
+					"\"https://release-assets.githubusercontent.com\", \"https://dl.k8s.io\", \"https://get.helm.sh\", " +
+					"\"https://example.xn--p1ai\", \"https://svc.internal.example.com\"]",
+				memory: "2000Mi", cpu: "2000m", timeout: "1200000", patch: "24",
+				destinations: []any{
+					object{"origin": "https://proxy.golang.org"}, object{"origin": "https://sum.golang.org"},
+					object{"origin": "https://github.com"}, object{"origin": "https://release-assets.githubusercontent.com"},
+					object{"origin": "https://dl.k8s.io"}, object{"origin": "https://get.helm.sh"},
+					object{"origin": "https://example.xn--p1ai"}, object{"origin": "https://svc.internal.example.com"},
+				},
+			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
@@ -728,6 +751,16 @@ func TestBuildRejections(t *testing.T) {
 		{"a single label origin", origins("https://localhost"), "/build/egressOrigins/0"},
 		{"an origin with user info", origins("https://user@github.com"), "/build/egressOrigins/0"},
 		{"an origin over 261 characters", origins("https://" + strings.Repeat(strings.Repeat("a", 60)+".", 5) + "test"), "/build/egressOrigins/0"},
+		// Names inside the cluster: the snapshot store asks the egress gateway for no credential.
+		{"a service of the cluster", origins("https://drydock-snapshots.kagent.svc"), "/build/egressOrigins/0"},
+		{"a service's full name", origins("https://drydock-snapshots.kagent.svc.cluster.local"), "/build/egressOrigins/0"},
+		{"a service and its namespace", origins("https://drydock-snapshots.kagent"), "/build/egressOrigins/0"},
+		{"the API server and its namespace", origins("https://kubernetes.default"), "/build/egressOrigins/0"},
+		{"a namespace with a hyphen", origins("https://x.ate-system"), "/build/egressOrigins/0"},
+		{"the cloud's metadata name", origins("https://metadata.google.internal"), "/build/egressOrigins/0"},
+		{"a name under localhost", origins("https://x.localhost"), "/build/egressOrigins/0"},
+		{"a name under cluster", origins("https://x.cluster"), "/build/egressOrigins/0"},
+		{"a top-level domain of one letter", origins("https://example.c"), "/build/egressOrigins/0"},
 		{"an image by tag", limit("image", "registry.test:5000/x:latest"), "/build/image"},
 		{"an image with a short digest", limit("image", "registry.test:5000/x@sha256:"+digest[:63]), "/build/image"},
 		{"a null image", "build:\n  image: null", "/build/image"},
