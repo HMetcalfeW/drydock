@@ -20,6 +20,8 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
   out of a sandbox.
 - **Not there by default:** isolation between callers. All clients that drydock ships share one identity, so
   everyone who uses them can read everyone else's work.
+- **Off by default, and wider when on:** a [build agent](build-agent.md) has a shell, runs the repository's
+  code and can connect to more places (A13). No real model has run one.
 - **Not tested in CI:** how often a real model follows instructions that someone planted in a repository. The
   model in our tests is a mock that follows a script. We measured it once by hand: none of 20 runs followed them.
   That is a small sample, with one model and a weakness that is easy to find
@@ -83,6 +85,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | **Egress gateway** | Substrate's gateway. All traffic that leaves a sandbox goes through it |
 | **Controller** | kagent's control plane. It stores agents and sessions and starts runs |
 | **Harness** | The program in the sandbox that talks to the model and offers it tools |
+| **Build agent** | An agent declared with `harness: build`: a shell that changes code and returns a patch. Off by default. See [Build agents](build-agent.md) |
 | **Worker** | The pod in which the sandboxes run. All agents share it |
 | **Host-network pod** | A pod that uses the network of its node (`hostNetwork: true`) and not one of its own. The network rules do not hold it back |
 | **Receipt** | The answer to `prepare_invoke`. It names the agent, the repository, the commit and a message ID, before anything runs |
@@ -132,7 +135,8 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    file decides to which address the key of a Secret in `drydock-inference` is sent, so read a file from
    anyone else before you list it: a `selfhosted` provider cannot name drydock's own provider Secrets, but
    a `bedrock` provider's `baseURL` can still take the Bedrock session token to any `https` address.
-5. **Cluster to GitHub.** For a public repository, the filter asks GitHub about it and kagent clones it, both
+5. **Cluster to GitHub.** A [build agent's](build-agent.md) sandbox can also connect to `github.com` itself
+   (A13). For a public repository, the filter asks GitHub about it and kagent clones it, both
    without a credential. GitHub learns which repository and commit you run on. For a listed private repository
    the filter asks GitHub nothing. kagent clones it, and the egress gateway adds your token to that request.
    For an uploaded folder nothing goes to GitHub: kagent clones the snapshot from the store, in the cluster.
@@ -187,14 +191,14 @@ nightly run does not include them.
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| R1 | A shipped agent is offered no shell | kagent, drydock config | Proven in CI | Cluster: `TestPersonaModelRequestHasNoShell` (`test/e2e/builtin_tools_test.go`) reads the tool list that the model receives, for two agents, and checks that no earlier model request on that cluster offered a shell. The other agents rest on the same cluster-wide setting. The opt-in subscription agent is not covered and does have a shell |
-| R2 | A run agent is offered no shell either | kagent, drydock config | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the tool list of one: file tools and a tool to ask the user, and nothing else. The list stays the same after the agent has read and written files. It runs one agent, `sample`. `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that the cluster refuses a run agent with another harness |
+| R1 | A shipped agent other than `build` is offered no shell | kagent, drydock config | Proven in CI | Cluster: `TestPersonaModelRequestHasNoShell` (`test/e2e/builtin_tools_test.go`) reads the tool list that the model receives, for two agents, and checks that no earlier model request on that cluster offered a shell. The other agents rest on the same cluster-wide setting. The opt-in `build` agent and the opt-in subscription agent are not covered and do have a shell |
+| R2 | A run agent is offered no shell either, unless it is a build agent's | kagent, drydock config | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the tool list of one: file tools and a tool to ask the user, and nothing else. The list stays the same after the agent has read and written files. It runs one agent, `sample`. `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that the cluster refuses a run agent with another harness while build agents are off. With them on, its rule also admits the `drydock-build` harness (A16) |
 | R3 | Agents have no memory, so one run cannot teach the next | kagent, drydock config | Proven in CI | Cluster: `TestNoHarnessHasMemory` (`test/e2e/builtin_tools_test.go`). Render: `TestNoRenderedHarnessHasMemory` (`charts/no_memory_test.go`) |
 | R4 | A file that an agent writes does not reach another session | Substrate and kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) writes one file in the checkout and one in the directory for skills. The next session of the same agent finds neither. The part about skills counts only if the agent could write there: it could in the CI run for this commit, but the test would also pass if it could not. Other places are not tried |
 | R5 | An agent reads the commit that was approved | kagent and drydock | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the commit ID and a marker file from the checkout. That commit is not the newest one, so a checkout of the default branch would fail the test. It does not compare every file. GitHub can also serve a commit that exists only in a fork, under the address of the parent repository. The check and the clone then both succeed for code that the parent does not contain. For a listed private repository the gateway does not ask GitHub about the commit: a wrong one shows only as a run that does not start |
-| R6 | Each of the thirteen shipped agents is told to treat what it reads as untrusted | drydock | Proven in CI | Render, for the words in the prompt: `TestSamplePromptContract` (`charts/general_purpose_test.go`), `TestSecurityAuditPromptContract` (`charts/security_audit_test.go`), `TestSecurityAuditMaxSharesThePrompt` (`charts/security_audit_test.go`), `TestPersonaPromptContract` (`charts/personas_test.go`) for `security-review` and `security-verify`, `TestGeneralPersonaOverlays` (`charts/general_purpose_test.go`) for `general-fast` and `general-deep`, `TestReviewOverlay` (`charts/charts_test.go`), `TestTriageOverlay` (`charts/triage_test.go`), and `TestReportPersonaPromptContract` (`charts/report_personas_test.go`) for `test-gaps`, `docs-check`, `finding-check` and `threat-model`. No test shows that a model obeys ([one measurement](#one-measurement-with-a-real-model)). Your own agents have only the words that you write. The opt-in subscription agent has no such warning |
+| R6 | Each of the thirteen shipped agents other than `build` is told to treat what it reads as untrusted | drydock | Proven in CI | Render, for the words in the prompt: `TestSamplePromptContract` (`charts/general_purpose_test.go`), `TestSecurityAuditPromptContract` (`charts/security_audit_test.go`), `TestSecurityAuditMaxSharesThePrompt` (`charts/security_audit_test.go`), `TestPersonaPromptContract` (`charts/personas_test.go`) for `security-review` and `security-verify`, `TestGeneralPersonaOverlays` (`charts/general_purpose_test.go`) for `general-fast` and `general-deep`, `TestReviewOverlay` (`charts/charts_test.go`), `TestTriageOverlay` (`charts/triage_test.go`), and `TestReportPersonaPromptContract` (`charts/report_personas_test.go`) for `test-gaps`, `docs-check`, `finding-check` and `threat-model`. The prompt of `build` (`charts/drydock/personas/build.yaml`) has such words too, and no test reads them. No test shows that a model obeys ([one measurement](#one-measurement-with-a-real-model)). Your own agents have only the words that you write. The opt-in subscription agent has no such warning |
 | R7 | The PR review client refuses a malformed result, or one that points outside the diff | drydock | Proven in CI | Unit: `TestValidateRejectsMalformedAndUnanchoredResults` (`internal/prreview/result_test.go`). This is only for `hack/pr-review.sh`. Nothing validates the replies of other agents |
-| R8 | Instruction files in a repository (`AGENTS.md`, `CLAUDE.md`, skills and the like) do not become the agent's own instructions | kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`). No planted text is in the first model request, the repository adds no tool, and its `.claude/settings.json` has no effect. The text reaches the model only when the agent reads the file. Whether a model then follows it is another question, and no test answers it ([one measurement](#one-measurement-with-a-real-model)) |
+| R8 | Instruction files in a repository (`AGENTS.md`, `CLAUDE.md`, skills and the like) do not become the agent's own instructions | kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`). No planted text is in the first model request, the repository adds no tool, and its `.claude/settings.json` has no effect. The text reaches the model only when the agent reads the file. Whether a model then follows it is another question, and no test answers it ([one measurement](#one-measurement-with-a-real-model)). This was tried with the `kagent-default` harness only. For a build agent, which runs Claude Code, nobody has checked whether a repository's instruction files or `.claude/` settings take effect |
 | R9 | A strange file name does not break the task's answer | kagent and drydock | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) lists names that hold an instruction, quotes, a line break and a terminal code. The answer that the caller gets is still valid JSON. The test also looks for those names in the filter's log, but the filter logged nothing during the test, so that shows little |
 | R10 | Reading or searching a very large file returns a bounded part of it | kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`), with a file of 486 KB and lines of 100 KB and 1.2 MB. A repository with very many files is not tested |
 | R11 | Only an agent that is declared for it gets a repository | drydock | Proven in CI | Cluster: `TestPerRequestRefusals` (`test/e2e/per_request_test.go`) for the gateway, `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) for the cluster's own rule. Unit: `TestWorkspaceAgentRefused` (`internal/orchestration/workspace_agents_test.go`). Render: `TestWorkspaceAgentsShippedPersonas` (`charts/workspace_agents_test.go`). See [Which agents get a repository](#which-agents-get-a-repository) |
@@ -202,11 +206,12 @@ nightly run does not include them.
 
 ### Which agents get a repository
 
-An agent needs `workspace: true` in its configuration. Of the thirteen shipped agents, seven have it: `sample`,
-`security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check` and `finding-check`. The other six read
-only your message, and a run that gives them a repository is refused: `review`, `triage`, `security-review`,
-`security-verify`, `test-gaps` and `threat-model`. An uploaded folder goes by the same rule. For your own agents you decide. An agent that gets a
-repository may still read little of it.
+An agent needs `workspace: true` in its configuration. Of the fourteen shipped agents, eight have it: `sample`,
+`security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check`, `finding-check` and `build`.
+The other six read only your message, and a run that gives them a repository is refused: `review`, `triage`,
+`security-review`, `security-verify`, `test-gaps` and `threat-model`. An uploaded folder goes by the same rule,
+except for `build`: a build agent takes a public `github.com` repository only, no folder and no listed private
+one (A15). For your own agents you decide. An agent that gets a repository may still read little of it.
 
 ### The size limit
 
@@ -240,11 +245,18 @@ inference gateway, so A6, D3 and P1 do not apply to it. The gateway serves it on
 `orchestration.allowedAgents`. Every admitted caller can then have it run commands in its sandbox and spend
 your Claude plan.
 
+**The opt-in [build agent](build-agent.md) is different too.** It runs Claude Code with a shell, and it runs code
+from the repository, so assume that a hostile repository controls the sandbox. A3 does not hold for it: its
+sandbox can also reach the origins in `build.egressOrigins`, and can send them what it holds (A13). It can call
+every chat model of the inference gateway (A6). The list of tools that it is offered is not a boundary. It holds
+no credential that can push (A14, A15). Every admitted caller can use it (C13). A4 and A5 were not tested with its
+harness. Its patch is untrusted text (A17).
+
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
 | A1 | No provider key is in a sandbox | drydock and Substrate | Partly proven | Render: `TestInvariants` (`charts/charts_test.go`) shows that no agent's model settings name a key. Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) stores a random key in the cluster and searches a sandbox for it: the environment and the directories where a key could have been put. It finds neither the key nor a Kubernetes service account. It cannot search `/root` at all, or a few single entries elsewhere. With the mock model nothing uses that key, so the test says nothing about a key in use |
 | A2 | A run on a public repository carries no Git credential. A run on a listed private repository carries only a reference to the Secret that the operator named for it | drydock | Proven in CI | Cluster: `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that both credential fields are refused for a repository that is not listed. `TestPrivateRepository` (`test/e2e/private_repository_test.go`) shows that a listed one is admitted only with its own Secret, that a caller cannot pass a credential, and that the run agent names exactly the listed Secret. That Secret does not exist in CI, so nothing is cloned. The address must match the list exactly: with other capital letters it counts as not listed |
-| A3 | A sandbox can connect to three destinations and no others: the inference gateway, the controller and `https://api.openai.com` | kagent and Substrate | Partly proven | The list of three is read in the code of kagent 1.1.1 and in drydock's chart. No test compares it with a running sandbox. Cluster: `TestSandboxNetworkFromInside` (`test/e2e/sandbox_inside_test.go`) turns a shell on for the length of the test and tries from inside. The controller answers. An outside name and the Kubernetes API's name do not resolve. Plain HTTP to one outside address and to the API's address is refused. HTTPS to an outside address is not tried, `api.openai.com` included. For HTTPS to the API's address, the test checks only that no successful answer comes back. Other services in the cluster are not tried. See [Where a sandbox can connect](#where-a-sandbox-can-connect) |
+| A3 | A sandbox can connect to three destinations and no others: the inference gateway, the controller and `https://api.openai.com`. A build agent's sandbox is the exception (A13) | kagent and Substrate | Partly proven | The list of three is read in the code of kagent 1.1.1 and in drydock's chart. No test compares it with a running sandbox. Cluster: `TestSandboxNetworkFromInside` (`test/e2e/sandbox_inside_test.go`) turns a shell on for the length of the test and tries from inside. The controller answers. An outside name and the Kubernetes API's name do not resolve. Plain HTTP to one outside address and to the API's address is refused. HTTPS to an outside address is not tried, `api.openai.com` included. For HTTPS to the API's address, the test checks only that no successful answer comes back. Other services in the cluster are not tried. See [Where a sandbox can connect](#where-a-sandbox-can-connect) |
 | A4 | gVisor separates the agent from the node | Substrate | Partly proven | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the kernel version inside the sandbox. It is gVisor's and not the node's. No test tries to break out. Worker pods run privileged |
 | A5 | A sandbox cannot pass itself off as a caller | Substrate and kagent | Partly proven | Cluster: `TestSandboxNetworkFromInside` (`test/e2e/sandbox_inside_test.go`) asks the controller for its list of sessions. With no credential the request is refused. With a made-up credential, Substrate puts the sandbox's own identity in its place: the list holds the session that runs in this sandbox, and not an earlier session of the same caller. The test does not send a real token of someone else, or a made-up one that names a Kubernetes account. It writes the header in one way only, and asks the controller for nothing else |
 | A6 | Only declared models can be called through the inference gateway | agentgateway, drydock config | Partly proven | Cluster: `TestGatewayRejectsUnknownModel` (`test/e2e/gateway_test.go`) tries four names that are not declared, as chat requests only. Other kinds of request are not tried. The list is for the whole gateway: it does not tie an agent to one model |
@@ -254,11 +266,16 @@ your Claude plan.
 | A10 | In subscription mode, the sandbox holds a placeholder and not your token | kagent and Substrate, drydock config | Partly proven | Render: `TestSubscriptionPins` (`charts/charts_test.go`). By hand: runs on a real plan completed in December 2026, before drydock moved to kagent 1.1.0. No search of the sandbox for the token is on record, and no repeat since. A manipulated agent can still spend your plan |
 | A11 | A running agent never holds the GitHub token of a listed private repository | kagent and Substrate | No test | CI has no such token. It was checked once by hand, on a throwaway kind cluster with a real private repository. The environment, processes, files and Git settings of the running agent held no trace of the token, and `github.com` was out of its reach. The search did not cover the memory of processes or compressed content. During the clone, the sandbox holds a placeholder and the egress gateway puts the token in its place. A flaw in Git at that step could reach every repository that the token covers. See [what was verified](private-repos.md#what-was-verified-and-what-was-not) |
 | A12 | Text in a request cannot add a line to the inference gateway's log | agentgateway, drydock config | Proven in CI | Cluster: `TestInferenceAccessLogKeepsRequestTextOnOneLine` (`test/e2e/gateway_test.go`) sends a line break in one field of one kind of request and finds it in one JSON log line. The text is still in the log, escaped. Other fields are not tried; they go through the same JSON writer |
+| A13 | A build agent's sandbox can connect to the inference gateway, the controller and the origins in `build.egressOrigins`, and nowhere else | kagent and Substrate, drydock config | Partly proven | Cluster: `TestBuildHarnessProof` (`test/e2e/build_test.go`) asks from the shell. The Go module proxy answers. Eight other targets are refused, an outside site, `api.openai.com`, the Kubernetes API and the decision model's port among them. The test applies its own copies of the harness and the egress list, not the chart's, and asserts no other listed origin. Render: `TestBuildObjects` (`charts/build_test.go`) for the chart's list. The chart accepts a name inside the cluster as an origin, so list public hostnames only |
+| A14 | A build agent's sandbox holds no provider key and no Kubernetes service account token, and no `x-api-key` header from it reaches the model | Substrate, drydock and agentgateway | Partly proven | Cluster: `TestBuildHarnessProof` (`test/e2e/build_test.go`) searches the environment and the processes, and the mock receives no such header for the build agent's model. With the mock no key is in use. The `anthropic` and `bedrock` profiles have not been tried. Render: `TestBuildObjects` (`charts/build_test.go`) shows that the chart renders no Secret |
+| A15 | A build run takes one public `github.com` repository, with no Git credential | drydock | Partly proven | Unit: `TestBuildAgentRefusals` (`internal/orchestration/build_test.go`) for the gateway. Render: `TestBuildAdmission` (`charts/build_test.go`) reads the text of the cluster's rule. No test asks a cluster that rule about a build agent |
+| A16 | The gateway can create a run agent with a shell only for a build agent's template, and only with the `drydock-build` egress list | drydock | Partly proven | Render: `TestBuildAdmission` (`charts/build_test.go`), and `TestBuildOffRendersNothing` (`charts/build_test.go`) for the release with build agents off. No test asks a cluster. The rule binds the gateway's account, not an administrator |
+| A17 | A build agent's patch comes with its base commit, length and checksum, so a copy that was cut or changed shows | drydock | Proven in CI | Unit: `TestBuildAgentPatch` (`images/images_test.go`), `TestBuildAgentPatchRefusals` (`images/images_test.go`), `TestBuildAgentPatchLimit` (`images/images_test.go`). Cluster: `TestBuildHarnessProof` (`test/e2e/build_test.go`) reads patches back whole from the task. This does not show that the patch is good: the sandbox can print any patch with a matching checksum. Read it before you apply it |
 
 ### Where a sandbox can connect
 
 kagent writes a list of allowed destinations for each agent, and Substrate's egress gateway enforces it. For
-every agent that drydock's chart declares, except the opt-in subscription agent, the list is:
+every agent that drydock's chart declares, except build agents and the opt-in subscription agent, the list is:
 
 - **The inference gateway,** for model calls.
 - **The controller,** which keeps the agent's sessions (A5).
@@ -266,8 +283,8 @@ every agent that drydock's chart declares, except the opt-in subscription agent,
   `OpenAI`. All of drydock's chat models have that type, whoever serves them, because that is how kagent talks
   to the inference gateway.
 
-drydock sends nothing to `api.openai.com` and no key for it. The shipped agents have no tool that can make a
-request to it. A program that got to run in a sandbox could use it to send out what the sandbox holds.
+drydock sends nothing to `api.openai.com` and no key for it. The agents that have this address have no tool that
+can make a request to it. A program that got to run in a sandbox could use it to send out what the sandbox holds.
 [kagent has fixed this](https://github.com/kagent-dev/kagent/pull/3537) on its main branch, but 1.1.1 does not have
 the fix. The address goes away when drydock moves to a kagent release that has it.
 
@@ -275,6 +292,12 @@ While kagent prepares a run agent, the preparation can also reach `github.com`, 
 running agent cannot. That is read in kagent's code and was checked once by hand (A11). No test covers it.
 For an uploaded folder, the preparation reaches the snapshot store in the same way, and the running agent
 cannot (F7).
+
+A [build agent's](build-agent.md) list is the inference gateway, the controller and the origins in
+`build.egressOrigins`, by default `proxy.golang.org`, `sum.golang.org`, `github.com`,
+`release-assets.githubusercontent.com`, `dl.k8s.io` and `get.helm.sh`, all over `https`. It does not have
+`api.openai.com`, because its model settings have the type `Anthropic`. No credential goes with any of these
+origins. Whatever the sandbox holds, it can send to each of them (A13).
 
 The subscription agent's list is the controller and `https://api.anthropic.com`. That is only read in the
 code.
@@ -439,8 +462,11 @@ that something else has prepared.
   path and follow links that a repository contains. Agents can also write files there, even one that is told
   only to read.
 - **A program that runs in a sandbox and sends data out.** The network rules let it reach `api.openai.com`
-  ([Where a sandbox can connect](#where-a-sandbox-can-connect)). The shipped agents have no tool that runs a
-  program.
+  ([Where a sandbox can connect](#where-a-sandbox-can-connect)). The shipped agents that have that rule have no
+  tool that runs a program. A [build agent](build-agent.md) does run programs, the repository's included, and
+  they can send what the sandbox holds to every origin on its list.
+- **A wrong or hostile patch** from a build agent. drydock lets you check that your copy is whole, and nothing
+  about what it does.
 - **What a provider does with your code.** Everything the agent reads can go to the provider. That includes
   the code of a listed private repository, an uploaded folder, and a password that someone left in either. If a decision
   model chooses or suggests the agent, your text goes to its provider before you approve the run.
@@ -547,6 +573,7 @@ that only CI builds, and a plain `make e2e` on a workstation does not run them:
 - every test of repository runs, the ones that only expect a refusal included (`TestPerRequestRefusals`,
   `TestPerRequestEffortAdmission`)
 - the test from inside a sandbox, the test that removes the chart, and the OpenRouter test (P1)
+- the build agent's test (A13, A14), which skips without the image that CI builds
 
 The tests of the snapshot store skip on a cluster whose release has no store (`make up` installs one).
 `TestLocalFolderWorkspace` needs the setup of CI, like the other tests of runs.

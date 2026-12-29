@@ -137,7 +137,8 @@ If an assistant runs these commands for you, have it ask you before every `--sen
 
 Ask your assistant to run an agent on that workspace. It works like a
 [run on a repository](orchestrator.md#run-an-agent-on-one-repository-workspace): the same
-[agents](orchestrator.md#what-can-take-a-workspace), `prepare_invoke`, then your approval of `invoke_agent`
+[agents](orchestrator.md#what-can-take-a-workspace), except that a [build agent](build-agent.md) takes no
+folder, `prepare_invoke`, then your approval of `invoke_agent`
 ([require it](orchestrator.md#require-approval-for-invocation)), then `get_task`.
 
 ```json
@@ -155,8 +156,7 @@ in 4 KiB blocks on disk):
  "model":"deepseek-v4-1-flash","provider":"openrouter","run_agent":"dd-run-<20 hex>"}
 ```
 
-A workspace from `--send` takes its `commit`, never a `ref`. The run has no shell and no memory, like every
-repository run.
+A workspace from `--send` takes its `commit`, never a `ref`. The run has no shell and no memory.
 
 ## What goes in
 

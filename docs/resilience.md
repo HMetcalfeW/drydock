@@ -53,6 +53,9 @@ text, and the provider's own message is not.
 The opt-in [subscription mode](subscription.md) does not go through the inference gateway. Its harness has
 retries of its own, and nothing on this page about the gateway applies to it.
 
+A [build agent](build-agent.md) does go through the inference gateway, but it runs Claude Code and not
+`kagent-default`. The tries above are not its tries, and drydock has not measured them.
+
 ### The recommended setting
 
 For a deployment that meets rate limits:

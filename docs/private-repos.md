@@ -2,7 +2,8 @@
 
 An opt-in way to run an agent on a private `github.com` repository. The operator lists the repository and
 the name of a Secret, and an agent that takes a [workspace](orchestrator.md#run-an-agent-on-one-repository-workspace)
-can then run on that repository at a full commit. A caller never names or sees a credential. Only the
+can then run on that repository at a full commit. A [build agent](build-agent.md) cannot: it takes a public
+repository only. A caller never names or sees a credential. Only the
 listed repositories open up. The list is empty by default, and then nothing here applies.
 
 The repository's code goes to the model provider of the agent you run. Read
@@ -255,6 +256,6 @@ bumped.
 - **The egress gateway's log records the owner and name** of each cloned repository.
 - **A running agent can also reach `https://api.openai.com`** with kagent 1.1.1. drydock reaches its gateway
   through a model of provider type OpenAI, and kagent adds that provider's public host to the agent's network
-  policy. No key is injected there, and drydock's agents have no shell. kagent has fixed this upstream
+  policy. No key is injected there, and no agent that can run on a private repository has a shell. kagent has fixed this upstream
   ([kagent-dev/kagent#3537](https://github.com/kagent-dev/kagent/pull/3537)); 1.1.1 does not have the fix.
 - **Text in the repository can steer the agent.** A clean review is not an approval.
