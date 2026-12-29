@@ -1374,8 +1374,8 @@ func TestInstallKagentRequiresCLI(t *testing.T) {
 // --- hack/check-versions.sh -------------------------------------------------------------------
 
 const (
-	goModOK      = "module example.com/m\n\ngo 1.27.4\n"
-	dockerfileOK = "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\nFROM scratch\n"
+	goModOK      = "module example.com/m\n\ngo 1.27.5\n"
+	dockerfileOK = "FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:abc AS build\nFROM scratch\n"
 	versionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
 		"    kind = {\n      source  = \"tehcyx/kind\"\n      version = \"0.13.0\"\n    }\n  }\n}\n"
 	awsVersionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
@@ -1404,7 +1404,7 @@ func TestCheckVersions(t *testing.T) {
 		wantStderr []string
 	}{
 		{name: "all consistent", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK, wantStderr: []string{"versions consistent"}},
-		{name: "plain tag form", goMod: goModOK, dockerfile: "FROM golang:1.27.4 AS b\n", tf: versionsTFOK},
+		{name: "plain tag form", goMod: goModOK, dockerfile: "FROM golang:1.27.5 AS b\n", tf: versionsTFOK},
 		{
 			name: "go.mod differs", goMod: "module m\n\ngo 1.26.0\n", dockerfile: dockerfileOK, tf: versionsTFOK,
 			wantCode: 1, wantStderr: []string{"go.mod has go '1.26.0'", "1 version mismatch"},
@@ -1415,19 +1415,19 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "dockerfile minor tag only", goMod: goModOK, dockerfile: "FROM golang:1.27 AS b\n", tf: versionsTFOK,
-			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.4'"},
+			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.5'"},
 		},
 		{
-			name: "dockerfile longer patch number", goMod: goModOK, dockerfile: "FROM golang:1.27.40 AS b\n", tf: versionsTFOK,
-			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.4'"},
+			name: "dockerfile longer patch number", goMod: goModOK, dockerfile: "FROM golang:1.27.50 AS b\n", tf: versionsTFOK,
+			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.5'"},
 		},
 		{
 			name: "dockerfile other version", goMod: goModOK, dockerfile: "FROM golang:1.26.0@sha256:abc AS b\n", tf: versionsTFOK,
-			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.4'"},
+			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.5'"},
 		},
 		{
-			name: "dockerfile version only in a comment", goMod: goModOK, dockerfile: "# golang:1.27.4\nFROM golang:1.26.0 AS b\n", tf: versionsTFOK,
-			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.4'"},
+			name: "dockerfile version only in a comment", goMod: goModOK, dockerfile: "# golang:1.27.5\nFROM golang:1.26.0 AS b\n", tf: versionsTFOK,
+			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.5'"},
 		},
 		{
 			name: "kind opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
@@ -1489,8 +1489,8 @@ func TestCheckVersionsDockerfiles(t *testing.T) {
 	t.Parallel()
 	const stale = "FROM golang:1.26.0@sha256:abc AS build\nFROM scratch\n"
 	for _, tc := range []struct{ name, path, content, want string }{
-		{name: "another that agrees", path: "images/x/Dockerfile", content: "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\n"},
-		{name: "one behind a registry", path: "images/x/Dockerfile", content: "FROM docker.io/library/golang:1.27.4\n"},
+		{name: "another that agrees", path: "images/x/Dockerfile", content: "FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:abc AS build\n"},
+		{name: "one behind a registry", path: "images/x/Dockerfile", content: "FROM docker.io/library/golang:1.27.5\n"},
 		{name: "one that does not build with golang", path: "images/x/Dockerfile", content: "FROM example.test/golang-tools:1.0\n"},
 		{name: "one in a hidden directory", path: ".cache/x/Dockerfile", content: stale},
 		{name: "a build context's ignore file", path: "images/x/Dockerfile.dockerignore", content: stale},

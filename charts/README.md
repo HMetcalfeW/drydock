@@ -36,6 +36,8 @@ Work here when you change a template, a value, the values schema, or a profile o
 | `model_catalog_test.go` | Checks when the model catalog renders and under which upstream id, and the upgrade note on the Opus rename in [`docs/deployment.md`](../docs/deployment.md). |
 | `no_memory_test.go` | Checks that no rendered Harness turns kagent memory on. |
 | `gateway_hardening_test.go` | Checks that the agentgateway pins are well formed and that each `AgentgatewayParameters` is pinned by digest, `ClusterIP` and restricted under Pod Security, and that a deviation is detected. |
+| `mock_image_test.go` | Checks `mock.image`: the default for kind, a reference pinned by digest, the pull policy of each, and that any other value is refused, with and without schema validation. |
+| `pod_hardening_test.go` | Checks that every rendered Deployment meets the restricted Pod Security Standard, turns service links off, limits memory and disk, and mounts no ServiceAccount token unless it calls the Kubernetes API. It also checks the ranges of the two `ephemeralStorageLimitMiB` keys, and that the snapshot store's disk limit covers its volume. |
 | `dryrun_facts_test.go` | Runs the `jq` program of `hack/profile.sh` on Helm's dry run and compares the models and agents it derives with what the same arguments render. |
 | `testdata/golden/` | One file per render case: the full `helm template` output. |
 | `testdata/overlay/` | Synthetic values files that the tests and `hack/lint-chart.sh` layer on a profile, such as the stand-in for the private Bedrock values file. They hold no real account, Region or model ID. |

@@ -255,17 +255,21 @@ other line that names the store.
 ### On an existing cluster
 
 1. Set up the [private orchestration gateway](architecture.md#private-orchestration-for-kind).
-2. Build the store image from your checkout, for your nodes' architecture, and push it to a registry that the
-   cluster pulls from:
+2. Build the store image from your checkout, for your nodes' architecture, push it to a registry that the
+   cluster pulls from, and print its digest:
 
    ```sh
    docker build -f images/snapshot-store/Dockerfile -t <registry>/drydock-snapshot-store:<tag> .
    docker push <registry>/drydock-snapshot-store:<tag>
+   docker buildx imagetools inspect --format '{{println .Manifest.Digest}}' <registry>/drydock-snapshot-store:<tag>
    ```
 
-3. Set `orchestration.snapshotImage` to it, with a tag or a `sha256` digest, in your
+   The last command prints `sha256:<digest>`.
+
+3. Set `orchestration.snapshotImage` to `<registry>/drydock-snapshot-store@sha256:<digest>` in your
    [deployment file](deployment.md), and run `make profile` with `DRYDOCK_PLATFORM=existing` and your usual
-   `INFERENCE_PROFILE` and `DRYDOCK_VALUES`.
+   `INFERENCE_PROFILE` and `DRYDOCK_VALUES`. Off kind a tag is not enough: the script refuses it. The same
+   holds for [the other images](../images/README.md#images-on-another-cluster).
 4. Add the DNS line above to CoreDNS yourself (`kubectl -n kube-system edit configmap coredns`). Keep
    CoreDNS's `reload` plugin, or restart CoreDNS. A managed cluster may own that ConfigMap and undo your edit.
 5. Run `make cluster-check DRYDOCK_PLATFORM=existing` and look for `snapshot dns: present`.
@@ -281,7 +285,7 @@ refuses a snapshot's address.
 
 | Value | Default | Range |
 |---|---|---|
-| `snapshotImage` | empty (`make orchestration` sets it) | a name with a tag or a `sha256` digest |
+| `snapshotImage` | empty (`make orchestration` sets it) | a name with a tag or a `sha256` digest; off kind, only a digest |
 | `snapshotKeepMinutes` | 60 | 5 to 1440 |
 | `snapshotStorageMiB` | 1024 | 64 to 102400; the store takes the larger of this and `maxRepositoryMiB` |
 | `snapshotUploadMinutes` (time for one upload) | 10 | 1 to 60 |

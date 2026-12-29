@@ -354,6 +354,8 @@ spec:
       labels:
         app.kubernetes.io/name: mock-llm
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       containers:
         - name: mock-llm
           image: drydock/mock-llm:dev
@@ -370,8 +372,10 @@ spec:
             requests:
               cpu: 10m
               memory: 16Mi
+              ephemeral-storage: 16Mi
             limits:
               memory: 64Mi
+              ephemeral-storage: 64Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -401,6 +405,7 @@ spec:
     spec:
       serviceAccountName: orchestration-filter
       terminationGracePeriodSeconds: 120
+      enableServiceLinks: false
       dnsConfig:
         options:
           - name: timeout
@@ -429,8 +434,10 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
+              ephemeral-storage: 32Mi
             limits:
               memory: 2048Mi
+              ephemeral-storage: 256Mi
           env:
             - name: DRYDOCK_GATEWAY_HOSTNAME
               value: "orchestration.test"
@@ -549,8 +556,10 @@ spec:
             requests:
               cpu: 10m
               memory: 32Mi
+              ephemeral-storage: 64Mi
             limits:
               memory: 1024Mi
+              ephemeral-storage: 1594Mi
           volumeMounts:
             - name: snapshots
               mountPath: /var/lib/drydock-snapshots

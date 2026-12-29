@@ -1205,14 +1205,25 @@ func TestExistingAdminEnrollmentBeforeKeyringAndDisposableMockOnly(t *testing.T)
 		withSecretScripts(t, f)
 		f.trusted(t, "kubectl", `case "$*" in
   *"get configmap drydock-e2e-disposable"*) printf '%s\n' "$STUB_DISPOSABLE_CM"; exit 0 ;;
+  *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080 8081\n\nEND\n'; exit 0 ;;
 esac
 `+kubectlStubBody)
 		// Every selection reads the release's values and Helm's dry run with the verified jq before it changes
-		// anything; a release with no values keeps this control about the platform checks.
+		// anything; a release with no values keeps this control about the platform checks. Off kind the mock image
+		// must be pinned by digest, so a deployment file pins it and helm answers with the real dry run of that file.
+		deployment := "mock:\n  image: registry.test/drydock/mock-llm@sha256:" + strings.Repeat("a", 64) + "\n"
+		values := filepath.Join(f.rec, "deployment.yaml")
+		writeFile(t, values, deployment, 0o600)
+		writeFile(t, filepath.Join(f.rec, "dryrun.json"), mockDryRun(t, deployment), 0o600)
 		f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
-		f.trusted(t, "helm", helmReleaseBody)
+		f.trusted(t, "helm", `case "$*" in
+  "get values "*) printf '%s\n' null ;;
+  "install drydock "*) cat "$REC/dryrun.json" ;;
+esac
+exit 0`)
 		trustFile, trustSHA := setupDisposableTrust(t, testDisposableServer, testDisposableCAPEM, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM))
 		res := f.run(t, "profile.sh", []string{"mock"},
+			"DRYDOCK_VALUES="+values,
 			"DRYDOCK_PLATFORM=disposable",
 			"DRYDOCK_DISPOSABLE_TRUST_FILE="+trustFile,
 			"DRYDOCK_DISPOSABLE_TRUST_SHA256="+trustSHA,
