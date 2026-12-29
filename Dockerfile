@@ -14,4 +14,8 @@ FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb3
 COPY --from=build /out/mock-llm /mock-llm
 USER 65532:65532
 EXPOSE 8080
+LABEL org.opencontainers.image.source="https://github.com/HMetcalfeW/drydock" \
+      org.opencontainers.image.title="mock-llm" \
+      org.opencontainers.image.description="Mock model server that answers drydock test requests without calling a paid model." \
+      org.opencontainers.image.licenses="Apache-2.0"
 ENTRYPOINT ["/mock-llm"]
