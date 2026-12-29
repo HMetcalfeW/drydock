@@ -174,7 +174,14 @@ func TestStatsAPIKeyHeaders(t *testing.T) {
 		t.Parallel()
 		ts, _ := newTestServer(t)
 		header := apiKey(canaryToken)
-		do(t, http.MethodPost, ts.URL+chatURL, `{`, header)
+		for _, body := range []string{
+			`{`,
+			`{"model":"m","messages":[{"role":"user","content":"DRYDOCK-MOCK-SCRIPT {"}]}`,
+			`{"model":"m","messages":[{"role":"user","content":"x"}],"response_format":{"type":"json_schema"}}`,
+		} {
+			resp := do(t, http.MethodPost, ts.URL+chatURL, body, header)
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+		}
 		do(t, http.MethodPost, ts.URL+orURL, chatBody(orSlug, ""), header)
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), header)
 		do(t, http.MethodPost, converseURL(ts.URL, testConverseID, "converse"), converseBody(""), header)
@@ -182,6 +189,15 @@ func TestStatsAPIKeyHeaders(t *testing.T) {
 		do(t, http.MethodGet, ts.URL+"/stats", "", header)
 		do(t, http.MethodPost, ts.URL+"/nope", chatBody("m", ""), header)
 		assert.Empty(t, getStats(t, ts.URL).APIKeyHeaders)
+	})
+
+	t.Run("counted for a request that the mock accepts and then fails on purpose", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t)
+		body := `{"model":"m","messages":[{"role":"user","content":"DRYDOCK-MOCK-FAULT status=500 until=1"}]}`
+		resp := do(t, http.MethodPost, ts.URL+chatURL, body, apiKey(canaryToken))
+		require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+		assert.Equal(t, map[string]APIKeyCounts{"m": {Token: 1}}, getStats(t, ts.URL).APIKeyHeaders)
 	})
 
 	t.Run("names are bounded as the models are", func(t *testing.T) {
