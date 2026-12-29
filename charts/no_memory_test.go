@@ -37,30 +37,35 @@ func renderedHarnesses(t *testing.T, docs []rendered) (names, withMemory []strin
 func TestNoRenderedHarnessHasMemory(t *testing.T) {
 	t.Parallel()
 	type selection struct {
-		name         string
-		args         []string
-		subscription bool
+		name                string
+		args                []string
+		subscription, build bool
 	}
 	var selections []selection
 	for _, c := range cases() {
-		selections = append(selections, selection{c.name, c.args(), c.subscription})
+		selections = append(selections, selection{c.name, c.args(), c.subscription, c.build})
 	}
 	selections = append(selections,
-		selection{"mock-orchestration", decisionOrchestrationArgs(), false},
-		selection{"mock-subscription-orchestration", append(decisionOrchestrationArgs(), subscriptionArgs()...), true},
-		selection{"openrouter-subscription", append(openrouterArgs(), subscriptionArgs()...), true},
-		selection{"bedrock-openrouter", bedrockCombinationArgs(), false},
+		selection{"mock-orchestration", decisionOrchestrationArgs(), false, false},
+		selection{"mock-subscription-orchestration", append(decisionOrchestrationArgs(), subscriptionArgs()...), true, false},
+		selection{"openrouter-subscription", append(openrouterArgs(), subscriptionArgs()...), true, false},
+		selection{"bedrock-openrouter", bedrockCombinationArgs(), false, false},
+		selection{"mock-orchestration-build", decisionBuildArgs(), false, true},
+		selection{"mock-subscription-build", append(append(mockArgs(), subscriptionArgs()...), buildArgs()...), true, true},
 	)
 	for _, sel := range selections {
 		t.Run(sel.name, func(t *testing.T) {
 			t.Parallel()
 			names, withMemory := renderedHarnesses(t, parseDocs(t, renderOK(t, sel.args...)))
 			assert.Empty(t, withMemory, "kagent memory must stay off for every drydock agent")
+			var want []string
 			if sel.subscription {
-				assert.Equal(t, []string{"claude-subscription"}, names, "the subscription must render its Harness, or the check proves nothing")
-			} else {
-				assert.Empty(t, names, "no Harness renders without the subscription")
+				want = append(want, "claude-subscription")
 			}
+			if sel.build {
+				want = append(want, buildName)
+			}
+			assert.ElementsMatch(t, want, names, "the subscription and build each render their Harness, or the check proves nothing")
 		})
 	}
 }

@@ -11,7 +11,9 @@ plain request) is planned, not built. Do not document or reference M2 features a
 The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
 one `github.com` repository at a full commit SHA, public or a private one the operator lists
 ([`docs/private-repos.md`](docs/private-repos.md)), or one snapshot of a folder that a caller uploaded to the
-release's snapshot store ([`docs/local-folders.md`](docs/local-folders.md)), harness `kagent-default`. The
+release's snapshot store ([`docs/local-folders.md`](docs/local-folders.md)), harness `kagent-default`
+or, while `build.enabled` is on, `drydock-build` for a build agent
+([`docs/build-agent.md`](docs/build-agent.md)). The
 filter's sweep removes
 those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
 per-caller identity. The CLI and agents that users define are planned, not built.
@@ -205,12 +207,15 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   credential. A provider names a Secret that the caller creates out of band; the chart does not.
 - Never add a toggle for the security templates (`templates/security/`). They render in every case.
   The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see. The
-  conditional parts are three, and `TestTemplatesStatic` pins the exact text of each. One is a rule,
+  conditional parts are four, and `TestTemplatesStatic` pins the exact text of each. One is a rule,
   not a policy: the `inference-gateway` policy gains an ingress rule for the orchestration filter on
   8081 while `orchestration.enabled` is on and `orchestration.decisionModel` is set. Another is the
   `drydock-per-request-creator` RoleBinding, rendered only while `orchestration.enabled` is on. The
   third is the orchestration-filter peer in the `kagent-controller` NetworkPolicy
-  (`networkpolicy-kagent.yaml`, port 8083), also rendered only while `orchestration.enabled` is on. A
+  (`networkpolicy-kagent.yaml`, port 8083), also rendered only while `orchestration.enabled` is on.
+  The fourth is the build exception in `drydock-per-request-agents` (`admission.yaml`): the `drydock-build`
+  Harness, the build templates, the one `egressPolicyRefs` entry and the public-repository rule, rendered only
+  while `build.enabled` is on. With it off the policy's text is unchanged. A
   decision model is reachable only through the 8081 rule; never widen it, and never let a sandbox or
   an agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
@@ -280,8 +285,8 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   `allowedEfforts` needs, and any future chart-supported `agents.<name>` fields). The list grows only
   deliberately, one key per change with a schema change and a negative test: planned changes are
   a `skills` key, each entry naming an operator-declared skill by key as `models[].use` does, and
-  the existing `harness` key (enum `kagent` today) widening to name a Harness from the closed list
-  in the admission rule below. kagent loads skill and plugin content from outside the release, so
+  the `harness` key, `kagent` or `build`; `build` renders only while the operator has set `build.enabled`.
+  kagent loads skill and plugin content from outside the release, so
   the release holds each skill and plugin reference, from operator-approved sources only: an `oci`
   source pinned by digest or a `git` source over `https` pinned to a full commit SHA, with a
   `path` inside that pinned artifact if needed. `bucket` sources are not used: S3-compatible
@@ -321,14 +326,28 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      allowed is `credentialRef`, only for a repository the operator lists in
      `orchestration.privateRepositories` and only to that entry's Secret, key `authorization`: kagent
      grants it to golden preparation alone and the Substrate egress gateway injects it, so no sandbox
-     holds it. Never `credentialProvider`, never `egressPolicyRefs`, never a credential for a
-     repository that is not listed. Nothing that defines behaviour, no credential value, no egress
-     override, no shell, no kagent memory. The list holds only Harnesses that the release or the pinned kagent install creates,
+     holds it. Never `credentialProvider`, never `egressPolicyRefs` but for the build exception below, never a
+     credential for a repository that is not listed. Nothing that defines behaviour, no credential value,
+     no egress override and no shell but for the build exception below, no kagent memory. The list holds only
+     Harnesses that the release or the pinned kagent install creates,
      with the `kagent` adapter, no `spec.kagent.memory` and no `workload` override, each shown by a
      test like `TestPersonaModelRequestHasNoShell` to offer no `bash` (`disableBash` covers
      `kagent-default` and no other): never one with a `claude`, `codex` or `byo` adapter (such as
      `claude-subscription`, `claude-default` and `codex-default`), which run their own tools, shell
      included.
+
+     **The build exception.** While `build.enabled` is true (it is off by default) the list also holds
+     `drydock-build`, the release's own Harness for build agents: the `claude` adapter, an image pinned by digest,
+     and a shell. The policy admits it only with the template of an agent declared with `harness: build`, and
+     admits such a template with no other Harness. A per-request Agent on it carries exactly one
+     `egressPolicyRefs` entry, `drydock-build`, the release's EgressPolicy of dependency origins, which holds no
+     credential; no other per-request Agent carries `egressPolicyRefs`. Its one repository is a public
+     `github.com` repository at a full commit SHA: no `credentialRef` and no snapshot address. It holds no
+     credential and cannot push; its result is a patch in the task's record, which a person applies.
+     `disableBash` stays on, and every other `claude`, `codex` or `byo` Harness stays refused. The release
+     creates no standing Agent on `drydock-build`. A change to this exception ships with fails-first tests:
+     `TestBuildAdmission` in `charts/build_test.go`, and `TestBuildAgentAdmission` and
+     `TestReviewAgentsHaveNoShellBesideBuild` in `test/e2e`.
   3. Creating Agents is a new privilege. It goes to a dedicated identity, never the shared
      `drydock-orchestrator`, limited to Agents in one namespace with no update or patch, never
      writes or deletes an Agent the release owns, and ships with a fails-first test in

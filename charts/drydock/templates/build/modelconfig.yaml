@@ -1,0 +1,26 @@
+{{- if .Values.build.enabled }}
+{{- /* One ModelConfig "<model>.build" for each model a build agent binds. The dot keeps it clear of every declared model. */}}
+{{- $models := dict }}
+{{- range $name := include "drydock.buildAgents" . | fromJsonArray }}
+{{- $_ := set $models (index (get $.Values.agents $name).models 0).use true }}
+{{- end }}
+{{- $origin := include "drydock.gatewayOrigin" . }}
+{{- range $model := keys $models | sortAlpha }}
+---
+# Provider Anthropic, so the sandbox's Claude Code sends Anthropic Messages. No Secret: its identity token
+# (actorJwt) is all it holds, and the gateway removes that before a request leaves the cluster.
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: {{ $model }}.build
+  namespace: kagent
+spec:
+  provider: Anthropic
+  model: {{ $model }}
+  anthropic:
+    baseUrl: {{ $origin }}
+  actorJwt:
+    audiences:
+      - {{ $origin }}
+{{- end }}
+{{- end }}

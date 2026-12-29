@@ -100,7 +100,17 @@ spec:
 {{ include "drydock.openrouterFields" $decisionFields | indent 6 }}
 {{- end }}
 {{- else if eq $type "mock" }}
+{{- if $.Values.build.enabled }}
+  # While build.enabled is on: a build agent sends Anthropic Messages, which type OpenAI would turn into a
+  # Responses request, and its identity token arrives in x-api-key, which is removed.
+  provider: Custom
+  custom:
+    formats:
+      - type: Completions
+      - type: Messages
+{{- else }}
   provider: OpenAI
+{{- end }}
   baseURL: http://mock-llm.{{ $.Release.Namespace }}.svc.cluster.local:8080/v1
   policies:
     headers:
@@ -108,6 +118,10 @@ spec:
         set:
           - name: x-drydock-via
             value: agentgateway
+{{- if $.Values.build.enabled }}
+        remove:
+          - x-api-key
+{{- end }}
 {{- else if eq $type "anthropic" }}
   provider: Anthropic
   policies:
@@ -139,6 +153,13 @@ spec:
     transformations:
       - field: model
         expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
+{{- if $.Values.build.enabled }}
+    # A build agent sends its identity token in x-api-key, which must not leave with the request.
+    headers:
+      request:
+        remove:
+          - x-api-key
+{{- end }}
 {{- else if eq $type "selfhosted" }}
   provider: Custom
   custom:

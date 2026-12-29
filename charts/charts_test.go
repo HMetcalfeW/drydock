@@ -340,6 +340,8 @@ type renderCase struct {
 	// levels names the ModelConfigs "<model>.<level>" the case's agents add by setting their own
 	// reasoningEffort; one at max also adds the AgentgatewayModel of that name.
 	levels []string
+	// build says the case renders with build.enabled on and the shipped build persona.
+	build bool
 }
 
 var allModels = []string{"claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-5"}
@@ -367,6 +369,11 @@ func orchestrationArgs() []string {
 // mockArgs is the mock profile: the defaults plus the mock-backed decision model.
 func mockArgs() []string {
 	return []string{"-f", overlay("mock")}
+}
+
+// decisionBuildArgs is decisionOrchestrationArgs with the build persona, so the filter is told of it.
+func decisionBuildArgs() []string {
+	return append(decisionOrchestrationArgs(), buildArgs()...)
 }
 
 // decisionOrchestrationArgs is the mock profile with orchestration on, so the filter has a decision model.
@@ -674,6 +681,18 @@ func cases() []renderCase {
 			decisionModels: openrouterDecisionModels(),
 			levels:         []string{"deepseek-v4-pro.xhigh", "deepseek-v4-pro.high", "deepseek-v4-pro.max"},
 		},
+		{
+			// The build persona on the mock and on Bedrock: both gateway models drop x-api-key.
+			name:    "mock-build",
+			args:    func() []string { return append(mockArgs(), buildArgs()...) },
+			objects: 30, models: uniform("mock"), build: true,
+			decisionModels: map[string]string{"jev-1-14": "mock"},
+		},
+		{
+			name:    "bedrock-build",
+			args:    func() []string { return append(bedrock(), buildArgs()...) },
+			objects: 28, models: uniform("bedrock"), build: true,
+		},
 	}
 }
 
@@ -735,7 +754,8 @@ func TestGolden(t *testing.T) {
 		t.Parallel()
 	}
 	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40},
-		renderCase{name: "mock-orchestration-snapshots", args: decisionSnapshotArgs, objects: 44})
+		renderCase{name: "mock-orchestration-snapshots", args: decisionSnapshotArgs, objects: 44},
+		renderCase{name: "mock-orchestration-build", args: decisionBuildArgs, objects: 44})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -1473,8 +1493,12 @@ func securityViolations(docs []rendered, ns string, filterRule bool, ownWorkspac
 	return bad
 }
 
+// dropsAPIKey is the header policy of a Bedrock model while build is on: a build agent's identity token,
+// which it sends in x-api-key, does not leave with the request.
+var dropsAPIKey = object{"request": object{"remove": []any{"x-api-key"}}}
+
 // bedrockViolations lists how a bedrock AgentgatewayModel differs from the fixture's expectations.
-func bedrockViolations(model object, name, baseURL string) []string {
+func bedrockViolations(model object, name, baseURL string, build bool) []string {
 	var bad []string
 	spec, _ := model["spec"].(object)
 	if str(model, "spec", "provider") != "Bedrock" || str(model, "spec", "bedrock", "region") != fixtureRegion {
@@ -1486,7 +1510,11 @@ func bedrockViolations(model object, name, baseURL string) []string {
 	if got, _ := spec["baseURL"].(string); got != baseURL {
 		bad = append(bad, fmt.Sprintf("%s baseURL is %q, want %q", name, got, baseURL))
 	}
-	if hasKey(model, "headers") {
+	if build {
+		if got := at2(model, "spec", "policies", "headers"); !reflect.DeepEqual(dropsAPIKey, got) {
+			bad = append(bad, fmt.Sprintf("%s headers are %v, want %v", name, got, dropsAPIKey))
+		}
+	} else if hasKey(model, "headers") {
 		bad = append(bad, name+" sets headers: x-drydock-via marks the mock")
 	}
 	transformations, _ := at2(model, "spec", "policies", "transformations").([]any)
@@ -1664,11 +1692,32 @@ func decisionViolations(model object, name, kind string, mock bool, ns string) [
 	return bad
 }
 
+// wantMockFormats and wantMockBuildHeaders are a mock model while build is on: a build agent sends
+// Anthropic Messages, and its identity token in x-api-key is dropped.
+var (
+	wantMockFormats      = object{"formats": []any{object{"type": "Completions"}, object{"type": "Messages"}}}
+	wantMockBuildHeaders = object{"request": object{
+		"set":    []any{object{"name": "x-drydock-via", "value": "agentgateway"}},
+		"remove": []any{"x-api-key"},
+	}}
+)
+
+// buildModelConfigSpec is the whole spec of a build agent's ModelConfig: the model, the gateway's origin and
+// an identity token for it, and no key.
+func buildModelConfigSpec(model, ns string) object {
+	origin := "http://inference-gateway." + ns + ".svc.cluster.local:8080"
+	return object{
+		"provider": "Anthropic", "model": model,
+		"anthropic": object{"baseUrl": origin},
+		"actorJwt":  object{"audiences": []any{origin}},
+	}
+}
+
 // modelViolations lists how the AgentgatewayModels and ModelConfigs differ from the case.
 func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	var bad []string
 	url := "http://inference-gateway." + ns + ".svc.cluster.local:8080/v1"
-	var models, configs []string
+	var models, configs, builds []string
 	for _, m := range ofKind(docs, "AgentgatewayModel") {
 		name := str(m.obj, "metadata", "name")
 		models = append(models, name)
@@ -1686,7 +1735,17 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 		}
 		switch provider {
 		case "mock":
-			if str(m.obj, "spec", "provider") != "OpenAI" ||
+			wantProvider := "OpenAI"
+			if c.build {
+				wantProvider = "Custom"
+				if !reflect.DeepEqual(wantMockFormats, at2(m.obj, "spec", "custom")) ||
+					!reflect.DeepEqual(wantMockBuildHeaders, at2(m.obj, "spec", "policies", "headers")) {
+					bad = append(bad, name+" does not take both formats and drop x-api-key")
+				}
+			} else if _, has := spec["custom"]; has {
+				bad = append(bad, name+" sets custom formats while build is off")
+			}
+			if str(m.obj, "spec", "provider") != wantProvider ||
 				str(m.obj, "spec", "baseURL") != "http://mock-llm."+ns+".svc.cluster.local:8080/v1" ||
 				hasKey(m.obj, "secretRef") {
 				bad = append(bad, name+" is not a mock model")
@@ -1698,7 +1757,7 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 				bad = append(bad, name+" is not an anthropic model")
 			}
 		case "bedrock":
-			bad = append(bad, bedrockViolations(m.obj, name, c.bedrockURL)...)
+			bad = append(bad, bedrockViolations(m.obj, name, c.bedrockURL, c.build)...)
 		case "openrouter":
 			bad = append(bad, openrouterViolations(m.obj, name, c.openrouterMock, ns)...)
 		case "selfhosted":
@@ -1720,6 +1779,13 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	for _, m := range ofKind(docs, "ModelConfig") {
 		name := str(m.obj, "metadata", "name")
 		if name == "claude-subscription" {
+			continue
+		}
+		if model, found := strings.CutSuffix(name, ".build"); found {
+			builds = append(builds, name)
+			if spec, _ := m.obj["spec"].(object); str(m.obj, "metadata", "namespace") != "kagent" || !reflect.DeepEqual(spec, buildModelConfigSpec(model, ns)) {
+				bad = append(bad, fmt.Sprintf("ModelConfig %s spec is %v, want %v", name, spec, buildModelConfigSpec(model, ns)))
+			}
 			continue
 		}
 		configs = append(configs, name)
@@ -1753,6 +1819,13 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, fmt.Sprintf("ModelConfig %s spec is %v, want %v", name, spec, wantSpec))
 		}
 	}
+	var wantBuilds []string
+	if c.build {
+		wantBuilds = []string{"claude-sonnet-5-5.build"}
+	}
+	if !slices.Equal(builds, wantBuilds) {
+		bad = append(bad, fmt.Sprintf("build ModelConfigs %v differ from %v", builds, wantBuilds))
+	}
 	sort.Strings(models)
 	sort.Strings(configs)
 	want := slices.Sorted(slices.Values(slices.Concat(slices.Collect(maps.Keys(c.models)), c.levels)))
@@ -1773,7 +1846,7 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 // when they should not.
 func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 	var bad []string
-	var subscription []string
+	var subscription, build []string
 	for _, d := range docs {
 		id := identity(d.obj)
 		kind := str(d.obj, "kind")
@@ -1791,6 +1864,17 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 		if strings.HasPrefix(d.source, "drydock/templates/subscription/") {
 			subscription = append(subscription, kind)
 		}
+		if strings.HasPrefix(d.source, "drydock/templates/build/") {
+			build = append(build, kind)
+		}
+	}
+	sort.Strings(build)
+	wantBuild := []string(nil)
+	if c.build {
+		wantBuild = []string{"EgressPolicy", "Harness", "ModelConfig"}
+	}
+	if !slices.Equal(build, wantBuild) {
+		bad = append(bad, fmt.Sprintf("build objects %v, want %v", build, wantBuild))
 	}
 	if got, want := len(ofKind(docs, "Deployment")), map[bool]int{true: 1, false: 0}[c.usesMock()]; got != want {
 		bad = append(bad, fmt.Sprintf("%d Deployments, want %d", got, want))
@@ -3004,6 +3088,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"ephemeralStorageLimitMiB",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 			"api", "decisionModel", "reasoningEffort", "maxOutputTokens", "workspace", "allowedEfforts",
+			"build", "memoryMiB", "cpuMillicores", "commandMinutes", "maxPatchKiB", "egressOrigins",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -3104,6 +3189,51 @@ subjects:
 				private := `      expression: {{ include "drydock.privateRepositories" . | squote }}`
 				assert.Equal(t, 1, strings.Count(text, private))
 				text = strings.Replace(text, private, "", 1)
+				// The build exception: three parts that render while build.enabled is on.
+				for _, part := range []string{`{{- if .Values.build.enabled }}
+      expression: "['kagent-default', 'drydock-build']"
+    # The build exception, while build.enabled is on: drydock-build, the release's Harness with a shell, is
+    # also on the list, for the templates of the agents declared with harness: build and for no other. The
+    # rules on spec.harnessRef, spec.egressPolicyRefs and the repository at the end hold it to that.
+    - name: buildTemplates
+      expression: {{ include "drydock.buildAgents" . | squote }}
+    - name: isBuild
+      expression: >-
+        has(object.spec.template) && has(object.spec.template.ref) && has(object.spec.template.ref.name) &&
+        object.spec.template.ref.name in variables.buildTemplates
+{{- else }}
+      expression: "['kagent-default']"
+{{- end }}`, `{{- if .Values.build.enabled }}
+        object.spec.all(k, k in ['template', 'harnessRef', 'workspace', 'egressPolicyRefs'])
+      messageExpression: "'spec may carry only template, harnessRef, workspace and egressPolicyRefs; found: ' + object.spec.filter(k, !(k in ['template', 'harnessRef', 'workspace', 'egressPolicyRefs'])).join(', ')"
+{{- else }}
+        object.spec.all(k, k in ['template', 'harnessRef', 'workspace'])
+      messageExpression: "'spec may carry only template, harnessRef and workspace; found: ' + object.spec.filter(k, !(k in ['template', 'harnessRef', 'workspace'])).join(', ')"
+{{- end }}`, `{{- if .Values.build.enabled }}
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (has(object.spec.harnessRef) && has(object.spec.harnessRef.name) &&
+         object.spec.harnessRef.name == (variables.isBuild ? 'drydock-build' : 'kagent-default'))
+      message: spec.harnessRef must be drydock-build for a build template and kagent-default for every other
+    # One entry, by name alone: a reference may also name a group and a kind, which would point elsewhere.
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (variables.isBuild
+          ? has(object.spec.egressPolicyRefs) && size(object.spec.egressPolicyRefs) == 1 &&
+            object.spec.egressPolicyRefs.all(e, e.all(k, k == 'name') && has(e.name) && e.name == 'drydock-build')
+          : !has(object.spec.egressPolicyRefs))
+      message: "spec.egressPolicyRefs must be exactly [{name: drydock-build}] on a build Agent and absent on every other"
+    # The workspace rule above holds a url to github.com or to a snapshot address, so the prefix leaves github.com.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isBuild ||
+        !has(object.spec.workspace) || !has(object.spec.workspace.repositories) ||
+        object.spec.workspace.repositories.all(r,
+          has(r.url) && r.url.startsWith('https://github.com/') && !has(r.credentialRef))
+      message: "a build Agent takes one public github.com repository: no credentialRef and no snapshot address"
+{{- end }}`} {
+					assert.Equal(t, 1, strings.Count(text, part), part)
+					text = strings.Replace(text, part, "", 1)
+				}
 				// The snapshot store's URL form is fixed text, with no condition on the store.
 				snapshot := `(r.url.matches('^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$') && r.url.endsWith('/' + r.ref))`
 				assert.Equal(t, 1, strings.Count(text, snapshot))
@@ -3162,6 +3292,10 @@ func TestBedrockModels(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
+			baseline := anthropic
+			if c.build {
+				baseline = parseDocs(t, renderOK(t, append([]string{"-f", overlay("anthropic")}, buildArgs()...)...))
+			}
 			for name, kind := range c.models {
 				model := named(t, docs, "AgentgatewayModel", name)
 				if kind == "mock" {
@@ -3173,7 +3307,12 @@ func TestBedrockModels(t *testing.T) {
 				assert.Len(t, at(t, model, "spec", "policies", "transformations"), 1, name)
 				assert.Equal(t, "model", at(t, model, "spec", "policies", "transformations", 0, "field"), name)
 				assert.Equal(t, `"`+fixtureModelID(name)+`"`, at(t, model, "spec", "policies", "transformations", 0, "expression"), name)
-				assert.False(t, hasKey(model, "x-drydock-via") || hasKey(model, "headers"), "no mock marker on %s", name)
+				assert.NotContains(t, collectStrings(model), "x-drydock-via", "no mock marker on %s", name)
+				wantHeaders := any(nil)
+				if c.build {
+					wantHeaders = dropsAPIKey
+				}
+				assert.Equal(t, wantHeaders, at2(model, "spec", "policies", "headers"), "headers of %s", name)
 				_, has := model["spec"].(object)["baseURL"]
 				assert.Equal(t, c.bedrockURL != "", has, "baseURL on %s", name)
 			}
@@ -3188,7 +3327,7 @@ func TestBedrockModels(t *testing.T) {
 					if name == "claude-subscription" || name == "subscription-probe" {
 						continue
 					}
-					assert.Equal(t, named(t, anthropic, kind, name), d.obj, "%s %s equals the anthropic golden's", kind, name)
+					assert.Equal(t, named(t, baseline, kind, name), d.obj, "%s %s equals the anthropic golden's", kind, name)
 				}
 			}
 		})

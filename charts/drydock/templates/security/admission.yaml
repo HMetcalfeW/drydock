@@ -40,7 +40,20 @@ spec:
       expression: {{ include "drydock.privateRepositories" . | squote }}
     # Harnesses with no shell and no kagent memory.
     - name: harnesses
+{{- if .Values.build.enabled }}
+      expression: "['kagent-default', 'drydock-build']"
+    # The build exception, while build.enabled is on: drydock-build, the release's Harness with a shell, is
+    # also on the list, for the templates of the agents declared with harness: build and for no other. The
+    # rules on spec.harnessRef, spec.egressPolicyRefs and the repository at the end hold it to that.
+    - name: buildTemplates
+      expression: {{ include "drydock.buildAgents" . | squote }}
+    - name: isBuild
+      expression: >-
+        has(object.spec.template) && has(object.spec.template.ref) && has(object.spec.template.ref.name) &&
+        object.spec.template.ref.name in variables.buildTemplates
+{{- else }}
       expression: "['kagent-default']"
+{{- end }}
   validations:
     - expression: request.namespace == 'kagent'
       message: per-request Agents live only in namespace kagent
@@ -54,8 +67,13 @@ spec:
       messageExpression: "'metadata may carry only name and namespace; found: ' + object.metadata.filter(k, !(k in ['name', 'namespace', 'uid', 'creationTimestamp', 'generation', 'managedFields', 'resourceVersion'])).join(', ')"
     - expression: >-
         request.operation == 'DELETE' ||
+{{- if .Values.build.enabled }}
+        object.spec.all(k, k in ['template', 'harnessRef', 'workspace', 'egressPolicyRefs'])
+      messageExpression: "'spec may carry only template, harnessRef, workspace and egressPolicyRefs; found: ' + object.spec.filter(k, !(k in ['template', 'harnessRef', 'workspace', 'egressPolicyRefs'])).join(', ')"
+{{- else }}
         object.spec.all(k, k in ['template', 'harnessRef', 'workspace'])
       messageExpression: "'spec may carry only template, harnessRef and workspace; found: ' + object.spec.filter(k, !(k in ['template', 'harnessRef', 'workspace'])).join(', ')"
+{{- end }}
     - expression: >-
         request.operation == 'DELETE' ||
         (object.spec.template.all(k, k == 'ref') &&
@@ -83,6 +101,28 @@ spec:
                  has(r.credentialRef.key) && r.credentialRef.key == 'authorization'
                : !has(r.credentialRef))))))
       message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo> or https://drydock-snapshots.kagent.svc/<fingerprint>/<commit> with that commit as ref, ref a full 40- or 64-hex commit SHA, credentialRef only for a listed private repository and only its own Secret, key authorization; no credentialProvider"
+{{- if .Values.build.enabled }}
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (has(object.spec.harnessRef) && has(object.spec.harnessRef.name) &&
+         object.spec.harnessRef.name == (variables.isBuild ? 'drydock-build' : 'kagent-default'))
+      message: spec.harnessRef must be drydock-build for a build template and kagent-default for every other
+    # One entry, by name alone: a reference may also name a group and a kind, which would point elsewhere.
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (variables.isBuild
+          ? has(object.spec.egressPolicyRefs) && size(object.spec.egressPolicyRefs) == 1 &&
+            object.spec.egressPolicyRefs.all(e, e.all(k, k == 'name') && has(e.name) && e.name == 'drydock-build')
+          : !has(object.spec.egressPolicyRefs))
+      message: "spec.egressPolicyRefs must be exactly [{name: drydock-build}] on a build Agent and absent on every other"
+    # The workspace rule above holds a url to github.com or to a snapshot address, so the prefix leaves github.com.
+    - expression: >-
+        request.operation == 'DELETE' || !variables.isBuild ||
+        !has(object.spec.workspace) || !has(object.spec.workspace.repositories) ||
+        object.spec.workspace.repositories.all(r,
+          has(r.url) && r.url.startsWith('https://github.com/') && !has(r.credentialRef))
+      message: "a build Agent takes one public github.com repository: no credentialRef and no snapshot address"
+{{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
