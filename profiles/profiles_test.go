@@ -4260,6 +4260,12 @@ func enrolledPlatform(t *testing.T, s *sandbox, platform string) []string {
 	}
 }
 
+// pinnedMock is the dry run dry with the mock image pinned by digest, as a deployment file must pin it off kind.
+func pinnedMock(dry string) string {
+	image := "registry.test/drydock/mock-llm@sha256:" + strings.Repeat("a", 64)
+	return strings.Replace(dry, `"config":{`, `"config":{"mock":{"image":"`+image+`"},`, 1)
+}
+
 // selfHostedNotCalled is the line a run that serves a self-hosted model logs.
 const selfHostedNotCalled = "the self-hosted endpoint was not called"
 
@@ -4542,7 +4548,7 @@ func TestProfileScriptSelfHosted(t *testing.T) {
 	t.Run("an existing cluster takes it", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		env := append(enrolledPlatform(t, s, "existing"), "STUB_DRYRUN_JSON="+selfHostedModels(t, "mock"))
+		env := append(enrolledPlatform(t, s, "existing"), "STUB_DRYRUN_JSON="+pinnedMock(selfHostedModels(t, "mock")))
 		res := s.run(t, script, env, "mock")
 		require.Equal(t, 0, res.exit, res.output)
 		require.Len(t, s.helmCalls(t), 1)
@@ -4552,7 +4558,8 @@ func TestProfileScriptSelfHosted(t *testing.T) {
 	t.Run("a disposable cluster takes mock alone", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		res := s.run(t, script, enrolledPlatform(t, s, "disposable"), "mock")
+		env := append(enrolledPlatform(t, s, "disposable"), "STUB_DRYRUN_JSON="+pinnedMock(dryRunOf(selectionConfig("mock", nil))))
+		res := s.run(t, script, env, "mock")
 		require.Equal(t, 0, res.exit, res.output)
 		require.Len(t, s.helmCalls(t), 1)
 	})

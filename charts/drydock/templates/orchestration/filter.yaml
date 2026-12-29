@@ -63,6 +63,7 @@ spec:
 {{- $maxCalls := $config.maxCalls | default 48 | int }}
 {{- $memoryLimit := $filter.memoryLimitMiB | default 2048 | int }}
 {{- $memoryRequest := $filter.memoryRequestMiB | default 64 | int }}
+{{- $ephemeralLimit := $filter.ephemeralStorageLimitMiB | default 256 | int }}
 {{- if lt $memoryLimit (add 64 (mul 40 $maxCalls) | int) }}
 {{- fail (printf "orchestration.filter.memoryLimitMiB (%d) must be at least 64 + 40 x orchestration.maxCalls (%d)" $memoryLimit $maxCalls) }}
 {{- end }}
@@ -80,6 +81,7 @@ spec:
     spec:
       serviceAccountName: orchestration-filter
       terminationGracePeriodSeconds: 120
+      enableServiceLinks: false
 {{- /* A DNS query that gets no answer is asked again after timeout seconds, not the resolver's 5, which is all the time the filter gives a question to GitHub or a dial. The schema keeps the timeout's maximum below those 5 s limits. ndots is fixed, not a value: every host the filter names holds a dot, so each is asked as written before the search list (the cluster's ndots of 5 tries the search list first). These options are merged into what the pod inherits from the cluster: never set nameservers, searches or dnsPolicy here. Defaulted here too: a release may carry an orchestration key without dns. */}}
 {{- $dns := $config.dns | default dict }}
       dnsConfig:
@@ -110,8 +112,10 @@ spec:
             requests:
               cpu: {{ printf "%dm" ($filter.cpuRequestMillicores | default 50 | int) }}
               memory: {{ printf "%dMi" $memoryRequest }}
+              ephemeral-storage: 32Mi
             limits:
               memory: {{ printf "%dMi" $memoryLimit }}
+              ephemeral-storage: {{ printf "%dMi" $ephemeralLimit }}
           env:
             - name: DRYDOCK_GATEWAY_HOSTNAME
               value: {{ $config.hostname | quote }}

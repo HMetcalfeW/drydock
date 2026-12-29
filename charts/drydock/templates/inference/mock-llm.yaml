@@ -1,4 +1,8 @@
 {{- if eq (include "drydock.usesMock" .) "true" }}
+{{- $image := include "drydock.mockImage" . }}
+{{- /* Defaulted here too: a values file may set mock, or this key, to null. */}}
+{{- $mock := .Values.mock | default dict }}
+{{- $ephemeralLimit := $mock.ephemeralStorageLimitMiB | default 64 | int }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,10 +20,12 @@ spec:
       labels:
         app.kubernetes.io/name: mock-llm
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       containers:
         - name: mock-llm
-          image: drydock/mock-llm:dev
-          imagePullPolicy: Never
+          image: {{ $image }}
+          imagePullPolicy: {{ ternary "Never" "IfNotPresent" (eq $image "drydock/mock-llm:dev") }}
           ports:
             - name: http
               containerPort: 8080
@@ -32,8 +38,10 @@ spec:
             requests:
               cpu: 10m
               memory: 16Mi
+              ephemeral-storage: 16Mi
             limits:
               memory: 64Mi
+              ephemeral-storage: {{ printf "%dMi" $ephemeralLimit }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

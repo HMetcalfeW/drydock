@@ -110,7 +110,10 @@ func TestAgentQuotaFollowsMaxRuns(t *testing.T) {
 func TestFilterSize(t *testing.T) {
 	t.Parallel()
 	resources := func(cpu, request, limit string) object {
-		return object{"requests": object{"cpu": cpu, "memory": request}, "limits": object{"memory": limit}}
+		return object{
+			"requests": object{"cpu": cpu, "memory": request, "ephemeral-storage": "32Mi"},
+			"limits":   object{"memory": limit, "ephemeral-storage": "256Mi"},
+		}
 	}
 	defaults := resources("50m", "64Mi", "2048Mi")
 	for _, tc := range []struct {
