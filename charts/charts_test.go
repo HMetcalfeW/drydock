@@ -3223,12 +3223,14 @@ subjects:
             object.spec.egressPolicyRefs.all(e, e.all(k, k == 'name') && has(e.name) && e.name == 'drydock-build')
           : !has(object.spec.egressPolicyRefs))
       message: "spec.egressPolicyRefs must be exactly [{name: drydock-build}] on a build Agent and absent on every other"
-    # The workspace rule above holds a url to github.com or to a snapshot address, so the prefix leaves github.com.
+    # Exactly one repository. The workspace rule above allows at most one and holds its url to github.com or to a
+    # snapshot address, so the prefix leaves github.com.
     - expression: >-
         request.operation == 'DELETE' || !variables.isBuild ||
-        !has(object.spec.workspace) || !has(object.spec.workspace.repositories) ||
-        object.spec.workspace.repositories.all(r,
-          has(r.url) && r.url.startsWith('https://github.com/') && !has(r.credentialRef))
+        (has(object.spec.workspace) && has(object.spec.workspace.repositories) &&
+         size(object.spec.workspace.repositories) == 1 &&
+         object.spec.workspace.repositories.all(r,
+           has(r.url) && r.url.startsWith('https://github.com/') && !has(r.credentialRef)))
       message: "a build Agent takes one public github.com repository: no credentialRef and no snapshot address"
 {{- end }}`} {
 					assert.Equal(t, 1, strings.Count(text, part), part)

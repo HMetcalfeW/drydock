@@ -64,7 +64,9 @@ A build agent has a shell, changes code in a public `github.com` repository and 
 | `build.maxPatchKiB` | 24 | 4 to 24 |
 | `build.egressOrigins` | the Go proxy and checksum database, `github.com`, its release assets, `dl.k8s.io` and `get.helm.sh` | 1 to 16 `https://` hostnames |
 
-`egressOrigins` is where a sandbox with a shell may connect, so whatever an origin accepts, the sandbox can send to it. An agent with `harness: build` needs `build.enabled`, `workspace: true` and a model on an `anthropic`, `bedrock` or `mock` provider, and takes no reasoning level and no output schema. `personas/build.yaml` declares one. `drydock.validate` also refuses a model named `<name>.build`.
+`egressOrigins` is where a sandbox with a shell may connect, so whatever an origin accepts, the sandbox can send to it. The schema refuses some names that resolve inside the cluster: a name of one label, a name ending in `svc`, `local`, `internal`, `localhost`, `cluster`, `kagent` or `default`, and a name whose last label is not two or more letters (an `xn--` domain excepted). It cannot tell the two-label name of another namespace's Service, such as `grafana.monitoring`, from a public domain, so that passes: list public hostnames only.
+
+An agent with `harness: build` needs `build.enabled`, `workspace: true` and a model on an `anthropic`, `bedrock` or `mock` provider, and takes no reasoning level and no output schema. `personas/build.yaml` declares one. `drydock.validate` also refuses a model named `<name>.build`.
 
 ### Reasoning effort
 
