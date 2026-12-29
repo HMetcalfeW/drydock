@@ -20,6 +20,19 @@ counts as not mock; drydock.validate reports it. A model set to null is removed 
 {{- end }}
 
 {{/*
+The image of the mock model server: mock.image, or with no such key the image make image-load puts into
+kind. drydock.validate holds it to that image or to a reference pinned by digest.
+*/}}
+{{- define "drydock.mockImage" -}}
+{{- $mock := .Values.mock | default dict -}}
+{{- if hasKey $mock "image" -}}
+{{- toString $mock.image -}}
+{{- else -}}
+drydock/mock-llm:dev
+{{- end -}}
+{{- end }}
+
+{{/*
 "true" when at least one model that is not null has api: decisions. Such a model attaches only to the
 gateway's decisions listener, which renders only then.
 */}}
@@ -249,6 +262,13 @@ inference/gateway.yaml, which always renders.
 {{- $image := toString (default "" .Values.subscription.image) -}}
 {{- if not (regexMatch "^[^\\s@]+@sha256:[a-f0-9]{64}$" $image) -}}
 {{- fail (printf "subscription.image: %q must be a reference pinned by sha256 digest" $image) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The schema's image rule for the mock again, only while the mock is served. */ -}}
+{{- if eq (include "drydock.usesMock" .) "true" -}}
+{{- $image := include "drydock.mockImage" . -}}
+{{- if not (or (eq $image "drydock/mock-llm:dev") (regexMatch "^[^\\s@]+@sha256:[a-f0-9]{64}$" $image)) -}}
+{{- fail (printf "mock.image: %q must be drydock/mock-llm:dev or a reference pinned by sha256 digest" $image) -}}
 {{- end -}}
 {{- end -}}
 {{- /* The subscription objects have fixed names; a user object of the same kind and name would be rendered twice. */ -}}

@@ -2991,7 +2991,7 @@ func TestSchemaIsClosed(t *testing.T) {
 
 	t.Run("no property can hold a credential", func(t *testing.T) {
 		allowed := []string{
-			"providers", "models", "agents", "subscription",
+			"providers", "models", "agents", "subscription", "mock",
 			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description",
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
 			"region", "modelIds", "baseURL", "hosts", "allowPlainHTTP",
@@ -3001,6 +3001,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB", "listRuns",
 			"dns", "timeoutSeconds",
 			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",
+			"ephemeralStorageLimitMiB",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 			"api", "decisionModel", "reasoningEffort", "maxOutputTokens", "workspace", "allowedEfforts",
 		}

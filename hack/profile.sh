@@ -666,9 +666,10 @@ dry_run="$(helm install drydock "$ROOT/charts/drydock" --namespace "$ns" --dry-r
 # under the user values (jq's recursive merge standing in for Helm's own; a model set to null is gone). One
 # line each: "model NAME" (every key that is not null), "agent NAME", "decisions" (some model has api:
 # decisions), "type T" (the type of the provider that serves a model), "secret NAME" (the secretRef.name of a
-# selfhosted provider that serves a model) and "!" or "!secret" for a name or a type that is not a plain one,
-# which jq refused to print. A model that an agent sets reasoningEffort max on, or lists max
-# for in allowedEfforts, also has the gateway model "NAME.max", which the chart renders beside it, so that is a
+# selfhosted provider that serves a model), "tag KEY" (an image that the release would run and no sha256 digest
+# pins; KEY is its values key, never the image) and "!" or "!secret" for a name or a type that is not a plain
+# one, which jq refused to print. A model that an agent sets reasoningEffort max on, or lists max for in
+# allowedEfforts, also has the gateway model "NAME.max", which the chart renders beside it, so that is a
 # "model" line too.
 # shellcheck disable=SC2016 # a jq program, not a shell expansion
 facts="$(printf '%s' "$dry_run" | jq -r '
@@ -676,6 +677,7 @@ facts="$(printf '%s' "$dry_run" | jq -r '
   def subdomain: type == "string" and length <= 253 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\\z");
   def obj: if type == "object" then . else {} end;
   def live: to_entries | map(select(.value | type == "object"));
+  def pinned: type == "string" and test("@sha256:[a-f0-9]{64}\\z");
   ((.chart.values | obj) * (.config | obj)) as $v
   | ($v.providers | obj) as $providers
   | ($v.models | obj | live) as $models
@@ -690,7 +692,13 @@ facts="$(printf '%s' "$dry_run" | jq -r '
     ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj)
       | select(.type == "selfhosted" and .secretRef != null)
       | (.secretRef | obj | .name) as $n | if ($n | subdomain) then "secret " + $n else "!secret" end),
-    ($agents[] | if (.key | dns) then "agent " + .key else "!" end)
+    ($agents[] | if (.key | dns) then "agent " + .key else "!" end),
+    # "tag KEY": an image the release would run that no digest pins. KEY is a values key named here, never a value.
+    (select(any($models[]; ($providers[.value.provider | if type == "string" then . else "" end] | obj | .type) == "mock")
+        and ($v.mock | obj | .image | pinned | not)) | "tag mock.image"),
+    ($v.orchestration | obj | select(.enabled == true)
+      | (select(.filterImage | pinned | not) | "tag orchestration.filterImage"),
+        (select(.snapshotImage | type == "string" and . != "" and (pinned | not)) | "tag orchestration.snapshotImage"))
 ' | awk '!seen[$0]++')" || die "could not read the values Helm computed; nothing was changed"
 wait_models=""
 new_agents=""
@@ -710,6 +718,16 @@ while IFS= read -r line; do
         exit 2
       fi
       selfhosted_served=1
+      ;;
+    "tag "*)
+      # Off kind the cluster pulls each image from a registry, where a tag can move, so only a digest says which
+      # image runs. kind runs the images loaded into it, so there the line is ignored.
+      case "${DRYDOCK_PLATFORM:-kind}" in
+        existing | disposable)
+          log "error: DRYDOCK_PLATFORM=$DRYDOCK_PLATFORM pulls images from a registry and ${line#tag } is not pinned by a sha256 digest; set ${line#tag } to <repository>@sha256:<digest> in a deployment file (images/README.md); nothing was changed"
+          exit 2
+          ;;
+      esac
       ;;
     "secret "*) key_secrets="$key_secrets ${line#secret }" ;;
     "type "*)
