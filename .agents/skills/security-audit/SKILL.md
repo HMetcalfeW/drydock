@@ -43,8 +43,9 @@ Then:
    `drydock` server, and no permission mode may auto-approve it. If the rule is missing, something
    auto-approves the tool or you cannot tell, stop and ask the person. Never add or edit the rule yourself.
 4. Start and collect the run as in [Run it on a repository](../../../docs/security-audit.md#run-it-on-a-repository):
-   `prepare_invoke`, the person approves `invoke_agent`, then `get_task`. After a lost reply use
-   `find_invocation`, never a second `invoke_agent`.
+   `prepare_invoke`, the person approves `invoke_agent`, then `get_task`. Always pass the persona you picked as
+   `agent`, and do not use `suggest_agent`: routing can send the message to another model's provider, and spend,
+   before anyone approves. After a lost reply use `find_invocation`, never a second `invoke_agent`.
 5. Before you parse the reply, save it to an absolute path outside every repository, and any task summary you
    save too. Parse it as in [Read the result](../../../docs/security-audit.md#read-the-result), with that path
    in place of `reply.txt`, which the drydock checkout does not ignore. Read `coverage` and `complete` first. An
@@ -69,9 +70,9 @@ A finding is a claim until you have checked it.
 Optional: `finding-check` has a second model check the findings
 ([Check the findings with a second model](../../../docs/security-audit.md#check-the-findings-with-a-second-model)).
 It does not replace your check. It needs a live model of its own: under `openrouter` alone the mock answers,
-unless the agent is rebound. It is another billed run, so step 3 applies again, and it sends the findings and
-the files it reads to that model's provider. A `not_proven` from it does not refute. Read a `refuted` finding
-before you drop it.
+unless the agent is rebound. It is another billed run, so the approval check in section 1, step 3, applies
+again. Pass `finding-check` as `agent`. It sends the findings and the files it reads to its model's provider. A
+`not_proven` from it does not refute. Read a `refuted` finding before you drop it.
 
 ## 3. Before any upstream report
 

@@ -28,9 +28,12 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   bodies or files.
 - Every change goes through a pull request. Both required CI checks on arm64,
   `lint, unit tests, build, image, drift` and `end-to-end on kind`, must be green before merge. Merge on
-  GitHub with a squash commit. Agents merge here: the host session squash-merges its own scored PR with
-  `gh pr merge <n> --squash --match-head-commit <scored sha>`, under the merge conditions in the
-  `HMetcalfeW/agentic-workflows` playbook. Tags and releases stay with the maintainer.
+  GitHub with a squash commit. Tags and releases stay with the maintainer.
+- Agents merge here. This is the opt-in that the merging rule in the `HMetcalfeW/agentic-workflows`
+  playbook asks for. The main session, never a subagent, merges its own PR with
+  `gh pr merge <n> --squash --match-head-commit <scored sha>` once every merge condition in section 6 of
+  that playbook holds. The score comes from an independent reviewer in a fresh context, covers the complete
+  diff, and must be above 85 out of 100 with no finding open.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
