@@ -241,6 +241,13 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
   write `RoleBinding` there.
+- Every Deployment the chart renders meets the restricted Pod Security Standard, turns service links off, sets
+  a memory limit and an ephemeral-storage limit, and mounts no ServiceAccount token unless it calls the
+  Kubernetes API (the filter does). `TestPodsMeetRestricted` checks every rendered Deployment, a new one
+  included.
+- Off kind (`existing`, `disposable`) `hack/profile.sh` refuses an image that is not pinned by digest:
+  `mock.image`, `orchestration.filterImage` and `orchestration.snapshotImage`. `mock.image` accepts only the
+  kind default or a digest.
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
@@ -395,8 +402,8 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    the checks of a private repository's token
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
    such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
-   (`make drift` checks it). Its Go builder tag follows `GO_VERSION` by hand: `make lint` checks only the root
-   `Dockerfile`.
+   (`make drift` checks it). `make lint` checks its Go builder tag against `GO_VERSION`, as in every Dockerfile
+   that builds with golang.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for

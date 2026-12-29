@@ -11,6 +11,31 @@ describes. Each base image is pinned by digest.
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
 | [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | kagent's `golang-adk` image |
 
+## Images on another cluster
+
+Three chart keys take an image.
+
+| Chart key | Image |
+|---|---|
+| `mock.image` | the mock, `mock-llm` |
+| `orchestration.filterImage` | [`orchestration-filter`](#orchestration-filter) |
+| `orchestration.snapshotImage` | [`snapshot-store`](#snapshot-store) |
+
+With `DRYDOCK_PLATFORM=existing` or `disposable`, `make profile` refuses an image that the release would
+run unless a digest pins it. A tag can move to another image. A digest cannot. Set the keys you use in a
+[deployment file](../docs/deployment.md):
+
+```yaml
+mock:
+  image: <registry>/mock-llm@sha256:<digest>
+orchestration:
+  filterImage: <registry>/orchestration-filter@sha256:<digest>
+  snapshotImage: <registry>/drydock-snapshot-store@sha256:<digest>
+```
+
+Replace each `<registry>` and `<digest>`. Use the digest of an image that you pushed, or one from a
+[signed release](#signed-releases). On kind, leave these keys out.
+
 ## Signed releases
 
 The repository owner runs **release images** from the Actions tab on reviewed `main` after CI passes
@@ -85,7 +110,7 @@ the binary, running as user 65532.
   `hack/orchestration-kind.sh` builds it in CI. `hack/local-review-kind.py` builds it for a live review.
 - **Based on.** `golang`, pinned by digest, for the build stage, and `gcr.io/distroless/static:nonroot`,
   pinned by digest, for the final stage. A comment in the Dockerfile asks you to keep the Go tag in step
-  with `GO_VERSION` in `install/versions.env`. `make lint` checks that only for the root `Dockerfile`.
+  with `GO_VERSION` in `install/versions.env`, and `make lint` checks it.
 - **Build context.** [`Dockerfile.dockerignore`](orchestration-filter/Dockerfile.dockerignore) limits the
   context to `go.mod`, `go.sum`, `cmd/orchestration-filter` and `internal/orchestration`.
 - **Drift check.** None. The build scripts refuse to build from files that git does not track.
