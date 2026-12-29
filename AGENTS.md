@@ -30,7 +30,7 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   `lint, unit tests, build, image, drift` and `end-to-end on kind`, must be green before merge. Merge on
   GitHub with a squash commit. Agents merge here: the host session squash-merges its own scored PR with
   `gh pr merge <n> --squash --match-head-commit <scored sha>`, under the merge conditions in the
-  `HMetcalfeW/agent-workflows` playbook. Tags and releases stay with the maintainer.
+  `HMetcalfeW/agentic-workflows` playbook. Tags and releases stay with the maintainer.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
