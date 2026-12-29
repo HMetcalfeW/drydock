@@ -2,6 +2,10 @@
 # Scoped existing- and disposable-cluster admin kubeconfig projection and cluster-marker checks.
 # Sourced by hack/lib.sh from use_cluster_kubeconfig / try_cluster_kubeconfig after clean_env.
 # Works on bash 3.2; relies only on system /usr/bin/python3 -I -B (no PyYAML) and verified kubectl.
+#
+# A trust file with an eks object names an EKS cluster and takes the place of a supplied kubeconfig. The projected
+# file then holds the one exec entry written here: the aws that use_aws accepted, fixed arguments and variables,
+# every one of them a JSON-quoted string. kubectl runs it and keeps the token; no script here reads one.
 
 # _existing_admin_fail MSG: removes any projected kubeconfig, restores the fail-closed ENOTDIR
 # KUBECONFIG sentinel, and dies with MSG.
@@ -12,9 +16,11 @@ _existing_admin_fail() {
   die "$1"
 }
 
-# _existing_admin_py SUBCOMMAND ARGS...: shared isolated Python helper for strict 4-field mTLS
-# kubeconfig projection (`project`) and disposable cluster-marker verification (`verify-marker`).
-# Sharing one module guarantees identical canonical server URL normalization across both paths.
+# _existing_admin_py SUBCOMMAND ARGS...: shared isolated Python helper. `trust-form` checks the trust and prints
+# what it names; `project` writes the kubeconfig (a supplied one, strict 4-field mTLS, or the eks exec entry);
+# `verify-identity` and `verify-marker` check what the cluster answers. Sharing one module guarantees identical
+# trust reading and canonical server URL normalization across them. The script is python's standard input, so
+# every other input is an argument or a file.
 _existing_admin_py() {
   /usr/bin/python3 -I -B - "$@" <<'PY'
 import base64
@@ -33,6 +39,16 @@ HEX64_RE = re.compile(r"[0-9a-f]{64}")
 B64_RE = re.compile(r"[A-Za-z0-9+/=]+")
 UID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# The keys of a trust file's eks object, all required and no other allowed. Each pattern must match the whole value.
+EKS_KEYS = {
+    "cluster_name": re.compile(r"[a-z][a-z0-9-]{2,24}"),
+    "region": re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]"),
+    "role_arn": re.compile(r"arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}"),
+    "aws_profile": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"),
+    "certificate_authority_data": B64_RE,
+}
+# An unknown key of eks is named only when it looks like a key, so that a value written as one is not printed.
+PLAIN_KEY_RE = re.compile(r"[a-z][a-z_]{0,39}")
 
 FORBIDDEN_CLUSTER_KEYS = {
     "proxy-url",
@@ -544,16 +560,68 @@ def parse_kubeconfig(raw_bytes):
     return parse_strict_yaml(text)
 
 
-def decode_b64_strict(value, label):
+def decode_b64_strict(value, label, source="kubeconfig "):
     if not isinstance(value, str) or not value or not B64_RE.fullmatch(value):
-        fail(f"kubeconfig {label} must be valid non-empty base64")
+        fail(f"{source}{label} must be valid non-empty base64")
     try:
         decoded = base64.b64decode(value.encode("ascii"), validate=True)
     except Exception:
-        fail(f"kubeconfig {label} is not valid base64")
+        fail(f"{source}{label} is not valid base64")
     if not decoded:
-        fail(f"kubeconfig {label} decoded to empty bytes")
+        fail(f"{source}{label} decoded to empty bytes")
     return decoded
+
+
+def render_kubeconfig(server, ca_b64, user):
+    """The projected kubeconfig: one cluster, one user and one context, all named drydock."""
+    return (
+        "apiVersion: v1\n"
+        "kind: Config\n"
+        "clusters:\n"
+        "- name: drydock\n"
+        "  cluster:\n"
+        f"    server: {server}\n"
+        f"    certificate-authority-data: {ca_b64}\n"
+        "users:\n"
+        "- name: drydock\n"
+        "  user:\n"
+        f"{user}"
+        "contexts:\n"
+        "- name: drydock\n"
+        "  context:\n"
+        "    cluster: drydock\n"
+        "    user: drydock\n"
+        "current-context: drydock\n"
+    )
+
+
+def eks_exec_user(eks, aws_path, real_home, system_path, scratch_home):
+    """The user of an EKS kubeconfig. Every scalar is a JSON string, so no value can add a key."""
+    quote = json.dumps
+    args = [
+        "eks", "get-token",
+        "--cluster-name", eks["cluster_name"],
+        "--region", eks["region"],
+        "--role-arn", eks["role_arn"],
+        "--profile", eks["aws_profile"],
+        "--output", "json",
+    ]
+    env = (
+        ("HOME", real_home),
+        ("PATH", f"{os.path.dirname(aws_path)}:{system_path}"),
+        ("AWS_SHARED_CREDENTIALS_FILE", "/dev/null"),
+        ("AWS_PAGER", ""),
+        ("AWS_CLI_AUTO_PROMPT", "off"),
+        ("AWS_CLI_HISTORY_FILE", scratch_home),
+    )
+    return (
+        "    exec:\n"
+        f"      apiVersion: {quote('client.authentication.k8s.io/v1beta1')}\n"
+        f"      interactiveMode: {quote('Never')}\n"
+        f"      command: {quote(aws_path)}\n"
+        f"      args: {quote(args)}\n"
+        "      env:\n"
+    ) + "".join(f"      - {{name: {quote(name)}, value: {quote(value)}}}\n" for name, value in env)
 
 
 def validate_and_project_kubeconfig(doc, want_server, want_ca_sha256):
@@ -642,27 +710,8 @@ def validate_and_project_kubeconfig(doc, want_server, want_ca_sha256):
     elif cur_ctx is not None and cur_ctx != "":
         fail("kubeconfig sets current-context without a matching context entry")
 
-    projected = (
-        "apiVersion: v1\n"
-        "kind: Config\n"
-        "clusters:\n"
-        "- name: drydock\n"
-        "  cluster:\n"
-        f"    server: {server}\n"
-        f"    certificate-authority-data: {ca_b64}\n"
-        "users:\n"
-        "- name: drydock\n"
-        "  user:\n"
-        f"    client-certificate-data: {cert_b64}\n"
-        f"    client-key-data: {key_b64}\n"
-        "contexts:\n"
-        "- name: drydock\n"
-        "  context:\n"
-        "    cluster: drydock\n"
-        "    user: drydock\n"
-        "current-context: drydock\n"
-    )
-    return projected, server
+    user = f"    client-certificate-data: {cert_b64}\n    client-key-data: {key_b64}\n"
+    return render_kubeconfig(server, ca_b64, user), server
 
 
 def parse_trust_json(raw_bytes, label):
@@ -687,10 +736,34 @@ def write_private_file(path, text):
         fh.write(text.encode("utf-8"))
 
 
-def cmd_project(args):
-    if len(args) != 8:
-        fail("internal error: invalid argument count to existing-admin projector")
-    mode, root, real_home, out_cfg, out_meta, drydock_kc, disp_trust_file, disp_trust_sha = args
+def validate_eks(trust, label, api_ca_sha):
+    """The eks object of a trust file, checked against the closed key set and against the trust's CA and server."""
+    eks = trust["eks"]
+    if not isinstance(eks, dict):
+        fail(f"{label} eks must be an object")
+    for key in eks:
+        if key not in EKS_KEYS:
+            shown = key if PLAIN_KEY_RE.fullmatch(key) else "<key>"
+            fail(f"{label} eks.{shown} is not a known key")
+    for key, pattern in EKS_KEYS.items():
+        if key not in eks:
+            fail(f"{label} eks.{key} is required")
+        if not isinstance(eks[key], str) or not pattern.fullmatch(eks[key]):
+            fail(f"{label} eks.{key} is malformed")
+    ca = decode_b64_strict(eks["certificate_authority_data"], "certificate_authority_data", f"{label} eks.")
+    if not hmac.compare_digest(hashlib.sha256(ca).hexdigest(), api_ca_sha):
+        fail(f"{label} eks.certificate_authority_data does not match api_ca_sha256")
+    endpoint = r"https://[0-9A-Fa-f]{32}\.[a-z0-9]{2,4}\." + re.escape(eks["region"]) + r"\.eks\.amazonaws\.com"
+    if not re.fullmatch(endpoint, trust["api_server"]):
+        fail(f"{label} api_server is not an EKS endpoint of the region in eks.region")
+    return eks
+
+
+def load_trust(mode, root, real_home, drydock_kc, disp_trust_file, disp_trust_sha):
+    """Reads and checks the trust that mode names: (root_id, api_server, api_ca_sha, kc_path, cluster_uid, eks).
+
+    eks is None for a trust file without an eks object, and kc_path is then the kubeconfig to project. With an eks
+    object there is no kubeconfig to project, and naming one is refused."""
     try:
         rst = os.stat(root)
     except OSError as exc:
@@ -699,11 +772,14 @@ def cmd_project(args):
 
     trust_dir = os.path.join(real_home, ".config", "drydock")
     persistent_trust_path = os.path.join(trust_dir, "cluster-trust.json")
+    kc_path = ""
     cluster_uid = ""
+    eks = None
+    no_kubeconfig = "DRYDOCK_KUBECONFIG is required when DRYDOCK_PLATFORM=existing"
 
     if mode == "existing":
-        if not drydock_kc:
-            fail("DRYDOCK_KUBECONFIG is required when DRYDOCK_PLATFORM=existing")
+        if not drydock_kc and not os.path.lexists(persistent_trust_path):
+            fail(no_kubeconfig)
         validate_trust_parent_dir(trust_dir, required=True)
         trust_bytes = read_private_file(persistent_trust_path, "cluster trust file", root_id, real_home)
         trust = parse_trust_json(trust_bytes, persistent_trust_path)
@@ -711,7 +787,14 @@ def cmd_project(args):
         api_ca_sha = trust.get("api_ca_sha256")
         if not isinstance(api_ca_sha, str) or not HEX64_RE.fullmatch(api_ca_sha):
             fail("cluster-trust.json api_ca_sha256 must be 64 lowercase hex characters")
-        kc_path = drydock_kc
+        if "eks" in trust:
+            eks = validate_eks(trust, "cluster-trust.json", api_ca_sha)
+            if drydock_kc:
+                fail("cluster-trust.json has an eks object, so DRYDOCK_KUBECONFIG must be unset")
+        elif not drydock_kc:
+            fail(no_kubeconfig)
+        else:
+            kc_path = drydock_kc
     elif mode == "disposable":
         if not disp_trust_file:
             fail("DRYDOCK_DISPOSABLE_TRUST_FILE is required when DRYDOCK_PLATFORM=disposable")
@@ -726,9 +809,14 @@ def cmd_project(args):
         api_ca_sha = trust.get("api_ca_sha256")
         if not isinstance(api_ca_sha, str) or not HEX64_RE.fullmatch(api_ca_sha):
             fail("disposable trust api_ca_sha256 must be 64 lowercase hex characters")
-        kc_path = trust.get("kubeconfig_path")
-        if not isinstance(kc_path, str) or not kc_path:
-            fail("disposable trust kubeconfig_path is required")
+        if "eks" in trust:
+            eks = validate_eks(trust, "disposable trust", api_ca_sha)
+            if "kubeconfig_path" in trust:
+                fail("disposable trust has an eks object, so kubeconfig_path must be absent")
+        else:
+            kc_path = trust.get("kubeconfig_path")
+            if not isinstance(kc_path, str) or not kc_path:
+                fail("disposable trust kubeconfig_path is required")
         cluster_uid = trust.get("cluster_uid")
         if not isinstance(cluster_uid, str) or not UID_RE.fullmatch(cluster_uid):
             fail("disposable trust cluster_uid must be a non-empty identifier")
@@ -744,12 +832,75 @@ def cmd_project(args):
                 fail("disposable trust collides with enrolled persistent cluster-trust.json; refusing to target persistent cluster")
     else:
         fail("unsupported existing-admin mode")
+    return root_id, api_server, api_ca_sha, kc_path, cluster_uid, eks
 
-    kc_bytes = read_private_file(kc_path, "kubeconfig", root_id, real_home, reject_default_kc=True)
-    doc = parse_kubeconfig(kc_bytes)
-    projected, server = validate_and_project_kubeconfig(doc, api_server, api_ca_sha)
+
+def cmd_trust_form(args):
+    if len(args) != 6:
+        fail("internal error: invalid argument count to existing-admin trust reader")
+    eks = load_trust(*args)[5]
+    print(f"eks {eks['aws_profile']}" if eks else "kubeconfig")
+
+
+def cmd_project(args):
+    if len(args) != 11:
+        fail("internal error: invalid argument count to existing-admin projector")
+    mode, root, real_home, out_cfg, out_meta, drydock_kc, disp_trust_file, disp_trust_sha = args[:8]
+    aws_path, system_path, scratch_home = args[8:]
+    root_id, api_server, api_ca_sha, kc_path, cluster_uid, eks = load_trust(
+        mode, root, real_home, drydock_kc, disp_trust_file, disp_trust_sha
+    )
+    meta = {"api_server": api_server, "cluster_uid": cluster_uid}
+
+    if eks is None:
+        if aws_path:
+            fail("the trust file changed while it was read; run this again")
+        kc_bytes = read_private_file(kc_path, "kubeconfig", root_id, real_home, reject_default_kc=True)
+        doc = parse_kubeconfig(kc_bytes)
+        projected, meta["api_server"] = validate_and_project_kubeconfig(doc, api_server, api_ca_sha)
+    else:
+        if not os.path.isabs(aws_path) or any(ch.isspace() or not ch.isprintable() for ch in aws_path):
+            fail("the aws path must be absolute with no whitespace or control character")
+        user = eks_exec_user(eks, aws_path, real_home, system_path, scratch_home)
+        projected = render_kubeconfig(api_server, eks["certificate_authority_data"], user)
+        arn = eks["role_arn"].split(":")
+        meta["eks"] = {
+            "account": arn[4],
+            "role_name": arn[5].split("/", 1)[1],
+            "aws_profile": eks["aws_profile"],
+        }
+
     write_private_file(out_cfg, projected)
-    write_private_file(out_meta, json.dumps({"api_server": server, "cluster_uid": cluster_uid}))
+    write_private_file(out_meta, json.dumps(meta))
+
+
+def unique_pairs(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def cmd_verify_identity(args):
+    """whoami_path holds what `kubectl auth whoami -o json` printed. The cluster must see the trusted role."""
+    if len(args) != 2:
+        fail("internal error: invalid argument count to EKS identity verifier")
+    meta_path, whoami_path = args
+    with open(meta_path, "r", encoding="utf-8") as fh:
+        eks = json.load(fh)["eks"]
+    refusal = "the cluster sees this sign-in as another identity than the trusted role"
+    try:
+        with open(whoami_path, "rb") as fh:
+            doc = json.loads(fh.read(MAX_FILE_BYTES).decode("utf-8"), object_pairs_hook=unique_pairs)
+        username = doc["status"]["userInfo"]["username"]
+    except Exception:
+        fail(refusal)
+    prefix = f"arn:aws:sts::{eks['account']}:assumed-role/{eks['role_name']}/"
+    if not isinstance(username, str) or not username.startswith(prefix):
+        fail(refusal)
+    session = username[len(prefix):]
+    if not session or "/" in session:
+        fail(refusal)
 
 
 def cmd_verify_marker(args):
@@ -796,8 +947,12 @@ def main():
     if len(sys.argv) < 2:
         fail("internal error: missing existing-admin subcommand")
     sub = sys.argv[1]
-    if sub == "project":
+    if sub == "trust-form":
+        cmd_trust_form(sys.argv[2:])
+    elif sub == "project":
         cmd_project(sys.argv[2:])
+    elif sub == "verify-identity":
+        cmd_verify_identity(sys.argv[2:])
     elif sub == "verify-marker":
         cmd_verify_marker(sys.argv[2:])
     else:
@@ -809,11 +964,43 @@ if __name__ == "__main__":
 PY
 }
 
+# _existing_admin_redact: the first four lines of standard input, without the ARNs, account IDs and EKS tokens
+# that an error may quote. It reads all of its input, so no writer sees a closed pipe.
+_existing_admin_redact() {
+  sed -E -e '5,$d' -e 's/arn:[A-Za-z0-9_-]*:[^[:space:]"'\'']*/<arn>/g' -e 's/k8s-aws-v1\.[A-Za-z0-9_.=-]*/<token>/g' -e 's/[0-9]{12}/<account>/g'
+}
+
+# _existing_admin_verify_identity KUBECTL DIR META PROFILE: asks the cluster who the EKS sign-in is, in the first
+# request that reaches it, and returns only for the trusted role. kubectl gets the token from aws; no script does.
+# A sign-in that has lapsed is the operator's to renew (exit 2).
+_existing_admin_verify_identity() {
+  local kubectl="$1" dir="$2" meta="$3" profile="$4" rc=0 said="" line
+  local answer="$dir/whoami.json" err="$dir/whoami.err"
+  "$kubectl" auth whoami -o json >"$answer" 2>"$err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    said="$(cat "$err" 2>/dev/null || true)"
+    if aws_signin_lapsed "$said"; then
+      rm -rf "$SCRATCH_HOME/kube"
+      KUBECONFIG="/dev/null/drydock-disabled"
+      export KUBECONFIG
+      log "error: the AWS sign-in for profile $profile is missing or has lapsed; sign in again (for IAM Identity Center: aws sso login --profile $profile) and rerun"
+      exit 2
+    fi
+    printf '%s\n' "$said" | _existing_admin_redact | while IFS= read -r line; do log "kubectl: $line"; done
+    _existing_admin_fail "could not confirm the EKS identity"
+  fi
+  if ! _existing_admin_py verify-identity "$meta" "$answer" 2>"$err"; then
+    said="$(cat "$err" 2>/dev/null || true)"
+    _existing_admin_fail "${said:-could not confirm the EKS identity}"
+  fi
+  rm -f "$answer" "$err"
+}
+
 # use_existing_cluster_kubeconfig: validates trust & kubeconfig, writes a projected 0600 kubeconfig
-# under $SCRATCH_HOME/kube/config, verifies the cluster-side disposable marker invariant via verified
-# kubectl, and exports KUBECONFIG.
+# under $SCRATCH_HOME/kube/config, verifies the EKS identity (a trust with an eks object) and the
+# cluster-side disposable marker invariant via verified kubectl, and exports KUBECONFIG.
 use_existing_cluster_kubeconfig() {
-  local mode="${DRYDOCK_PLATFORM-}" dir cfg meta err kubectl marker_out
+  local mode="${DRYDOCK_PLATFORM-}" dir cfg meta err kubectl marker_out form aws_profile="" aws_path=""
   case "$mode" in
     existing | disposable) ;;
     *) die "use_existing_cluster_kubeconfig requires DRYDOCK_PLATFORM=existing or disposable" ;;
@@ -825,8 +1012,26 @@ use_existing_cluster_kubeconfig() {
   meta="$dir/meta.json"
   err="$dir/project.err"
 
+  if ! form="$(_existing_admin_py trust-form "$mode" "$ROOT" "$REAL_HOME" \
+    "${DRYDOCK_KUBECONFIG-}" "${DRYDOCK_DISPOSABLE_TRUST_FILE-}" "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}" 2>"$err")"; then
+    form="$(cat "$err" 2>/dev/null || true)"
+    _existing_admin_fail "${form:-existing-cluster trust validation failed}"
+  fi
+  case "$form" in
+    kubeconfig) ;;
+    "eks "*)
+      aws_profile="${form#eks }"
+      # For the messages of use_aws only: what needs aws, where its setup is described and the profile to sign in to.
+      AWS_PURPOSE="the EKS sign-in" AWS_GUIDE=docs/eks.md AWS_PROFILE="$aws_profile" use_aws
+      refuse_aws_alias eks
+      aws_path="$AWS"
+      ;;
+    *) _existing_admin_fail "existing-cluster trust validation failed" ;;
+  esac
+
   if ! _existing_admin_py project "$mode" "$ROOT" "$REAL_HOME" "$cfg" "$meta" \
-    "${DRYDOCK_KUBECONFIG-}" "${DRYDOCK_DISPOSABLE_TRUST_FILE-}" "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}" 2>"$err"; then
+    "${DRYDOCK_KUBECONFIG-}" "${DRYDOCK_DISPOSABLE_TRUST_FILE-}" "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}" \
+    "$aws_path" "$SYSTEM_PATH" "$SCRATCH_HOME" 2>"$err"; then
     local msg
     msg="$(cat "$err" 2>/dev/null || true)"
     _existing_admin_fail "${msg:-existing-cluster kubeconfig validation failed}"
@@ -836,6 +1041,7 @@ use_existing_cluster_kubeconfig() {
   kubectl="$(trusted_tool kubectl)"
   KUBECONFIG="$cfg"
   export KUBECONFIG
+  [ -z "$aws_path" ] || _existing_admin_verify_identity "$kubectl" "$dir" "$meta" "$aws_profile"
 
   if [ "$mode" = existing ]; then
     local krc=0
