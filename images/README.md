@@ -71,11 +71,12 @@ say whether the tag exists, the job stops. GHCR has no immutable tags: someone w
 package can still move a tag outside the workflow, so deploy by `repository@sha256:<digest>`, never by
 tag.
 
-**First release.** The workflow uses its GitHub token to publish, and new GHCR packages start private.
-The copy under `scanned-…` creates the package, so that the registry can then say whether it has the
-release tag. The nightly scan reads GHCR without a login, so make each package public after its first
-release. For an existing package, grant this repository write access in the package's Actions settings.
-[GHCR package access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+**First release.** The copy under `scanned-…` creates the package, so that the registry can then say
+whether it has the release tag. The workflow publishes with its GitHub token, so a new package takes this
+repository's visibility: public here, private from a private fork. The nightly scan reads GHCR without a
+login, so check that a new package is public. For a package that something else created, grant this
+repository write access in the package's Actions settings.
+[Packages and GitHub Actions](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions).
 
 **After a release.** A failed job, and a run that finds `sha-<commit>` already there, may leave a
 `scanned-…` tag behind. After all three jobs succeed, share the `repository@sha256:<digest>` references

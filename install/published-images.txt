@@ -2,3 +2,6 @@
 # After each release, a pull request adds the three lines that the release workflow prints, each
 # ghcr.io/hmetcalfew/drydock/<image>@sha256:<digest>. An image stays listed while people may still run it.
 # Blank lines and lines that start with # are skipped; any other line is refused.
+ghcr.io/hmetcalfew/drydock/mock-llm@sha256:450e252e7332c075e9be897753684a40265ce3930389137dc7bd3e336ca60926
+ghcr.io/hmetcalfew/drydock/orchestration-filter@sha256:07ab6eb9494cfc452d756b89705a180ad65b9e0228ba1db347819a3253987698
+ghcr.io/hmetcalfew/drydock/snapshot-store@sha256:0277edddb2af7a3f1d5c2efda59b507915c7abc191f84295955605ca46ec47bb
