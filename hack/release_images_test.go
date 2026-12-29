@@ -90,7 +90,8 @@ func TestReleaseImagesWorkflow(t *testing.T) {
 		{"image": "snapshot-store", "dockerfile": "images/snapshot-store/Dockerfile"},
 	}, job.Strategy.Matrix.Include)
 
-	// An action step names its repository and its whole `with` map. A run step has a script: run is its
+	// An action step names its whole `with` map and the exact commit it is pinned to: these actions run with the
+	// right to publish and sign, so a bump is made here too, on purpose. A run step has a script: run is its
 	// exact text where one line says everything, and empty where a test below runs it.
 	want := []struct {
 		name   string
@@ -101,20 +102,24 @@ func TestReleaseImagesWorkflow(t *testing.T) {
 		run    string
 	}{
 		{name: "Check release repository and ref"},
-		{name: "Check out", action: "actions/checkout", with: map[string]any{
+		{name: "Check out", action: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", with: map[string]any{
 			"ref": "${{ github.sha }}", "persist-credentials": false,
 		}},
 		{name: "Read the image pins", id: "pins"},
-		{name: "Set up Buildx", action: "docker/setup-buildx-action", with: map[string]any{
+		{name: "Set up Buildx", action: "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1", with: map[string]any{
 			"driver-opts": "network=host\nimage=${{ steps.pins.outputs.buildkit }}\n",
 		}},
-		{name: "Install Cosign", action: "sigstore/cosign-installer", with: map[string]any{"cosign-release": "v3.1.7"}},
+		{name: "Install Cosign", action: "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4", with: map[string]any{
+			"cosign-release": "v3.1.7",
+		}},
 		{name: "Install the pinned tools", run: "make tools"},
 		{
 			name: "Start the scan registry", env: map[string]string{"REGISTRY_IMAGE": "${{ steps.pins.outputs.registry }}"},
-			run: `docker run -d --name scan-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"`,
+			run: "set -euo pipefail\n" +
+				`docker run -d --name scan-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"` + "\n" +
+				"curl -q -fsS --retry 30 --retry-delay 1 --retry-all-errors --max-time 5 -o /dev/null http://127.0.0.1:5000/v2/\n",
 		},
-		{name: "Build to the scan registry", id: "build", action: "docker/build-push-action", with: map[string]any{
+		{name: "Build to the scan registry", id: "build", action: "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0", with: map[string]any{
 			"context": ".", "file": "${{ matrix.dockerfile }}", "platforms": "linux/amd64,linux/arm64",
 			"push": true, "tags": "localhost:5000/${{ matrix.image }}:scan",
 			"provenance": "mode=max", "attests": "type=sbom,generator=${{ steps.pins.outputs.sbom }}",
@@ -126,7 +131,7 @@ func TestReleaseImagesWorkflow(t *testing.T) {
 			env:  map[string]string{"IMAGE_NAME": "${{ matrix.image }}", "IMAGE_DIGEST": "${{ steps.build.outputs.digest }}"},
 			run:  `hack/image-scan.sh "$IMAGE_NAME" "localhost:5000/$IMAGE_NAME@$IMAGE_DIGEST"`,
 		},
-		{name: "Log in to GHCR", action: "docker/login-action", with: map[string]any{ //nolint:gosec // the password input is a GitHub Actions expression
+		{name: "Log in to GHCR", action: "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0", with: map[string]any{ //nolint:gosec // the password input is a GitHub Actions expression
 			"registry": "ghcr.io", "username": "${{ github.actor }}", "password": "${{ github.token }}",
 		}},
 		{name: "Upload the scanned image", env: map[string]string{
@@ -147,7 +152,7 @@ func TestReleaseImagesWorkflow(t *testing.T) {
 		}},
 	}
 	require.Len(t, job.Steps, len(want))
-	pins := regexp.MustCompile(`(?m)^[ \t]+uses: ([^ @]+)@([0-9a-f]{40}) # v[0-9]+\.[0-9]+\.[0-9]+$`).FindAllStringSubmatch(src, -1)
+	pins := regexp.MustCompile(`(?m)^[ \t]+uses: (([^ @]+@[0-9a-f]{40}) # v[0-9]+\.[0-9]+\.[0-9]+)$`).FindAllStringSubmatch(src, -1)
 	for i, w := range want {
 		step := job.Steps[i]
 		assert.Equal(t, w.name, step.Name)
@@ -168,7 +173,7 @@ func TestReleaseImagesWorkflow(t *testing.T) {
 		assert.Empty(t, step.Run, w.name)
 		require.NotEmpty(t, pins, "%s is not pinned to a commit with its version", w.name)
 		assert.Equal(t, w.action, pins[0][1], w.name)
-		assert.Equal(t, w.action+"@"+pins[0][2], step.Uses, w.name)
+		assert.Equal(t, pins[0][2], step.Uses, w.name)
 		pins = pins[1:]
 	}
 	assert.Empty(t, pins)
