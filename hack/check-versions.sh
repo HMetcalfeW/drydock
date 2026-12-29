@@ -38,7 +38,7 @@ check_dockerfiles() {
     fi
     froms="$(grep -Ei '^[[:space:]]*FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*([^[:space:]]*/)?golang([:@[:space:]]|$)' "$ROOT/$rel" || true)"
     [ -n "$froms" ] || [ "$rel" = Dockerfile ] || continue
-    # The tag must end at the version: golang:1.27.4 matches, golang:1.27.40 and golang:1.27 do not.
+    # The tag must end at the version: golang:1.27.5 matches, golang:1.27.50 and golang:1.27 do not.
     if [ -z "$froms" ] || grep -Eqv "golang:$GO_VERSION([@[:space:]]|\$)" <<<"$froms"; then
       fail "$rel has no 'FROM golang:$GO_VERSION' builder stage, or one on another tag (GO_VERSION in versions.env)"
     fi

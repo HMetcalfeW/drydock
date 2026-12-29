@@ -390,8 +390,8 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    the checks of a private repository's token
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
    such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
-   (`make drift` checks it). Its Go builder tag follows `GO_VERSION` by hand: `make lint` checks only the root
-   `Dockerfile`.
+   (`make drift` checks it). `make lint` checks its Go builder tag against `GO_VERSION`, as in every Dockerfile
+   that builds with golang.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
