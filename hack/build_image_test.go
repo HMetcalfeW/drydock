@@ -209,6 +209,9 @@ func TestCheckImagesBuildAgent(t *testing.T) {
 func TestCheckVersionsBuildAgent(t *testing.T) {
 	t.Parallel()
 	const path = "images/build-agent/Dockerfile"
+	_, rest, ok := strings.Cut(goModOK, "\ngo ")
+	require.True(t, ok)
+	version := strings.TrimSpace(rest)
 	stage := func(tag string) string { return "FROM golang:" + tag + "@sha256:abc AS go\nFROM scratch\n" }
 	for _, tc := range []struct {
 		name    string
@@ -216,16 +219,16 @@ func TestCheckVersionsBuildAgent(t *testing.T) {
 		content string
 		ok      bool
 	}{
-		{name: "the alpine tag of GO_VERSION", path: path, content: stage("1.27.4-alpine"), ok: true},
-		{name: "the plain tag of GO_VERSION", path: path, content: stage("1.27.4"), ok: true},
+		{name: "the alpine tag of GO_VERSION", path: path, content: stage(version + "-alpine"), ok: true},
+		{name: "the plain tag of GO_VERSION", path: path, content: stage(version), ok: true},
 		{name: "an old version", path: path, content: stage("1.26.0-alpine")},
-		{name: "a longer patch number", path: path, content: stage("1.27.40-alpine")},
+		{name: "a longer patch number", path: path, content: stage(version + "0-alpine")},
 		{name: "a minor tag", path: path, content: stage("1.27-alpine")},
-		{name: "another variant", path: path, content: stage("1.27.4-bookworm")},
-		{name: "a longer variant", path: path, content: stage("1.27.4-alpine3.24")},
-		{name: "a second stage that is old", path: path, content: stage("1.27.4-alpine") + stage("1.26.0-alpine")},
+		{name: "another variant", path: path, content: stage(version + "-bookworm")},
+		{name: "a longer variant", path: path, content: stage(version + "-alpine3.24")},
+		{name: "a second stage that is old", path: path, content: stage(version+"-alpine") + stage("1.26.0-alpine")},
 		{name: "no Go stage", path: path, content: "FROM scratch\n"},
-		{name: "the alpine tag in another image", path: "images/x/Dockerfile", content: stage("1.27.4-alpine")},
+		{name: "the alpine tag in another image", path: "images/x/Dockerfile", content: stage(version + "-alpine")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -242,7 +245,7 @@ func TestCheckVersionsBuildAgent(t *testing.T) {
 				return
 			}
 			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.path+" has no 'FROM golang:1.27.4'")
+			assert.Contains(t, res.stderr, tc.path+" has no 'FROM golang:"+version+"'")
 			assert.Contains(t, res.stderr, "1 version mismatch")
 		})
 	}
