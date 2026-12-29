@@ -9,8 +9,12 @@ jobs:
   publish:
     name: Publish ${{ matrix.image }}
     if: github.repository == 'HMetcalfeW/drydock' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    # One release of an image at a commit at a time: a run reads the release tag before it writes it.
+    concurrency:
+      group: release-images-${{ matrix.image }}-${{ github.sha }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -42,13 +46,64 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Read the image pins
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pin in registry=REGISTRY_IMAGE buildkit=BUILDKIT_IMAGE sbom=SBOM_SCANNER_IMAGE; do
+            key="${pin#*=}"
+            value="$(sed -n "s/^${key}=//p" install/versions.env)"
+            if [[ ! "$value" =~ ^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[a-f0-9]{64}$ ]]; then
+              printf '%s is not an image pinned as name:tag@sha256 in install/versions.env\n' "$key" >&2
+              exit 1
+            fi
+            printf '%s=%s\n' "${pin%=*}" "$value" >>"$GITHUB_OUTPUT"
+          done
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: |
+            network=host
+            image=${{ steps.pins.outputs.buildkit }}
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.7
+
+      - name: Install the pinned tools
+        shell: bash
+        run: make tools
+
+      - name: Start the scan registry
+        shell: bash
+        env:
+          REGISTRY_IMAGE: ${{ steps.pins.outputs.registry }}
+        run: docker run -d --name scan-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"
+
+      - name: Build to the scan registry
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: localhost:5000/${{ matrix.image }}:scan
+          provenance: mode=max
+          attests: type=sbom,generator=${{ steps.pins.outputs.sbom }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=sha-${{ github.sha }}
+
+      - name: Scan
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: hack/image-scan.sh "$IMAGE_NAME" "localhost:5000/$IMAGE_NAME@$IMAGE_DIGEST"
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -57,32 +112,108 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ghcr.io/hmetcalfew/drydock/${{ matrix.image }}:sha-${{ github.sha }}
-
-      - name: Sign and verify
+      # A tag named after the content, before anything asks about the release tag: it makes a new package,
+      # so that the registry can then say whether the package has the release tag.
+      - name: Upload the scanned image
         shell: bash
         env:
+          IMAGE_NAME: ${{ matrix.image }}
           IMAGE_REPOSITORY: ghcr.io/hmetcalfew/drydock/${{ matrix.image }}
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          SCANNED_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          if [[ ! "${SCANNED_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             printf '%s\n' 'Expected a sha256 image digest from the build step' >&2
             exit 1
           fi
 
+          upload="$IMAGE_REPOSITORY:scanned-${SCANNED_DIGEST#sha256:}"
+          docker buildx imagetools create --tag "$upload" "localhost:5000/$IMAGE_NAME@$SCANNED_DIGEST"
+          # println, because some buildx releases print the whole listing for '{{ .Manifest.Digest }}'.
+          digest="$(docker buildx imagetools inspect "$upload" --format '{{ println .Manifest.Digest }}')" ||
+            digest='no readable digest'
+          if [[ "$digest" != "$SCANNED_DIGEST" ]]; then
+            printf 'error: the registry holds %s under %s, not the scanned %s; it is not signed\n' \
+              "$digest" "$upload" "$SCANNED_DIGEST" >&2
+            exit 1
+          fi
+
+      # GHCR has no immutable tags, so the workflow keeps them: a release tag that exists is never written.
+      - name: Look up the release tag
+        id: release
+        shell: bash
+        env:
+          IMAGE_REPOSITORY: ghcr.io/hmetcalfew/drydock/${{ matrix.image }}
+          IMAGE_TAG: sha-${{ github.sha }}
+          SCANNED_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          tag="$IMAGE_REPOSITORY:$IMAGE_TAG"
+          errors="$(mktemp)"
+          status=0
+          digest="$(docker buildx imagetools inspect "$tag" --format '{{ println .Manifest.Digest }}' 2>"$errors")" ||
+            status=$?
+          cat "$errors" >&2
+          if [[ "$status" -eq 0 && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf '%s already names %s; it is not moved\n' "$tag" "$digest"
+            absent=false
+          # Only the registry saying it has no such tag, in a line about this tag, lets the tag be written.
+          elif [[ "$status" -ne 0 ]] && grep -qixF -e "ERROR: $tag: not found" \
+            -e "ERROR: $tag: manifest unknown" -e "ERROR: $tag: name unknown" "$errors"; then
+            absent=true
+            digest="$SCANNED_DIGEST"
+          else
+            printf 'error: could not tell whether %s exists; the release tag is not written\n' "$tag" >&2
+            exit 1
+          fi
+          printf 'absent=%s\ndigest=%s\n' "$absent" "$digest" >>"$GITHUB_OUTPUT"
+
+      # The release tag is written last, so it only ever names a signed image. A run signs only what it built.
+      - name: Sign, verify and tag
+        shell: bash
+        env:
+          IMAGE_REPOSITORY: ghcr.io/hmetcalfew/drydock/${{ matrix.image }}
+          IMAGE_TAG: sha-${{ github.sha }}
+          IMAGE_DIGEST: ${{ steps.release.outputs.digest }}
+          TAG_ABSENT: ${{ steps.release.outputs.absent }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ || ! "${TAG_ABSENT:-}" =~ ^(true|false)$ ]]; then
+            printf '%s\n' 'Expected a sha256 image digest and whether the release tag is absent' >&2
+            exit 1
+          fi
+          # Cosign takes an empty commit to mean any commit.
+          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s\n' 'Expected the commit of this run in GITHUB_SHA' >&2
+            exit 1
+          fi
+
+          tag="$IMAGE_REPOSITORY:$IMAGE_TAG"
           image="${IMAGE_REPOSITORY}@${IMAGE_DIGEST}"
-          cosign sign --yes "$image"
-          cosign verify \
-            --certificate-identity 'https://github.com/HMetcalfeW/drydock/.github/workflows/release-images.yml@refs/heads/main' \
-            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-            "$image"
+          # The commit too: otherwise someone with package write access could point the tag of a new commit
+          # at an older image that this workflow signed.
+          verify() {
+            cosign verify \
+              --certificate-identity 'https://github.com/HMetcalfeW/drydock/.github/workflows/release-images.yml@refs/heads/main' \
+              --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+              --certificate-github-workflow-sha "$GITHUB_SHA" \
+              "$image"
+          }
+
+          if [[ "$TAG_ABSENT" == true ]]; then
+            cosign sign --yes "$image"
+            verify
+            docker buildx imagetools create --tag "$tag" "$image"
+            digest="$(docker buildx imagetools inspect "$tag" --format '{{ println .Manifest.Digest }}')" ||
+              digest='no readable digest'
+            if [[ "$digest" != "$IMAGE_DIGEST" ]]; then
+              printf 'error: the registry holds %s under %s, not the signed %s\n' "$digest" "$tag" "$IMAGE_DIGEST" >&2
+              exit 1
+            fi
+          elif ! verify; then
+            printf 'error: %s names %s, which this workflow did not sign for this commit. ' "$tag" "$image" >&2
+            printf 'Look at that package version, delete it and run the workflow again. ' >&2
+            printf '%s\n' 'If the Cosign error above is a network failure, run the workflow again first.' >&2
+            exit 1
+          fi
           printf 'Verified image: %s\n' "$image" >> "$GITHUB_STEP_SUMMARY"

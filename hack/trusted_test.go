@@ -147,7 +147,7 @@ func TestToolsBinariesModes(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(tf.root, "install", "binaries.sha256"))
 		require.NoError(t, err)
 		entries := parseBinaries(t, string(data))
-		require.Len(t, entries, 33)
+		require.Len(t, entries, 36)
 		for key, digest := range tf.binaries {
 			assert.Equal(t, digest, entries[key].digest, key)
 		}
@@ -197,7 +197,7 @@ func TestToolsBinariesModes(t *testing.T) {
 		}, "is a bare binary"},
 		{"an extra entry", func(l []string) []string {
 			return append(l, badDigest+"  darwin-arm64/terraform  "+badDigest)
-		}, "has 34 entries, want 33"},
+		}, "has 37 entries, want 36"},
 	}
 	for _, tc := range drift {
 		t.Run("check refuses "+tc.name, func(t *testing.T) {

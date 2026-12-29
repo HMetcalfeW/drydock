@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, tflint,
-# golangci-lint, shellcheck, tofu, tflint-ruleset-aws) into .bin/, each verified against
+# golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype) into .bin/, each verified against
 # install/checksums.txt. A tool whose .bin/<tool> already reports the pinned version is skipped.
 #
 #   hack/tools.sh              install for this platform
-#   hack/tools.sh --verify-all download and verify all 33 assets without installing (version bumps)
+#   hack/tools.sh --verify-all download and verify all 36 assets without installing (version bumps)
 #   hack/tools.sh --update-binaries   write install/binaries.sha256 from the verified assets (version bumps)
 #   hack/tools.sh --check-binaries    offline: install/binaries.sha256 is complete and matches checksums.txt
-#   hack/tools.sh --verify-binaries   compare the binaries inside all 33 assets (every platform) with the file (make drift)
+#   hack/tools.sh --verify-binaries   compare the binaries inside all 36 assets (every platform) with the file (make drift)
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TOOLS="kubectl helm kind kagent jq gitleaks tflint golangci-lint shellcheck tofu tflint-ruleset-aws"
+TOOLS="kubectl helm kind kagent jq gitleaks tflint golangci-lint shellcheck tofu tflint-ruleset-aws grype"
 PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
 CHECKSUMS="$ROOT/install/checksums.txt"
 BINARIES="$ROOT/install/binaries.sha256"
@@ -80,6 +80,11 @@ resolve() {
       ASSET="tflint-ruleset-aws_${os}_${arch}.zip"
       URL="https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v$TFLINT_AWS_RULESET_VERSION/$ASSET"
       MEMBER="tflint-ruleset-aws"
+      ;;
+    grype)
+      ASSET="grype_${GRYPE_VERSION}_${os}_${arch}.tar.gz"
+      URL="https://github.com/anchore/grype/releases/download/v$GRYPE_VERSION/$ASSET"
+      MEMBER="grype"
       ;;
     *) die "unknown tool: $tool" ;;
   esac
@@ -156,6 +161,10 @@ at_pinned_version() {
       # A tflint plugin cannot report its version, so the install leaves a stamp beside it.
       needle="tflint-ruleset-aws $TFLINT_AWS_RULESET_VERSION"
       out="$(cat "$ROOT/.bin/.tflint-ruleset-aws.version" 2>&1)" || return 1
+      ;;
+    grype)
+      needle="grype $GRYPE_VERSION"
+      out="$("$bin" --version 2>&1)" || return 1
       ;;
   esac
   case "$out" in
@@ -304,8 +313,8 @@ check_binaries() {
     done
   done
   count="$(awk '$1 !~ /^#/ && NF' "$BINARIES" | wc -l | tr -d ' ')"
-  [ "$count" = 33 ] || {
-    log "install/binaries.sha256 has $count entries, want 33"
+  [ "$count" = 36 ] || {
+    log "install/binaries.sha256 has $count entries, want 36"
     failures=$((failures + 1))
   }
   [ "$failures" -eq 0 ] || die "$failures problem(s) in install/binaries.sha256"
