@@ -152,14 +152,15 @@ and checks out within the size limit. Nothing outlives the process.
 
 A command that writes a patch from a task's record to a file on your computer:
 `drydock-patch-fetch --session ID --task ID --commit COMMIT --out FILE [--max-kib N]`. The task's shell
-tool must have printed the patch once, between a `-----BEGIN DRYDOCK PATCH-----` line, with the base
-commit, the size and the sha256 in the lines after it, and an `-----END DRYDOCK PATCH-----` line. The
-command writes `FILE`, which must not exist, only when the task has finished, the base is `COMMIT`, the size
-and the sha256 match, the patch is no larger than `--max-kib` (24 by default, 1 to 512), and it reads as
-`git diff --binary --full-index` output that renames or copies no file, changes no symbolic link or
-submodule and names no path that leaves the work tree or enters `.git`. It never applies the patch and
-starts no process. It prints the commands that apply it and the changed paths, those that can run code or
-steer a tool first. The exit status is 0 when written, 1 when refused and 2 for wrong use.
+tool must have printed one patch (identical copies count as one), between a `-----BEGIN DRYDOCK PATCH-----`
+line, with the base commit, the size and the sha256 in the lines after it, and an
+`-----END DRYDOCK PATCH-----` line. The command writes `FILE`, which must not exist, only when the task has
+finished, the base is `COMMIT`, the size and the sha256 match, the patch is no larger than `--max-kib` (24 by
+default, 1 to 512), and it reads as `git diff --binary --full-index` output that renames or copies no file,
+changes no symbolic link or submodule and names no path that leaves the work tree or enters `.git`. It never
+applies the patch and starts no process. It prints the commands that apply it and the changed paths. Those on
+a fixed list of names that often run code or steer a tool come first; the list is not complete. The exit
+status is 0 when written, 1 when refused and 2 for wrong use.
 
 The patch is untrusted: code in the sandbox chose it, and a passing check does not make it safe. Read all
 of it before you run anything from it.
