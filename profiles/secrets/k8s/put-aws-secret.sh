@@ -7,7 +7,7 @@
 #   aws_account_id in <your home directory>/.config/drydock/aws.tfvars, and the answer is used only when its
 #   AssumedRoleUser.Arn is exactly that role with the session name drydock-bedrock (assume_invoke_role in
 #   hack/lib.sh). aws is the one from a fixed system directory (use_aws), never .bin or the repository. An
-#   expired sign-in stops with `aws sso login --profile drydock`. Every refusal comes before the first write.
+#   expired sign-in stops with the advice to sign in again. Every refusal comes before the first write.
 # - In CI (GITHUB_ACTIONS=true on Linux), from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN.
 #   All three are required: a session token means temporary credentials, so a long-lived IAM user key is
 #   refused, and there is no switch to turn that off.
