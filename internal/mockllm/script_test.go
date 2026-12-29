@@ -551,7 +551,7 @@ func TestScriptLeavesNoContentBehind(t *testing.T) {
 	for k := range keys {
 		got = append(got, k)
 	}
-	assert.ElementsMatch(t, []string{"chat_completions", "via_gateway", "streamed", "models", "tools"}, got)
+	assert.ElementsMatch(t, []string{"chat_completions", "via_gateway", "streamed", "models", "api_key_headers", "tools"}, got)
 	ts.Close() // waits for the handlers, so the log is complete
 	assert.Contains(t, logs.String(), "/v1/chat/completions", "positive control: the requests were logged")
 	for _, secret := range planted {

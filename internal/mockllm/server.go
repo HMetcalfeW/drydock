@@ -1,6 +1,6 @@
 // Package mockllm is a stdlib-only mock of the OpenAI-compatible and OpenRouter
-// chat completions endpoints and of Bedrock's Anthropic Messages, Converse and
-// ConverseStream routes.
+// chat completions endpoints, of Anthropic's Messages route and of Bedrock's
+// Anthropic Messages, Converse and ConverseStream routes.
 // It exists so drydock can prove a request travelled agent -> gateway ->
 // backend without calling a paid model.
 package mockllm
@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -30,6 +31,8 @@ const (
 type Server struct {
 	logger *slog.Logger
 	stats  *counters
+	// replies numbers the Messages replies.
+	replies atomic.Uint64
 }
 
 // New returns a Server that logs to logger.
@@ -93,6 +96,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		openRouterDecisionsPath: {http.MethodPost, s.handleOpenRouterDecisions},
 		decisionsPath:           {http.MethodPost, s.handleDecisions},
 		bedrockMessagesPath:     {http.MethodPost, s.handleBedrockMessages},
+		messagesPath:            {http.MethodPost, s.handleMessages},
 		"/v1/models":            {http.MethodGet, s.handleModels},
 		"/healthz":              {http.MethodGet, s.handleHealth},
 		"/stats":                {http.MethodGet, s.handleStats},
@@ -143,6 +147,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.stats.recordAPIKeys(req.Model, r.Header)
 	// Only whether the header was the marker is counted, never its value.
 	if len(r.Header.Values("Authorization")) > 0 {
 		s.stats.recordAuthorization(req.Model, openRouterAuthorized(r.Header))

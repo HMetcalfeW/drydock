@@ -302,8 +302,8 @@ install_fixture() {
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
     printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
-    # The build shard's test applies this Agent by hand.
-    [ "$shard" != build ] || printf '    - e2e-build\n'
+    # The build shard's test applies these two Agents by hand.
+    [ "$shard" != build ] || printf '    - %s\n' e2e-build e2e-build-warm
   } >"$overlay"
   # A private repository list takes exactly one caller, and this fixture admits three, so the synthetic entry
   # and that caller go in a file of their own, which TestPrivateRepository applies for its duration. The

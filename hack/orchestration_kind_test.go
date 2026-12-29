@@ -684,7 +684,7 @@ done`
 			assert.Equal(t, runs, recorded(t, f, "e2e-runs"), "only shard cluster uninstalls, in a run of its own")
 			assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
 
-			// Only shard build builds the build agent's image, hands it to its test and admits its Agent.
+			// Only shard build builds the build agent's image, hands it to its test and admits its Agents.
 			images, built := slices.Repeat([]string{"unset"}, len(makes)-1), []string(nil)
 			agents := []string{
 				"review", "triage", "sample", "security-review", "security-verify", "security-audit-max",
@@ -692,7 +692,7 @@ done`
 			}
 			if shard == "build" {
 				images, built = []string{buildImageByDigest}, []string{"build-image.sh"}
-				agents = append(agents, "e2e-build")
+				agents = append(agents, "e2e-build", "e2e-build-warm")
 			}
 			assert.Equal(t, images, strings.Split(recorded(t, f, "e2e-build-image"), "\n"))
 			assert.Equal(t, built, f.callsTo(t, "build-image.sh"))

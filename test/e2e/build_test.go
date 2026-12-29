@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
 
 // The build agent's image proven in a sandbox: a Harness that runs it, an EgressPolicy, a ModelConfig and an
@@ -32,10 +34,15 @@ const (
 	buildAgent     = "e2e-build"
 	buildWarmAgent = "e2e-build-warm"
 	buildHarness   = "drydock-build"
-	buildModel     = "claude-sonnet-5-5"
-	buildConfig    = buildModel + ".build"
-	buildGateway   = "http://inference-gateway.drydock-inference.svc.cluster.local:8080"
-	buildCheckout  = "/data/workspace"
+	// The proof's two gateway models on the mock (see buildModelObject) and their ModelConfigs. The build
+	// Agent's model drops x-api-key; the second Agent's keeps it, which shows what the harness sends. The names
+	// start as the model's own does, so Claude Code treats them as that model.
+	buildModel         = "claude-sonnet-5-5-build"
+	buildControlModel  = "claude-sonnet-5-5-control"
+	buildConfig        = "claude-sonnet-5-5.build"
+	buildControlConfig = "claude-sonnet-5-5.control"
+	buildGateway       = "http://inference-gateway.drydock-inference.svc.cluster.local:8080"
+	buildCheckout      = "/data/workspace"
 
 	buildBudget      = 44 * time.Minute
 	buildReadyBudget = 12 * time.Minute
@@ -89,13 +96,53 @@ func buildKagent(kind, name string, spec map[string]any) map[string]any {
 	}
 }
 
-func buildAgentObject(name string) buildObject {
+func (o buildObject) namespace() string {
+	metadata, _ := o.manifest["metadata"].(map[string]any)
+	namespace, _ := metadata["namespace"].(string)
+	return namespace
+}
+
+// buildModelObject is a gateway model on the mock that passes Messages through, as an Anthropic backend takes
+// them. The chart's mock models are of type OpenAI, for which the gateway turns a Messages request into a
+// Responses one. The gateway drops the request headers that remove names.
+func buildModelObject(name string, remove ...string) buildObject {
+	headers := map[string]any{"set": []any{map[string]any{"name": "x-drydock-via", "value": "agentgateway"}}}
+	if len(remove) > 0 {
+		headers["remove"] = remove
+	}
+	return buildObject{"agentgatewaymodels.agentgateway.dev", name, map[string]any{
+		"apiVersion": "agentgateway.dev/v1alpha1",
+		"kind":       "AgentgatewayModel",
+		"metadata":   map[string]any{"name": name, "namespace": nsInference},
+		"spec": map[string]any{
+			"parentRefs": []any{map[string]any{
+				"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "inference-gateway", "sectionName": "http",
+			}},
+			"provider": "Custom",
+			"custom":   map[string]any{"formats": []any{map[string]any{"type": "Messages"}}},
+			// The gateway appends /messages.
+			"baseURL":  e2eguard.MockRoot + "/v1",
+			"policies": map[string]any{"headers": map[string]any{"request": headers}},
+		},
+	}}
+}
+
+func buildModelConfig(name, model string) buildObject {
+	return buildObject{"modelconfigs.api.kagent.dev", name, buildKagent("ModelConfig", name, map[string]any{
+		"provider":  "Anthropic",
+		"model":     model,
+		"anthropic": map[string]any{"baseUrl": buildGateway},
+		"actorJwt":  map[string]any{"audiences": []any{buildGateway}},
+	})}
+}
+
+func buildAgentObject(name, config string) buildObject {
 	return buildObject{"agents.api.kagent.dev", name, buildKagent("Agent", name, map[string]any{
 		"harnessRef":       map[string]any{"name": buildHarness},
 		"egressPolicyRefs": []any{map[string]any{"name": buildHarness}},
 		"template": map[string]any{"inline": map[string]any{
 			"description":  "Builds and tests a change in a repository and returns it as a patch.",
-			"modelConfig":  map[string]any{"name": buildConfig},
+			"modelConfig":  map[string]any{"name": config},
 			"systemPrompt": "You build and test code in your checkout. Report the change with drydock-patch.",
 		}},
 		"workspace": map[string]any{"repositories": []any{
@@ -104,7 +151,7 @@ func buildAgentObject(name string) buildObject {
 	})}
 }
 
-// buildObjects are the four objects of the proof, in the order they are applied.
+// buildObjects are the proof's objects but the second Agent, in the order they are applied.
 func buildObjects(image string) []buildObject {
 	destinations := make([]any, 0, len(buildOrigins))
 	for _, origin := range buildOrigins {
@@ -115,12 +162,10 @@ func buildObjects(image string) []buildObject {
 		env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
 	}
 	return []buildObject{
-		{"modelconfigs.api.kagent.dev", buildConfig, buildKagent("ModelConfig", buildConfig, map[string]any{
-			"provider":  "Anthropic",
-			"model":     buildModel,
-			"anthropic": map[string]any{"baseUrl": buildGateway},
-			"actorJwt":  map[string]any{"audiences": []any{buildGateway}},
-		})},
+		buildModelObject(buildModel, "x-api-key"),
+		buildModelObject(buildControlModel),
+		buildModelConfig(buildConfig, buildModel),
+		buildModelConfig(buildControlConfig, buildControlModel),
 		{"egresspolicies.api.kagent.dev", buildHarness, buildKagent("EgressPolicy", buildHarness, map[string]any{
 			"destinations": destinations,
 		})},
@@ -134,7 +179,7 @@ func buildObjects(image string) []buildObject {
 				"snapshotPolicy": map[string]any{"location": "s3://ate-snapshots/kagent/"},
 			},
 		})},
-		buildAgentObject(buildAgent),
+		buildAgentObject(buildAgent, buildConfig),
 	}
 }
 
@@ -152,7 +197,7 @@ func buildApply(t *testing.T, objects ...buildObject) {
 
 func buildDelete(t *testing.T, o buildObject) {
 	t.Helper()
-	res := run(t, 3*time.Minute, "kubectl", "-n", nsKagent, "delete", o.resource, o.name, "--ignore-not-found", "--timeout=2m")
+	res := run(t, 3*time.Minute, "kubectl", "-n", o.namespace(), "delete", o.resource, o.name, "--ignore-not-found", "--timeout=2m")
 	assert.Zero(t, res.code, "removing %s %s: %s", o.resource, o.name, res.combined())
 }
 
@@ -505,12 +550,18 @@ type buildProof struct {
 func (p *buildProof) send(t *testing.T, session, message string) taskHandle {
 	t.Helper()
 	if session == "" {
-		receipt := p.c.prepareCall(p.ctx, map[string]any{"agent": agentArgOf(buildAgent), "message": message})
-		task, _ := p.c.invoke(p.ctx, invokeArgs(receipt, message, nil))
-		return task
+		return p.open(t, buildAgent, message)
 	}
 	receipt := decodeSuccess[workspaceReceipt](t, p.c.call(p.ctx, "prepare_invoke", map[string]any{"session_id": session, "message": message}))
 	return decodeSuccess[taskHandle](t, sendThroughRestore(p.ctx, t, p.c, "the next turn", continueArgs(session, message, receipt.MessageID)))
+}
+
+// open sends an Agent the first message of a session.
+func (p *buildProof) open(t *testing.T, agent, message string) taskHandle {
+	t.Helper()
+	receipt := p.c.prepareCall(p.ctx, map[string]any{"agent": agentArgOf(agent), "message": message})
+	task, _ := p.c.invoke(p.ctx, invokeArgs(receipt, message, nil))
+	return task
 }
 
 // summary reads the task's summary once, and reports an answer it cannot read instead of failing on it.
@@ -694,9 +745,39 @@ func logBuildStats(t *testing.T, when string) {
 		t.Logf("mock stats %s: status %d", when, status)
 		return
 	}
-	for _, key := range []string{"chat_completions", "via_gateway", "streamed", "models", "tools", "max_tokens", "reasoning_effort"} {
+	for _, key := range []string{"chat_completions", "messages", "via_gateway", "streamed", "models", "api_key_headers", "tools", "max_tokens", "reasoning_effort"} {
 		t.Logf("mock stats %s: %s=%s", when, key, stats[key])
 	}
+}
+
+// assertNoTokenAtTheModel requires that no request for the build Agent's model reached the mock with an
+// x-api-key header of any class. The harness sends the Agent's identity token in that header, and the model
+// drops it. The second Agent's model keeps the header, so its count shows that the harness does send it and
+// that the gateway would forward it. The mock counts the class of each value and never holds one.
+func assertNoTokenAtTheModel(t *testing.T) {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	type classes struct {
+		Token       int `json:"token"`
+		Placeholder int `json:"placeholder"`
+		Other       int `json:"other"`
+	}
+	var stats struct {
+		Models        map[string]int     `json:"models"`
+		APIKeyHeaders map[string]classes `json:"api_key_headers"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &stats), body)
+	// Without these three a count of zero would prove nothing.
+	require.NotNil(t, stats.APIKeyHeaders, "the mock does not report api_key_headers")
+	require.NotZero(t, stats.Models[buildModel], "no request for %s reached the mock", buildModel)
+	control := stats.APIKeyHeaders[buildControlModel]
+	t.Logf("x-api-key at the model for %s, which keeps it: token=%d placeholder=%d other=%d",
+		buildControlModel, control.Token, control.Placeholder, control.Other)
+	assert.NotEqual(t, classes{}, control, "no x-api-key reached the mock for %s, so none for %s shows nothing",
+		buildControlModel, buildModel)
+	assert.Equal(t, classes{}, stats.APIKeyHeaders[buildModel],
+		"the gateway forwarded the sandbox's x-api-key header to the model provider in requests for %s", buildModel)
 }
 
 // workerMemory is the worker pod's working set as the node's kubelet reports it, or 0 when it cannot be read.
@@ -744,12 +825,12 @@ func TestBuildHarnessProof(t *testing.T) {
 
 	// Nothing is removed unless this run made it, so an object that is there already ends the test first.
 	objects := buildObjects(image)
-	for _, o := range append(slices.Clone(objects), buildAgentObject(buildWarmAgent)) {
-		require.Empty(t, strings.TrimSpace(kubectl(t, "-n", nsKagent, "get", o.resource, o.name, "--ignore-not-found", "-o", "name")),
+	for _, o := range append(slices.Clone(objects), buildAgentObject(buildWarmAgent, buildControlConfig)) {
+		require.Empty(t, strings.TrimSpace(kubectl(t, "-n", o.namespace(), "get", o.resource, o.name, "--ignore-not-found", "-o", "name")),
 			"%s %s exists already", o.resource, o.name)
 	}
 	t.Cleanup(func() {
-		buildDelete(t, buildAgentObject(buildWarmAgent))
+		buildDelete(t, buildAgentObject(buildWarmAgent, buildControlConfig))
 		for _, o := range slices.Backward(objects) {
 			buildDelete(t, o)
 		}
@@ -767,11 +848,17 @@ func TestBuildHarnessProof(t *testing.T) {
 	require.True(t, state.is("EgressPoliciesApplied"), "the Agent's egress policy is not applied: %s", state)
 
 	t.Run("a second Agent on a warm node", func(t *testing.T) {
-		warm := buildAgentObject(buildWarmAgent)
+		defer p.c.as(t)()
+		warm := buildAgentObject(buildWarmAgent, buildControlConfig)
 		t.Cleanup(func() { buildDelete(t, warm) })
 		buildApply(t, warm)
 		_, ok := awaitBuildReady(t, buildWarmAgent, 6*time.Minute)
 		t.Logf("a second Agent with the image on the node became Ready: %t", ok)
+		require.True(t, ok, "the second Agent is not Ready")
+		// One turn on the model that keeps x-api-key, for assertNoTokenAtTheModel.
+		summary := p.await(t, p.open(t, buildWarmAgent, "Say which model you are."), buildTurnBudget, nil)
+		require.Equal(t, "TASK_STATE_COMPLETED", summary.State, buildClip(buildRedact(summary.Reply), 800))
+		assert.Contains(t, summary.Reply, fmt.Sprintf(markerFmt, buildControlModel))
 	})
 
 	session := ""
@@ -979,7 +1066,7 @@ func TestBuildHarnessProof(t *testing.T) {
 			time.Since(killed).Round(time.Second), buildClip(buildRedact(summary.Reply), 600))
 		assert.Equal(t, "TASK_STATE_FAILED", summary.State)
 		assert.Contains(t, summary.Reply, crashedText)
-		assert.Equal(t, 0, modelCalls(inFlight, settledStats(t)), "the interrupted input was not sent again")
+		assert.Equal(t, inFlight.Models, settledStats(t).Models, "the interrupted input was not sent again")
 
 		awaitWorker(t, "a new worker pod is Ready", old.uid)
 		next := p.send(t, session, "Say which model you are once more.")
@@ -991,4 +1078,5 @@ func TestBuildHarnessProof(t *testing.T) {
 
 	logBuildStats(t, "at the end")
 	logBuildRequests(t, start)
+	assertNoTokenAtTheModel(t)
 }
