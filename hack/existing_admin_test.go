@@ -1743,7 +1743,7 @@ func TestClusterCheck(t *testing.T) {
 		assert.Contains(t, res.stdout, "\nsnapshot dns: not needed (no snapshot store)\n"+
 			"storage class: default standard (rancher.io/local-path)\n"+
 			"network policy: on (kindnet; not proven)\n"+
-			"worker nodes: none (no node carries the label ate.dev/sandboxClass; worker pods run on any node)\n")
+			"worker nodes: none (no node carries the label ate.dev/sandboxClass)\n")
 		for _, c := range f.callsTo(t, "kubectl") {
 			assert.NotContains(t, c, "apply")
 			assert.NotContains(t, c, "create")

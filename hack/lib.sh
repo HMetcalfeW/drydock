@@ -396,12 +396,13 @@ bedrock_workstation_preflight() {
 }
 
 # aws_signin_lapsed TEXT: succeeds when TEXT, an error of aws or of a tool that ran it, says that the AWS sign-in
-# is missing or has run out. aws's messages for a profile that was never signed in to, or whose session ran out,
-# name the SSO token, the SSO session or the missing credentials; they hold no credential. Not just "sso": an
-# access-denied message names the AWSReservedSSO role that was refused.
+# is missing or no longer usable. aws's messages for a profile that was never signed in to, or whose session ran
+# out or was ended by a password change, name the SSO token, the SSO session, the missing credentials or, for a
+# session of `aws login`, the command that renews it; they hold no credential. Not just "sso": an access-denied
+# message names the AWSReservedSSO role that was refused.
 aws_signin_lapsed() {
   case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
-    *"sso token"* | *"sso session"* | *"token from sso"* | *"aws sso login"* | *"token has expired"* | *"unable to locate credentials"* | *expiredtoken* | *"token included in the request is expired"*) return 0 ;;
+    *"sso token"* | *"sso session"* | *"token from sso"* | *"aws sso login"* | *"please reauthenticate"*"'aws login'"* | *"token has expired"* | *"unable to locate credentials"* | *expiredtoken* | *"token included in the request is expired"*) return 0 ;;
   esac
   return 1
 }
@@ -442,7 +443,7 @@ assume_invoke_role() {
     resp=""
     err="$(<"$errfile")"
     if aws_signin_lapsed "$err"; then
-      log "error: your AWS sign-in is missing or has expired: run \`aws sso login --profile $AWS_PROFILE_NAME\` (for a profile that signs in with MFA, the command in step 5 of docs/aws-bootstrap.md), then run this again; nothing changed"
+      log "error: your AWS sign-in is missing or has expired: sign in again (aws sso login or aws login, with --profile $AWS_PROFILE_NAME), or for a profile that signs in with MFA use the command in step 5 of docs/aws-bootstrap.md, then run this again; nothing changed"
     else
       log "error: aws sts assume-role into the invoke role failed (exit $rc); nothing changed"
     fi

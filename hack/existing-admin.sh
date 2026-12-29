@@ -41,7 +41,7 @@ UID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # The keys of a trust file's eks object, all required and no other allowed. Each pattern must match the whole value.
 EKS_KEYS = {
-    "cluster_name": re.compile(r"[a-z][a-z0-9-]{2,24}"),
+    "cluster_name": re.compile(r"[0-9A-Za-z][A-Za-z0-9_-]{0,99}"),
     "region": re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]"),
     "role_arn": re.compile(r"arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}"),
     "aws_profile": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"),
@@ -880,7 +880,6 @@ def cmd_project(args):
         meta["eks"] = {
             "account": arn[4],
             "role_name": arn[5].split("/", 1)[1],
-            "aws_profile": eks["aws_profile"],
         }
 
     write_private_file(out_cfg, projected)
@@ -996,7 +995,7 @@ _existing_admin_verify_identity() {
       rm -rf "$SCRATCH_HOME/kube"
       KUBECONFIG="/dev/null/drydock-disabled"
       export KUBECONFIG
-      log "error: the AWS sign-in for profile $profile is missing or has lapsed; sign in again (for IAM Identity Center: aws sso login --profile $profile) and rerun"
+      log "error: the AWS sign-in for profile $profile is missing or has lapsed; sign in again (aws sso login or aws login, with --profile $profile) and rerun"
       exit 2
     fi
     printf '%s\n' "$said" | _existing_admin_redact | while IFS= read -r line; do log "kubectl: $line"; done

@@ -11,6 +11,11 @@ with a stand-in for `aws` and for the cluster. No test has signed in to a real o
 
 - The AWS CLI, 2.9.0 or newer, in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`, and a profile you can sign
   in with.
+- That profile in `~/.aws/config`. drydock's scripts do not read `~/.aws/credentials`, where `aws configure` puts
+  access keys, so a profile that exists only there is not seen. If your profile keeps its keys there, move them to
+  its `[profile <name>]` section in `~/.aws/config`. That file then holds a secret: set its mode to 600, and keep it
+  out of a dotfiles repository.
+- No AWS CLI alias that replaces the `eks` command. The scripts refuse an alias file (`~/.aws/cli/alias`) that does.
 - An IAM role that your profile may assume, and an EKS access entry that gives this role administrator rights in
   the cluster. Leave the access entry's user name at its default: the scripts expect the cluster to report the
   role itself.
@@ -36,9 +41,9 @@ file with mode 0600, outside every git repository.
 ```
 
 `aws eks describe-cluster` prints the endpoint and the certificate authority data. The `eks` object takes exactly
-those five keys, and all are required. A cluster name is 3 to 25 lowercase letters, digits and hyphens, and the
-role must have no path. Only endpoints of the form above work, so clusters in the China and GovCloud partitions
-are refused.
+those five keys, and all are required. A cluster name is 1 to 100 characters: a letter or digit first, then
+letters, digits, hyphens and underscores. The role must have no path. Only endpoints and role ARNs of the forms
+shown work, so clusters in the China and GovCloud partitions are refused.
 
 Leave `DRYDOCK_KUBECONFIG` unset. A trust file with an `eks` object and a kubeconfig together are refused.
 
@@ -63,6 +68,7 @@ unless the answer is the role in the trust file.
 | Message | What to do |
 |---|---|
 | `the AWS sign-in for profile ... is missing or has lapsed` | Sign in again and rerun. The script asks before it changes anything in the cluster |
+| `kubectl: aws: [ERROR]: The config profile (...) could not be found` | Check `aws_profile`, and that the profile is in `~/.aws/config`. A profile that is only in `~/.aws/credentials` is not seen |
 | `the cluster sees this sign-in as another identity than the trusted role` | Check `role_arn`, and that the role's access entry sets no user name of its own |
 | `api_server is not an EKS endpoint of the region in eks.region` | Copy the endpoint again, and check `region` |
 | `eks.certificate_authority_data does not match api_ca_sha256` | Compute the sha256 of the decoded data, not of the base64 text |
