@@ -113,20 +113,22 @@ func sensitive(name string) bool {
 	for _, dir := range parts[:len(parts)-1] {
 		switch dir {
 		case ".github", ".claude", ".codex", ".githooks", "githooks", ".git-hooks", "git-hooks", ".husky", ".vscode",
-			".cursor", ".devcontainer":
+			".cursor", ".devcontainer", ".circleci":
 			return true
 		}
 	}
 	base := parts[len(parts)-1]
 	switch base {
-	case "makefile", "gnumakefile", "dockerfile", "go.mod", "go.sum", "claude.md", "claude.local.md", "agents.md",
-		".gitattributes", ".gitmodules", ".mcp.json", ".envrc", ".pre-commit-config.yaml", ".devcontainer.json",
-		"package.json":
+	case "makefile", "gnumakefile", "dockerfile", "go.mod", "go.sum", "go.work", "go.work.sum", "claude.md",
+		"claude.local.md", "agents.md", ".gitattributes", ".gitmodules", ".mcp.json", ".envrc",
+		".pre-commit-config.yaml", ".devcontainer.json", "package.json", ".npmrc", ".yarnrc.yml", "pyproject.toml",
+		"cargo.toml", "build.rs", "cmakelists.txt", ".gitlab-ci.yml", "procfile", "taskfile.yml", "justfile":
 		return true
 	}
 	switch path.Ext(base) {
-	case ".mk", ".sh", ".py", ".dockerfile":
+	case ".mk", ".sh", ".py", ".dockerfile", ".cmake":
 		return true
 	}
-	return strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, "_test.go")
+	return strings.HasPrefix(base, "dockerfile.") || strings.HasPrefix(base, "jenkinsfile") ||
+		strings.HasSuffix(base, "_test.go")
 }

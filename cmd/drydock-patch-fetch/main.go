@@ -185,7 +185,7 @@ func fill(f io.WriteCloser, path string, content []byte) error {
 func report(file, commit string, size int, paths []patch.Path) string {
 	var b strings.Builder
 	tree, quoted := "../patch-"+commit[:12], shellQuote(file)
-	fmt.Fprintf(&b, "wrote %s (%d bytes); nothing was applied\n", file, size)
+	fmt.Fprintf(&b, "wrote %s (%d bytes); nothing was applied\n", quoted, size)
 	b.WriteString("\nto apply it, run these at the top of your clone of the repository, and read the whole diff before you " +
 		"run anything from it:\n")
 	fmt.Fprintf(&b, "  git worktree add --detach %s %s\n  cd %s\n  git apply --check %s\n  git apply %s\n",

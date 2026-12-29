@@ -223,7 +223,7 @@ func TestFetch_WritesThePatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fs.FileMode(0o600), info.Mode())
 
-	assert.Equal(t, "wrote "+out+" ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
+	assert.Equal(t, "wrote '"+out+"' ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
 		"\nto apply it, run these at the top of your clone of the repository, and read the whole diff before you run anything from it:\n"+
 		"  git worktree add --detach ../patch-0123456789ab "+base+"\n"+
 		"  cd ../patch-0123456789ab\n"+

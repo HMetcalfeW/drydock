@@ -22,6 +22,7 @@ var blockHeader = regexp.MustCompile(`^base ([0-9a-f]{40})\nbytes (0|[1-9][0-9]{
 var (
 	errNoBlock   = errors.New("no patch block in the task")
 	errTwoBlocks = errors.New("more than one patch block in the task")
+	errNoEnd     = errors.New("the patch has no end marker")
 	errSum       = errors.New("sha256 does not match")
 	errOverMax   = errors.New("the patch is over --max-kib")
 )
@@ -30,7 +31,7 @@ var (
 type block struct {
 	base, sum, body string
 	size            int
-	whole           bool // size bytes arrived and the block ends there
+	whole           bool // size bytes arrived and the end marker's line follows them
 }
 
 // Patch returns the one patch the shell tool printed, once it is against commit, is whole, hashes to what its
@@ -43,6 +44,8 @@ func (r *Record) Patch(commit string, maxBytes int) ([]byte, error) {
 	switch sum := sha256.Sum256([]byte(b.body)); {
 	case b.base != commit:
 		return nil, fmt.Errorf("base is %s, not the commit you gave", b.base)
+	case !b.whole && len(b.body) == b.size:
+		return nil, errNoEnd
 	case !b.whole:
 		return nil, fmt.Errorf("the patch is %d bytes, not the %d its header says", len(b.body), b.size)
 	case hex.EncodeToString(sum[:]) != b.sum:
@@ -78,7 +81,7 @@ func (r *Record) block() (block, error) {
 			rest := text[at+len(m[0]):]
 			b := block{base: m[1], sum: m[3], size: size}
 			// The length frames the patch, so a line of it that reads like the end marker does not cut it.
-			if size <= len(rest) && (size == len(rest) || strings.HasPrefix(rest[size:], endBlock)) {
+			if size <= len(rest) && atEnd(rest[size:]) {
 				b.body, b.whole = rest[:size], true
 				at += len(m[0]) + size
 			} else {
@@ -96,6 +99,12 @@ func (r *Record) block() (block, error) {
 		return block{}, errNoBlock
 	}
 	return found[0], nil
+}
+
+// atEnd reports whether s begins with the end marker, alone on its line.
+func atEnd(s string) bool {
+	after, ok := strings.CutPrefix(s, endBlock)
+	return ok && (after == "" || after[0] == '\n')
 }
 
 // beforeEnd is what comes before the first end marker at the start of a line, or all of rest with none.

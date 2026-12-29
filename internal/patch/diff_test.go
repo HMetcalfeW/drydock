@@ -396,11 +396,15 @@ func TestParse_SensitiveFirst(t *testing.T) {
 		"pkg/a_test.go", ".mcp.json", "a/.MCP.json", ".envrc", "sub/.envrc", ".pre-commit-config.yaml", "package.json",
 		"web/Package.json", "CLAUDE.local.md", "a/claude.local.md", ".vscode/tasks.json", ".VSCode/x",
 		".cursor/rules/x.mdc", "a/.devcontainer/devcontainer.json", ".devcontainer.json",
+		"go.work", "sub/go.work.sum", "Jenkinsfile", "ci/jenkinsfile.release", ".circleci/config.yml", ".gitlab-ci.yml",
+		"CMakeLists.txt", "x/rules.cmake", "Cargo.toml", "crates/a/build.rs", "Procfile", ".npmrc", "web/.yarnrc.yml",
+		"pyproject.toml", "Taskfile.yml", "justfile",
 	}
 	plain := []string{
-		"main.go", "README.md", "Makefile.md", "a.mkv", "shell.go", "dockerfiles/x", "github/x", "go.work",
+		"main.go", "README.md", "Makefile.md", "a.mkv", "shell.go", "dockerfiles/x", "github/x", "go.works",
 		"claude/x.md", "hooks.go", "a_test.golden", "test.go", "githooks", "mcp.json", "envrc", ".envrc.example",
 		"packages.json", "package.json5", "vscode/x", "cursor/x", "devcontainer/x",
+		"circleci/x", "gitlab-ci.yml", "jenkins.md", "cargo.lock.md", "rebuild.rs", "npmrc", "CMakeLists.md",
 	}
 	var diffs strings.Builder
 	for i := range max(len(sensitive), len(plain)) {

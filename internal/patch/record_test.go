@@ -170,6 +170,11 @@ func TestPatch_Refused(t *testing.T) {
 			fmt.Sprintf("the patch is 0 bytes, not the %d its header says", len(diff))},
 		{"an end marker and nothing before it", []any{header(base, 9, sum) + end},
 			"the patch is 0 bytes, not the 9 its header says"},
+		{"every byte and no end marker", []any{strings.TrimSuffix(block, end)}, "the patch has no end marker"},
+		{"every byte and half an end marker", []any{strings.TrimSuffix(block, end) + end[:20]},
+			fmt.Sprintf("the patch is %d bytes, not the %d its header says", len(diff)+20, len(diff))},
+		{"an end marker with more on its line", []any{strings.TrimSuffix(block, "\n") + "x\n"},
+			"the patch has no end marker"},
 		{"another sum", []any{strings.Replace(block, "+b\n", "+c\n", 1)}, "sha256 does not match"},
 		{"over the limit", []any{frame(base, big)}, "the patch is over --max-kib"},
 	} {
