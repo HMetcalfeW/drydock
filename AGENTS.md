@@ -140,7 +140,10 @@ The AWS module for the EKS cluster (`infra/aws/eks`) has four targets of its own
 CI either: `make eks-plan`, `make eks-plan-destroy`, `make eks-up` and `make eks-down`. In the same private directory it
 keeps `eks.tfvars`, the state directory `eks/` and the saved plans `eks/eks-plan.tfplan` and `eks/eks-destroy.tfplan`,
 apart from Bedrock's `aws.tfvars`, `aws/`, `aws/plan.tfplan` and `aws/destroy.tfplan`. `hack/aws.sh eks output trust`
-and `hack/aws.sh eks output caller_trust` print those outputs of its state on standard output.
+and `hack/aws.sh eks output caller_trust` print those outputs of its state on standard output. Two more targets,
+never run by CI either, go with them ([`docs/eks.md`](docs/eks.md)): `make eks-setup` applies the default
+StorageClass of `install/eks/` under `DRYDOCK_PLATFORM=existing` or `disposable`, and `make eks-scan` lists what a
+cluster left behind in any enabled region and deletes nothing.
 
 After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line; it also reports the default StorageClass, the network policy setting and the nodes labelled for worker pods, which never change the exit status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
 
@@ -465,7 +468,8 @@ can be put in it, and every script puts it first on `PATH`; the caller's environ
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`,
+`hack/eks-setup.sh`, `hack/eks-scan.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -481,7 +485,7 @@ fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unse
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
 is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
-`aws.tfvars` (`bedrock_account`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+`aws.tfvars` (`bedrock_account`), `eks.tfvars` (`eks_tfvars`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
 `hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep

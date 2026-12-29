@@ -1,25 +1,388 @@
-# Sign in to an Amazon EKS cluster
+# Run drydock on Amazon EKS
 
-drydock's scripts can work on an EKS cluster that you already have. You describe the cluster and an IAM role in a
-trust file. The scripts then sign in with your own AWS profile through the `aws` command. No long-lived
-credential is stored, and you give them no kubeconfig.
+This page takes you from nothing to drydock installed on Amazon EKS, and back to nothing. The module
+`infra/aws/eks` makes the cluster. drydock's scripts sign in to it with your own AWS profile through the `aws`
+command. No long-lived credential is stored, and you give the scripts no kubeconfig.
 
-**Not yet tried against EKS.** The tests cover the file checks, the kubeconfig that is written and the refusals,
-with a stand-in for `aws` and for the cluster. No test has signed in to a real one.
+If you already have an EKS cluster, start at [Write the trust file](#write-the-trust-file).
+
+**This has not been run on AWS.** Read [What was verified and what was not](#what-was-verified-and-what-was-not)
+first. It costs money while the cluster exists: see [What is billed](#what-is-billed).
+
+Following it gives you drydock installed with its `mock` model. No drydock command can ask an agent anything off
+kind yet: see [What does not work off kind](#what-does-not-work-off-kind).
+
+## What was verified and what was not
+
+Checked without an AWS account:
+
+- The module passes `tofu validate`, tflint and `tofu test` with a mocked AWS provider.
+- The scripts' checks and refusals have tests, with stand-ins for `aws`, `kubectl` and the cluster.
+- The pinned charts, rendered without a cluster: with the EKS kagent config, the sandbox worker pool selects the
+  worker node and tolerates its taint, and Substrate's node agent tolerates the taint too.
+- The source of the pinned AWS provider: it tags the new VPC's default security group before it removes that
+  group's rules. The provisioner policy relies on this order.
+
+**Not checked:**
+
+- Nobody has applied the module to a real AWS account, and `make eks-scan` has not run against one.
+- The two IAM policies below have never been used. They were written from the module's resources and from
+  general knowledge of IAM. The first real apply is their first real use. Expect an `AccessDenied` or two, and
+  read each one before you widen anything.
+- No script has signed in to a real cluster.
+- `make eks-setup`, `make install`, `make gateway` and `make profile` have not run on EKS. So it is not known
+  that the pods start, that volumes are made, or that the network blocks what a NetworkPolicy forbids.
+- The add-on settings, the line added to CoreDNS among them.
+- Pushing the mock image to Amazon ECR, and the steps that remove everything.
+
+## What the module makes
+
+- A VPC with two private subnets and one public subnet, one NAT gateway with one Elastic IP, and an S3 endpoint.
+- An EKS cluster whose API endpoint is public for the addresses you list, and private inside the VPC.
+- Two managed node groups of one arm64 node each, `m8g.large` by default: a system node, and a worker node for
+  sandboxes. The worker node carries the label and the taint `ate.dev/sandboxClass=gvisor`.
+- Five IAM roles named `<cluster-name>-cluster`, `-node`, `-ebs-csi`, `-operator` and `-caller`, all under a
+  permissions boundary. The operator role is the cluster's administrator. The caller role has no rights yet.
+- The add-ons for pod networking, DNS, kube-proxy, Pod Identity and EBS volumes, and a CloudWatch log group for
+  the control plane's logs.
+
+The default cluster name is `drydock-eks`. The module's settings and their limits are in
+[`variables.tf`](../infra/aws/eks/variables.tf).
 
 ## What you need
 
+For both ways:
+
+- This repository, and `make tools` run once in it.
 - The AWS CLI, 2.9.0 or newer, in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`, and a profile you can sign
-  in with.
+  in with. This page calls the profile `drydock`.
+- Network access from your computer to the cluster's API endpoint.
+
+For the module:
+
+- An AWS account, and someone with administrator rights in it for one step: making two IAM policies.
+- Room in the region for 4 vCPUs of on-demand standard instances, one Elastic IP and one VPC.
+- The account's default EBS encryption key should be the AWS managed one. Neither policy grants a key of yours.
+- Docker, only if you push the mock image yourself.
+
+For a cluster you already have:
+
 - An IAM role that your profile may assume, and an EKS access entry that gives this role administrator rights in
   the cluster. Leave the access entry's user name at its default: the scripts expect the cluster to report the
   role itself.
-- Network access from your computer to the cluster's API endpoint.
+- A node with the label `ate.dev/sandboxClass=gvisor`, for the sandbox workers. To keep other pods off it, give
+  it the taint `ate.dev/sandboxClass=gvisor:NoSchedule` too.
+- A network that enforces NetworkPolicy, and one default StorageClass. `make eks-setup` makes an EBS one, which
+  needs the EBS CSI driver. `make cluster-check` reports the node label, the network setting and the class.
+- The module uses arm64 nodes. Other nodes have not been tried on EKS.
+
+## What is billed
+
+While the cluster exists, AWS bills you for:
+
+- the EKS control plane, by the hour;
+- the EC2 nodes and their root volumes (50 GiB each by default);
+- the NAT gateway, by the hour and by the data through it;
+- its public IPv4 address;
+- the two EBS volumes that drydock's volume claims make;
+- the control plane's logs in CloudWatch Logs;
+- data transfer, and image storage if you make an ECR repository.
+
+Prices change, so this page gives none. See AWS's pricing for
+[EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/),
+[EBS](https://aws.amazon.com/ebs/pricing/), [NAT gateways and public addresses](https://aws.amazon.com/vpc/pricing/)
+and [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/).
+
+Billing ends when the resources are gone. `make eks-down` removes them, and `make eks-scan` says what is left.
+See [Remove everything](#remove-everything).
+
+## Make the two IAM policies
+
+An administrator does this once, by hand. In both policies replace `<account-id>`, `<region>` and
+`<cluster-name>` (`drydock-eks` unless you change it). Do not save the filled-in copies in the repository.
+Neither policy has been used yet: the first real apply is their first real use.
+
+1. **The boundary.** Make a customer managed policy named `DrydockEksBoundary`. The module cannot make a role
+   without it.
+2. **The provisioner.** Add it, as an inline policy named `DrydockEksProvisioner`, to the role you sign in
+   with, or make it the inline policy of an IAM Identity Center permission set. It is too long for a managed
+   policy, which holds 6,144 characters. All inline policies of one role together hold 10,240.
+
+This page calls the sign-in role `drydock-provisioner`, as `eks.tfvars.example` does.
+
+Read both before you make them. Two things matter:
+
+- The provisioner policy may change every IAM role named `<cluster-name>-*`, including who may assume it. So
+  whoever holds the policy can make themselves the cluster's administrator. Do not choose a cluster name that
+  is a prefix of other people's role names.
+- Do not give your sign-in role a name that starts with the cluster name and a hyphen: the policy would let it
+  change itself. If it is not named `drydock-provisioner`, add its ARN to the last statement.
+
+If the account also has the [Bedrock setup](aws-bootstrap.md) of drydock: its `DrydockProvisioner` policy covers
+every role named `drydock-*`, so it covers the roles of a cluster named `drydock-eks` too. Its holder can change
+who may assume them, the operator role included, and replace their boundary with the Bedrock one. To keep the
+two apart, choose a cluster name that does not start with `drydock-`.
+
+### The provisioner (`DrydockEksProvisioner`)
+
+It may make, change and remove what the module makes, read what the leftover scan reads, and assume the
+cluster's operator and caller roles.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "ReadsWithoutAResource", "Effect": "Allow",
+     "Action": ["sts:GetCallerIdentity", "ec2:DescribeRegions", "tag:GetResources",
+                "logs:DescribeLogGroups", "autoscaling:DescribeAutoScalingGroups"],
+     "Resource": "*"},
+    {"Sid": "ReadCluster", "Effect": "Allow", "Action": "eks:DescribeCluster",
+     "Resource": "arn:aws:eks:*:<account-id>:cluster/<cluster-name>"},
+    {"Sid": "ReadNetwork", "Effect": "Allow",
+     "Action": ["ec2:DescribeVpcs", "ec2:DescribeVpcAttribute", "ec2:DescribeSubnets",
+                "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
+                "ec2:DescribeNetworkAcls", "ec2:DescribeRouteTables", "ec2:DescribeInternetGateways",
+                "ec2:DescribeAddresses", "ec2:DescribeAddressesAttribute", "ec2:DescribeNatGateways",
+                "ec2:DescribeVpcEndpoints", "ec2:DescribePrefixLists", "ec2:DescribeNetworkInterfaces",
+                "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions",
+                "ec2:DescribeInstanceTypes"],
+     "Resource": "*",
+     "Condition": {"StringEquals": {"aws:RequestedRegion": "<region>"}}},
+    {"Sid": "CreateTagged", "Effect": "Allow",
+     "Action": ["ec2:CreateVpc", "ec2:CreateSubnet", "ec2:CreateInternetGateway", "ec2:AllocateAddress",
+                "ec2:CreateNatGateway", "ec2:CreateRouteTable", "ec2:CreateVpcEndpoint",
+                "ec2:CreateLaunchTemplate"],
+     "Resource": "arn:aws:ec2:<region>:<account-id>:*",
+     "Condition": {"StringEquals": {"aws:RequestTag/drydock:cluster": "<cluster-name>"}}},
+    {"Sid": "ChangeTagged", "Effect": "Allow",
+     "Action": ["ec2:CreateSubnet", "ec2:CreateNatGateway", "ec2:CreateRouteTable",
+                "ec2:CreateVpcEndpoint", "ec2:DeleteVpc", "ec2:ModifyVpcAttribute", "ec2:DeleteSubnet",
+                "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway", "ec2:DetachInternetGateway",
+                "ec2:DeleteInternetGateway", "ec2:ReleaseAddress", "ec2:DisassociateAddress",
+                "ec2:DeleteNatGateway", "ec2:DeleteRouteTable", "ec2:AssociateRouteTable",
+                "ec2:DisassociateRouteTable", "ec2:ReplaceRouteTableAssociation", "ec2:CreateRoute",
+                "ec2:ReplaceRoute", "ec2:DeleteRoute", "ec2:ModifyVpcEndpoint",
+                "ec2:DeleteVpcEndpoints", "ec2:RevokeSecurityGroupIngress",
+                "ec2:RevokeSecurityGroupEgress", "ec2:CreateLaunchTemplateVersion",
+                "ec2:ModifyLaunchTemplate", "ec2:DeleteLaunchTemplate", "ec2:CreateTags",
+                "ec2:DeleteTags", "ec2:RunInstances"],
+     "Resource": "arn:aws:ec2:<region>:<account-id>:*",
+     "Condition": {"StringEquals": {"aws:ResourceTag/drydock:cluster": "<cluster-name>"}}},
+    {"Sid": "TagAtCreate", "Effect": "Allow", "Action": "ec2:CreateTags",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:*",
+     "Condition": {"StringEquals": {"ec2:CreateAction": [
+       "CreateVpc", "CreateSubnet", "CreateInternetGateway", "AllocateAddress", "CreateNatGateway",
+       "CreateRouteTable", "CreateVpcEndpoint", "CreateLaunchTemplate", "RunInstances"]}}},
+    {"Sid": "TagDefaultGroup", "Effect": "Allow", "Action": "ec2:CreateTags",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:security-group/*",
+     "Condition": {"StringEquals": {"aws:RequestTag/drydock:cluster": "<cluster-name>"}}},
+    {"Sid": "DetachOurAddress", "Effect": "Allow", "Action": "ec2:DisassociateAddress",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:network-interface/*"},
+    {"Sid": "NodeGroupLaunchCheck", "Effect": "Allow", "Action": "ec2:RunInstances",
+     "Resource": ["arn:aws:ec2:<region>:<account-id>:instance/*",
+                  "arn:aws:ec2:<region>:<account-id>:volume/*",
+                  "arn:aws:ec2:<region>:<account-id>:network-interface/*",
+                  "arn:aws:ec2:<region>:<account-id>:security-group/*",
+                  "arn:aws:ec2:<region>:<account-id>:subnet/*",
+                  "arn:aws:ec2:<region>::image/*",
+                  "arn:aws:ec2:<region>::snapshot/*"],
+     "Condition": {"ArnLike": {"ec2:LaunchTemplate":
+       "arn:aws:ec2:<region>:<account-id>:launch-template/*"}}},
+    {"Sid": "Cluster", "Effect": "Allow",
+     "Action": ["eks:CreateCluster", "eks:DeleteCluster", "eks:UpdateClusterConfig",
+                "eks:UpdateClusterVersion", "eks:DescribeUpdate", "eks:CreateNodegroup",
+                "eks:DescribeNodegroup", "eks:UpdateNodegroupConfig", "eks:UpdateNodegroupVersion",
+                "eks:DeleteNodegroup", "eks:CreateAddon", "eks:DescribeAddon", "eks:UpdateAddon",
+                "eks:DeleteAddon", "eks:CreatePodIdentityAssociation",
+                "eks:DescribePodIdentityAssociation", "eks:UpdatePodIdentityAssociation",
+                "eks:DeletePodIdentityAssociation", "eks:ListPodIdentityAssociations",
+                "eks:DescribeAccessEntry", "eks:UpdateAccessEntry", "eks:DeleteAccessEntry",
+                "eks:ListAssociatedAccessPolicies", "eks:DisassociateAccessPolicy", "eks:TagResource",
+                "eks:UntagResource", "eks:ListTagsForResource"],
+     "Resource": ["arn:aws:eks:<region>:<account-id>:cluster/<cluster-name>",
+                  "arn:aws:eks:<region>:<account-id>:nodegroup/<cluster-name>/*",
+                  "arn:aws:eks:<region>:<account-id>:addon/<cluster-name>/*",
+                  "arn:aws:eks:<region>:<account-id>:access-entry/<cluster-name>/*",
+                  "arn:aws:eks:<region>:<account-id>:podidentityassociation/<cluster-name>/*"]},
+    {"Sid": "EntriesForTwoRoles", "Effect": "Allow", "Action": "eks:CreateAccessEntry",
+     "Resource": "arn:aws:eks:<region>:<account-id>:cluster/<cluster-name>",
+     "Condition": {"ArnEquals": {"eks:principalArn": [
+       "arn:aws:iam::<account-id>:role/<cluster-name>-operator",
+       "arn:aws:iam::<account-id>:role/<cluster-name>-caller"]}}},
+    {"Sid": "ClusterAdminPolicyOnly", "Effect": "Allow", "Action": "eks:AssociateAccessPolicy",
+     "Resource": "arn:aws:eks:<region>:<account-id>:access-entry/<cluster-name>/*",
+     "Condition": {"ArnEquals": {"eks:policyArn":
+       "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"}}},
+    {"Sid": "ClusterLogGroup", "Effect": "Allow",
+     "Action": ["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:DeleteLogGroup",
+                "logs:ListTagsForResource", "logs:TagResource", "logs:UntagResource"],
+     "Resource": ["arn:aws:logs:<region>:<account-id>:log-group:/aws/eks/<cluster-name>/cluster",
+                  "arn:aws:logs:<region>:<account-id>:log-group:/aws/eks/<cluster-name>/cluster:*"]},
+    {"Sid": "Roles", "Effect": "Allow",
+     "Action": ["iam:GetRole", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
+                "iam:ListInstanceProfilesForRole", "iam:ListRoleTags", "iam:GetRolePolicy",
+                "iam:UpdateRole", "iam:UpdateAssumeRolePolicy", "iam:TagRole", "iam:UntagRole",
+                "iam:DeleteRole"],
+     "Resource": "arn:aws:iam::<account-id>:role/<cluster-name>-*"},
+    {"Sid": "RolesOnlyUnderTheBoundary", "Effect": "Allow",
+     "Action": ["iam:CreateRole", "iam:PutRolePermissionsBoundary", "iam:PutRolePolicy",
+                "iam:DeleteRolePolicy"],
+     "Resource": "arn:aws:iam::<account-id>:role/<cluster-name>-*",
+     "Condition": {"ArnEquals": {"iam:PermissionsBoundary":
+       "arn:aws:iam::<account-id>:policy/DrydockEksBoundary"}}},
+    {"Sid": "OnlyTheModulesPolicies", "Effect": "Allow",
+     "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"],
+     "Resource": "arn:aws:iam::<account-id>:role/<cluster-name>-*",
+     "Condition": {"ArnEquals": {
+       "iam:PermissionsBoundary": "arn:aws:iam::<account-id>:policy/DrydockEksBoundary",
+       "iam:PolicyARN": [
+         "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+         "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+         "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+         "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+         "arn:aws:iam::aws:policy/AmazonEBSCSIDriverPolicyV2"]}}},
+    {"Sid": "PassServiceRoles", "Effect": "Allow", "Action": "iam:PassRole",
+     "Resource": ["arn:aws:iam::<account-id>:role/<cluster-name>-cluster",
+                  "arn:aws:iam::<account-id>:role/<cluster-name>-node",
+                  "arn:aws:iam::<account-id>:role/<cluster-name>-ebs-csi"],
+     "Condition": {"StringEquals": {"iam:PassedToService":
+       ["eks.amazonaws.com", "ec2.amazonaws.com", "pods.eks.amazonaws.com"]}}},
+    {"Sid": "ServiceLinkedRoles", "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole",
+     "Resource": ["arn:aws:iam::<account-id>:role/aws-service-role/eks.amazonaws.com/*",
+                  "arn:aws:iam::<account-id>:role/aws-service-role/eks-nodegroup.amazonaws.com/*",
+                  "arn:aws:iam::<account-id>:role/aws-service-role/autoscaling.amazonaws.com/*"],
+     "Condition": {"StringEquals": {"iam:AWSServiceName":
+       ["eks.amazonaws.com", "eks-nodegroup.amazonaws.com", "autoscaling.amazonaws.com"]}}},
+    {"Sid": "AssumeClusterRoles", "Effect": "Allow", "Action": "sts:AssumeRole",
+     "Resource": ["arn:aws:iam::<account-id>:role/<cluster-name>-operator",
+                  "arn:aws:iam::<account-id>:role/<cluster-name>-caller"]},
+    {"Sid": "NeverItselfOrTheBoundary", "Effect": "Deny", "Action": "iam:*",
+     "Resource": ["arn:aws:iam::<account-id>:role/drydock-provisioner",
+                  "arn:aws:iam::<account-id>:policy/DrydockEksBoundary"]}
+  ]
+}
+```
+
+Three limits are weaker than they look:
+
+- The role may put the cluster's tag on any security group of the region, and then remove that group's rules.
+  The new VPC's default group has no tag until the module tags it.
+- With a launch template that carries the cluster's tag, it may start instances from any image, in any subnet
+  and security group of the region. EKS asks for this right when it makes a node group.
+- `eks:DescribeCluster` is allowed in every region, for the leftover scan.
+
+### The boundary (`DrydockEksBoundary`)
+
+A boundary grants nothing. It is the most that the module's five roles can ever do, whatever is attached to
+them. It allows no IAM or STS action, no snapshot and no load balancer: a Service of type LoadBalancer will not
+work.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Reads", "Effect": "Allow",
+     "Action": ["ec2:Describe*", "autoscaling:DescribeAutoScalingGroups"],
+     "Resource": "*",
+     "Condition": {"StringEquals": {"aws:RequestedRegion": "<region>"}}},
+    {"Sid": "NodeAndDriverSignIn", "Effect": "Allow",
+     "Action": ["eks:DescribeCluster", "eks-auth:AssumeRoleForPodIdentity"],
+     "Resource": "arn:aws:eks:<region>:<account-id>:cluster/<cluster-name>"},
+    {"Sid": "RegistryToken", "Effect": "Allow", "Action": "ecr:GetAuthorizationToken",
+     "Resource": "*"},
+    {"Sid": "PullImages", "Effect": "Allow",
+     "Action": ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+                "ecr:BatchImportUpstreamImage"],
+     "Resource": "arn:aws:ecr:<region>:*:repository/*"},
+    {"Sid": "PodNetwork", "Effect": "Allow",
+     "Action": ["ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses",
+                "ec2:AttachNetworkInterface", "ec2:DetachNetworkInterface",
+                "ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface",
+                "ec2:ModifyNetworkInterfaceAttribute"],
+     "Resource": "arn:aws:ec2:<region>:<account-id>:*"},
+    {"Sid": "TagPodNetwork", "Effect": "Allow", "Action": ["ec2:CreateTags", "ec2:DeleteTags"],
+     "Resource": "arn:aws:ec2:<region>:<account-id>:network-interface/*"},
+    {"Sid": "CreateClusterVolumes", "Effect": "Allow", "Action": "ec2:CreateVolume",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:volume/*",
+     "Condition": {"StringEquals": {"aws:RequestTag/drydock:cluster": "<cluster-name>"}}},
+    {"Sid": "TagNewVolumes", "Effect": "Allow", "Action": "ec2:CreateTags",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:volume/*",
+     "Condition": {"StringEquals": {"ec2:CreateAction": "CreateVolume"}}},
+    {"Sid": "UseClusterVolumes", "Effect": "Allow",
+     "Action": ["ec2:AttachVolume", "ec2:DetachVolume", "ec2:ModifyVolume", "ec2:DeleteVolume"],
+     "Resource": ["arn:aws:ec2:<region>:<account-id>:volume/*",
+                  "arn:aws:ec2:<region>:<account-id>:instance/*"],
+     "Condition": {"StringEquals": {"aws:ResourceTag/drydock:cluster": "<cluster-name>"}}}
+  ]
+}
+```
+
+### Why some actions are on every resource
+
+| Action on `*` | Why it is not narrower |
+|---|---|
+| `sts:GetCallerIdentity` | It takes no resource |
+| `ec2:DescribeRegions` | It takes no resource. The leftover scan needs it before it knows the regions |
+| `tag:GetResources`, `logs:DescribeLogGroups`, `autoscaling:DescribeAutoScalingGroups` | These list calls take no resource, and the scan asks every region |
+| `ec2:DescribeVpcs`, `ec2:DescribeVpcAttribute`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` | EC2's read calls take no resource. Held to one region |
+| `ec2:DescribeSecurityGroups`, `ec2:DescribeSecurityGroupRules`, `ec2:DescribeNetworkAcls`, `ec2:DescribeRouteTables` | The same |
+| `ec2:DescribeInternetGateways`, `ec2:DescribeAddresses`, `ec2:DescribeAddressesAttribute`, `ec2:DescribeNatGateways` | The same |
+| `ec2:DescribeVpcEndpoints`, `ec2:DescribePrefixLists`, `ec2:DescribeInstanceTypes` | The same |
+| `ec2:DescribeLaunchTemplates`, `ec2:DescribeLaunchTemplateVersions` | The same |
+| `ec2:Describe*` (boundary) | A ceiling over the reads of AWS's managed policies, which change. Held to one region |
+| `ecr:GetAuthorizationToken` | It takes no resource |
+
+## Write eks.tfvars
+
+The module's inputs hold your account ID and your addresses, so they live outside the repository:
+
+```sh
+mkdir -p ~/.config/drydock
+chmod 700 ~/.config/drydock
+cp -n infra/aws/eks/eks.tfvars.example ~/.config/drydock/eks.tfvars
+chmod 600 ~/.config/drydock/eks.tfvars
+```
+
+Edit the copy and replace every value. [The example](../infra/aws/eks/eks.tfvars.example) explains each one.
+
+- `api_allowed_cidrs` must contain your public address, for example as a `/32`. When your address changes, edit
+  the file and apply again.
+- `operator_trusted_principals` names the roles that may become the cluster's administrator. Give the ARN of
+  your sign-in role. For an IAM Identity Center role, give its whole ARN with its path; `*` may stand for the
+  end of the name.
+- Write `aws_account_id`, `region` and, if you set it, `cluster_name` each on a line of its own. The leftover
+  scan reads them from this file.
+
+## Plan and apply
+
+Sign in, then make a plan and apply it:
+
+```sh
+aws sso login --profile drydock
+AWS_PROFILE=drydock make eks-plan
+AWS_PROFILE=drydock make eks-up
+```
+
+Read the plan before you apply it. `eks-up` applies only the saved plan, and asks on the terminal for the sha256
+that `eks-plan` printed. A saved plan is used once. If `eks-up` fails, make a new plan: it starts from what
+already exists. Both run the module as committed, so a changed or untracked file in it is refused.
+
+The state is in `~/.config/drydock/eks/`. Keep it. Without it, the module cannot remove what it made.
 
 ## Write the trust file
 
-For `DRYDOCK_PLATFORM=existing` the file is `~/.config/drydock/cluster-trust.json`. It must be yours, a regular
-file with mode 0600, outside every git repository.
+The scripts learn about your cluster from a trust file. For `DRYDOCK_PLATFORM=existing` it is
+`~/.config/drydock/cluster-trust.json`. It must be yours, a regular file with mode 0600, outside every git
+repository. If the directory is not there yet, make it: `mkdir -p ~/.config/drydock && chmod 700 ~/.config/drydock`.
+
+If the module made the cluster, print the file:
+
+```sh
+(umask 077 && AWS_PROFILE=drydock hack/aws.sh eks output trust >~/.config/drydock/cluster-trust.json.new) &&
+  mv ~/.config/drydock/cluster-trust.json.new ~/.config/drydock/cluster-trust.json
+```
+
+For a cluster you already have, write it yourself:
 
 ```json
 {
@@ -42,17 +405,14 @@ are refused.
 
 Leave `DRYDOCK_KUBECONFIG` unset. A trust file with an `eks` object and a kubeconfig together are refused.
 
-For `DRYDOCK_PLATFORM=disposable`, `DRYDOCK_DISPOSABLE_TRUST_FILE` names a file with the same content and one more
-key, `cluster_uid`. `DRYDOCK_DISPOSABLE_TRUST_SHA256` is the sha256 of that file. The cluster must hold the ConfigMap
-`kube-system/drydock-e2e-disposable` with `mode: disposable` and the same `cluster_uid`.
-
-## Check it
-
-Sign in to AWS first, for example with `aws sso login --profile <your AWS profile>`. Then run:
+## Check the sign-in
 
 ```sh
 DRYDOCK_PLATFORM=existing make cluster-check
 ```
+
+Set `DRYDOCK_PLATFORM` in front of each command, as here. Do not export it: the `eks-plan`, `eks-up`,
+`eks-plan-destroy`, `eks-down` and `eks-scan` targets refuse to run while it is `existing`.
 
 It changes nothing. [What `make cluster-check` says about your cluster](deployment.md#what-make-cluster-check-says-about-your-cluster)
 explains the last lines of its answer.
@@ -71,9 +431,220 @@ Later errors are printed as `kubectl` and `helm` write them and can name the rol
 before you paste them anywhere. `make diag` removes the account ID from the ARNs and ECR registry hosts in its report,
 but not the role name.
 
+## Your own kubectl
+
+You need `kubectl` yourself to mark a disposable cluster and, later, to delete the volumes. Make a kubeconfig of
+your own for it. It holds no token. Never give it to a drydock script. For a cluster you already have, name your
+own role in `--role-arn`.
+
+```sh
+aws eks update-kubeconfig --kubeconfig ~/.config/drydock/eks-kubeconfig --name <cluster-name> --region <region> \
+  --role-arn arn:aws:iam::<account-id>:role/<cluster-name>-operator --profile drydock
+k() { .bin/kubectl --kubeconfig ~/.config/drydock/eks-kubeconfig "$@"; }
+```
+
+The rest of this page uses `k` for that command.
+
+## A disposable cluster
+
+`existing` is for a cluster you keep. `disposable` is for one you will throw away: it runs only the `mock`
+profile, so no paid model and no stored key can reach it. The cluster must say that it is disposable. You mark
+it yourself, and no script does it for you:
+
+```sh
+uid=$(k get namespace kube-system -o jsonpath='{.metadata.uid}')
+k -n kube-system create configmap drydock-e2e-disposable \
+  --from-literal=mode=disposable --from-literal=cluster_uid="$uid"
+(umask 077 && .bin/jq --arg uid "$uid" '. + {cluster_uid: $uid}' ~/.config/drydock/cluster-trust.json \
+  >~/.config/drydock/disposable-trust.json) &&
+  rm ~/.config/drydock/cluster-trust.json
+trust=~/.config/drydock/disposable-trust.json
+sha=$(shasum -a 256 "$trust" | cut -d ' ' -f 1)
+DRYDOCK_PLATFORM=disposable DRYDOCK_DISPOSABLE_TRUST_FILE="$trust" DRYDOCK_DISPOSABLE_TRUST_SHA256="$sha" \
+  make cluster-check
+```
+
+The disposable trust file is the other one plus `cluster_uid`. A disposable run is refused while
+`cluster-trust.json` names the same cluster, so the commands remove that file. A cluster with the mark is
+refused as `existing`. In each command below, put these three settings in place of `DRYDOCK_PLATFORM=existing`.
+
+## Set up the cluster and install drydock
+
+```sh
+DRYDOCK_PLATFORM=existing make eks-setup
+DRYDOCK_PLATFORM=existing DRYDOCK_KAGENT_CONFIG="$PWD/install/kagent-config-eks.yaml" make install
+DRYDOCK_PLATFORM=existing make gateway
+```
+
+- `eks-setup` applies [`install/eks/storageclass.yaml`](../install/eks/storageclass.yaml): an encrypted gp3
+  StorageClass, marked as the default. It applies only the committed file, and it stops if another class is the
+  default. If your cluster has a default class that you want to keep, skip this step.
+- `install` installs kagent and Agent Substrate. The EKS config puts the sandbox worker pool on the worker node.
+- `gateway` installs the Gateway API and agentgateway.
+
+### Give the mock an image
+
+`make profile` installs the `mock` profile: a fake model, so no key and no cost. Off kind it refuses an image
+that is not pinned by digest, so you name one in a deployment file.
+
+[Signed releases](../images/README.md#signed-releases) says where drydock's published images are and how to
+check one. EKS nodes can pull one only if it has been published and its package is public. Otherwise, build the
+image and push it to Amazon ECR in the cluster's own region. You need rights in ECR for this, which the
+provisioner policy does not give:
+
+```sh
+registry=<account-id>.dkr.ecr.<region>.amazonaws.com
+aws ecr create-repository --repository-name drydock/mock-llm --region <region> --profile <admin profile>
+aws ecr get-login-password --region <region> --profile <admin profile> |
+  docker login --username AWS --password-stdin "$registry"
+make image
+docker tag drydock/mock-llm:dev-arm64 "$registry/drydock/mock-llm:mock"
+docker push "$registry/drydock/mock-llm:mock"
+docker logout "$registry"
+```
+
+`docker push` prints the digest.
+
+Write the deployment file outside every git repository, because an ECR address holds your account ID. For
+example `~/.config/drydock/eks-values.yaml`, mode 600:
+
+```yaml
+mock:
+  image: <registry>/drydock/mock-llm@sha256:<digest>
+```
+
+Then install the chart and check the cluster:
+
+```sh
+DRYDOCK_PLATFORM=existing DRYDOCK_VALUES="$HOME/.config/drydock/eks-values.yaml" make profile
+DRYDOCK_PLATFORM=existing make cluster-check
+```
+
+With the module's cluster, expect these lines at the end. They come from the module's settings, not from a
+real run:
+
+```text
+storage class: default drydock-gp3 (ebs.csi.aws.com)
+network policy: on (aws-node, by its own setting; not proven)
+worker nodes: 1 labelled ate.dev/sandboxClass, 1 Ready
+```
+
+To use a real model instead, see [Choose a profile](deployment.md#choose-a-profile). No live profile has been
+tried on EKS.
+
+## What does not work off kind
+
+`make orchestration`, `make orchestrator` and `make task` work on kind only. So on EKS no drydock command sets
+up the orchestration gateway or asks an agent anything. Setting the gateway up by hand, with the chart's values,
+has not been tried.
+
+If you try it, keep the gateway to yourself as the operator. It runs in namespace `kagent`, beside the kagent
+controller. A right to port-forward in a namespace covers every pod in it, so it reaches the controller too. Do
+not give that right to anyone else.
+
+## Turn the worker node off and on
+
+While you do not need sandboxes, you can remove the worker node. Set `worker_nodes = 0` in `eks.tfvars`, then
+run `make eks-plan` and `make eks-up`. Set it to `1` and do the same to bring it back.
+
+Nothing checks for a run in progress: a run on that node fails. You still pay for the control plane, the system
+node, the NAT gateway and the volumes.
+
+## Add-on versions
+
+The module pins no add-on version. EKS picks its default for the Kubernetes version when you apply, so two
+clusters made on different days can differ.
+
+## When the sign-in lapses
+
+An AWS sign-in lasts a limited time. When it has lapsed, the scripts stop and say so. Sign in again (for IAM
+Identity Center, `aws sso login --profile drydock`) and run the same command.
+
+For `eks-up` and `eks-down`, make a new plan first: a saved plan is used once. What an interrupted apply already
+made is in the state, and the new plan takes it from there.
+
+## Remove everything
+
+These steps remove a cluster that the module made. drydock has no command that removes it from a cluster you
+keep. Do them in order.
+
+### 1. Delete the volumes
+
+drydock's install makes two volume claims, and each claim made an EBS volume. The module does not know about
+them, so delete the claims while the cluster still runs. This erases drydock's sessions and sandbox snapshots.
+
+```sh
+k -n ate-system scale deployment rustfs --replicas=0
+k -n kagent scale deployment kagent-postgresql --replicas=0
+k -n ate-system delete persistentvolumeclaim rustfs-data
+k -n kagent delete persistentvolumeclaim kagent-postgresql
+k get persistentvolume
+```
+
+Wait until the last command no longer lists the two volumes.
+
+### 2. Destroy the cluster
+
+```sh
+AWS_PROFILE=drydock make eks-plan-destroy
+AWS_PROFILE=drydock make eks-down
+```
+
+As with `eks-up`, read the plan, and type its sha256 when asked.
+
+These can stop it, and the provisioner policy does not cover them, so an administrator clears them:
+
+- Removing the node role is refused for `iam:RemoveRoleFromInstanceProfile`: remove the instance profile.
+- A network interface that the pod network left behind holds a subnet: delete the interface.
+- GuardDuty runtime monitoring added its own endpoint and security group to the VPC: delete them.
+
+Then make a new destroy plan and run `eks-down` again.
+
+If you made an ECR repository, delete it too:
+
+```sh
+aws ecr delete-repository --repository-name drydock/mock-llm --force --region <region> --profile <admin profile>
+```
+
+### 3. Look for what is left
+
+```sh
+AWS_PROFILE=drydock make eks-scan
+```
+
+The scan asks every enabled region for what carries the cluster's name or tag, and asks IAM for the five roles.
+It deletes nothing. It prints one line for each thing it finds:
+
+```text
+found <region> <kind> <identifier>
+```
+
+One resource can be on two lines. Its exit status says what happened:
+
+| Status | Meaning |
+|---|---|
+| 0 | Nothing is left, and every call was answered |
+| 1 | Something is left, or a call failed. A failed call is never "nothing left": the scan says it is incomplete |
+| 2 | It refused to run: no sign-in or a lapsed one, the wrong account, or a file, tool or argument that is not right |
+
+`make` prints a status of 1 or 2 as `Error 1` or `Error 2` and ends with 2 itself. To test the status in a
+script, run `AWS_PROFILE=drydock hack/eks-scan.sh`.
+
+The scan refuses to run while `DRYDOCK_PLATFORM` is `existing` or `disposable`. That is why this page sets it in
+front of each command and never exports it.
+
+If it lists something, try `eks-plan-destroy` and `eks-down` again. Delete what is still there yourself, in the
+AWS console or with the AWS CLI, and run the scan again. Something you have just deleted can still be listed for
+a while.
+
+The scan looks only for the cluster. It does not look for your ECR repository or the two IAM policies.
+
+When it says that nothing is left, you can delete the trust files, `eks-kubeconfig` and `eks-values.yaml` from
+`~/.config/drydock`. The two IAM policies, and the role you sign in with, stay. Remove them by hand if you want.
+
 ## Where the token goes
 
-`kubectl`, `helm` and the `kagent` installer run `aws eks get-token` themselves and keep the token in memory. drydock never reads, stores or
-passes on a token. The kubeconfig that tells them to do this is written to a private temporary directory and
-removed when the script ends. [The threat model](threat-model.md) and "No secrets" in [`AGENTS.md`](../AGENTS.md)
-say what these scripts trust.
+`kubectl`, `helm` and the `kagent` installer run `aws eks get-token` themselves and keep the token in memory.
+drydock never reads, stores or passes on a token. The kubeconfig that tells them to do this is written to a
+private temporary directory and removed when the script ends. [The threat model](threat-model.md) and
+"No secrets" in [`AGENTS.md`](../AGENTS.md) say what these scripts trust.

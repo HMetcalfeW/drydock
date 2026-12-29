@@ -595,11 +595,34 @@ func TestMakeEKSTargets(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 		assert.FileExists(t, f.plan())
 	})
-	t.Run("make help lists the four targets with their page", func(t *testing.T) {
+	t.Run("eks-setup and eks-scan run their scripts", func(t *testing.T) {
+		t.Parallel()
+		// The script records the sign-in variable it was given: make-shell.sh strips it from other recipes.
+		record := "#!/bin/sh\necho \"${DRYDOCK_KUBECONFIG-unset}\" >\"$REC/ran-${0##*/}\"\n"
+		for _, tc := range []struct {
+			target, script, kubeconfig string
+		}{
+			{"eks-setup", "eks-setup.sh", "/tmp/existing-kc"},
+			{"eks-scan", "eks-scan.sh", "unset"},
+		} {
+			f := makeFixture(t)
+			writeFile(t, filepath.Join(f.root, "hack", tc.script), record, 0o700)
+			var env []string
+			if tc.target == "eks-setup" {
+				env = []string{"DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG=/tmp/existing-kc"}
+			}
+			res := f.makeWithEnv(t, env, tc.target)
+			require.Equal(t, 0, res.code, res.stderr)
+			got, err := os.ReadFile(filepath.Join(f.rec, "ran-"+tc.script))
+			require.NoError(t, err, tc.target)
+			assert.Equal(t, tc.kubeconfig+"\n", string(got), tc.target)
+		}
+	})
+	t.Run("make help lists the six targets with their page", func(t *testing.T) {
 		t.Parallel()
 		res := makeFixture(t).make(t, "help")
 		require.Equal(t, 0, res.code, res.stderr)
-		for _, target := range []string{"eks-plan", "eks-plan-destroy", "eks-up", "eks-down"} {
+		for _, target := range []string{"eks-plan", "eks-plan-destroy", "eks-up", "eks-down", "eks-setup", "eks-scan"} {
 			assert.Regexp(t, `(?m)^.*`+target+`\s.*docs/eks\.md`, res.stdout)
 		}
 	})

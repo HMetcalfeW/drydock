@@ -1,0 +1,12 @@
+# Read after values/kagent.yaml on the cluster infra/aws/eks makes (install/kagent-config-eks.yaml). The
+# module's worker node group carries this label and this taint, so the Substrate workers, which run the
+# sandboxes under gVisor, land on that node and nothing else does.
+substrateWorkerPool:
+  template:
+    nodeSelector:
+      ate.dev/sandboxClass: gvisor
+    tolerations:
+      - key: ate.dev/sandboxClass
+        operator: Equal
+        value: gvisor
+        effect: NoSchedule

@@ -20,6 +20,9 @@ To bump a version, follow [`AGENTS.md`](../AGENTS.md#versions). It lists the ste
 | `kagent-config.yaml` | The configuration for the pinned `kagent` CLI: the default model provider, the Agent Substrate version, and the values files below. | `hack/install-kagent.sh` (`make install`) and `hack/drift.sh`. `hack/check-versions.sh` checks that its Substrate version equals `SUBSTRATE_VERSION`. | By hand. |
 | `values/kagent.yaml` | Helm values for the kagent release: lower CPU requests, and the controller authentication mode. | The `kagent` CLI, through `kagent-config.yaml`. | By hand, then `hack/drift.sh --update`. |
 | `values/substrate.yaml` | Helm values for the Agent Substrate release: lower CPU requests. | The `kagent` CLI, through `kagent-config.yaml`. | By hand, then `hack/drift.sh --update`. |
+| `kagent-config-eks.yaml` | `kagent-config.yaml` for Amazon EKS: the same, plus `values/kagent-eks.yaml`. | `make install`, when `DRYDOCK_KAGENT_CONFIG` names it ([`docs/eks.md`](../docs/eks.md)). A test keeps it in step with `kagent-config.yaml`. | By hand. |
+| `values/kagent-eks.yaml` | Helm values that put the sandbox worker pool on the labelled and tainted worker node. | The `kagent` CLI, through `kagent-config-eks.yaml`. | By hand. |
+| `eks/storageclass.yaml` | The default StorageClass of an EKS cluster: encrypted gp3 volumes of the EBS CSI driver. | `hack/eks-setup.sh` (`make eks-setup`). | By hand. |
 | [`kagent-export/`](kagent-export/README.md) | The dry-run export of what `kagent install` applies with the config above. | `make drift` regenerates it in a scratch directory and compares. | `hack/drift.sh --update`. Do not edit it. |
 
 `make install` pulls the six kagent and Agent Substrate charts by digest, writes each Substrate image's

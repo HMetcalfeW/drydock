@@ -447,7 +447,7 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 				marked = append(marked, strings.Fields(targets))
 			}
 		}
-		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag"}}, marked)
+		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag", "eks-setup"}}, marked)
 	})
 }
 

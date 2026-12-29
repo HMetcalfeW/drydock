@@ -51,6 +51,11 @@ and its disks cost money for as long as they exist.
   targets above, with the same guards. This module's inputs, state and saved plans are files of its own in
   the same private directory, so neither module can apply the other's plan by mistake.
 - `hack/aws.sh eks output trust` and `hack/aws.sh eks output caller_trust` print those outputs of the state.
+- `make eks-setup` adds the default StorageClass to the cluster, and `make eks-scan` lists what a destroyed
+  cluster left behind. Neither runs OpenTofu.
+
+The whole path, with the IAM policies it needs, is in [`docs/eks.md`](../docs/eks.md). The module has not been
+applied to a real account.
 
 ## Checks
 

@@ -16,7 +16,7 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 export DRYDOCK_SECRET_RECIPE :=
 profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
 export DRYDOCK_EXISTING_ADMIN_RECIPE :=
-cluster-check install gateway profile diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
+cluster-check install gateway profile diag eks-setup: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
 .DEFAULT_GOAL := help
 
 # Parse-time GNU Make 3.81 guards run before hack/make-shell.sh or any prerequisite.
@@ -92,7 +92,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down eks-setup eks-scan lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -209,6 +209,12 @@ eks-plan-destroy: ## EKS on AWS: save a plan that destroys what eks-up made; pri
 
 eks-down: ## EKS on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 eks-plan-destroy printed; docs/eks.md)
 	hack/aws.sh eks down
+
+eks-setup: ## EKS on AWS: apply the default StorageClass (DRYDOCK_PLATFORM=existing or disposable; docs/eks.md)
+	hack/eks-setup.sh
+
+eks-scan: ## EKS on AWS: list what is left in every region; deletes nothing (needs AWS_PROFILE; docs/eks.md)
+	hack/eks-scan.sh
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:
