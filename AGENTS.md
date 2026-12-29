@@ -65,7 +65,11 @@ which waits out a four-minute grace, with the hostile repository test beside it)
 (`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
 `TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
 both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks` and `build`
-(`TestBuildHarnessProof`, which runs the build agent's image in sandboxes; the shard builds the image first).
+(the chart installed with `build.enabled` and the image that the shard builds first; one at a time,
+`TestBuildHarnessProof`, `TestBuildSandboxHoldsNoCredential`, `TestBuildAgentEgress`,
+`TestReviewAgentsHaveNoShellBesideBuild`, `TestOnlyBuildAgentsUseTheBuildHarness`,
+`TestBuildAgentRunsThroughGateway`, `TestBuildAgentAdmission` and, last, `TestCrashedBuildRunEndsFailed`, which
+kills the worker).
 Every shard but `main` fails unless each of its tests passed. The uninstall test uninstalls the chart, so it
 runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
 is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the

@@ -56,7 +56,11 @@ var pinnedShardTests = map[string][]string{
 		"TestParallelRunsOverlap", "TestOutputSchemaThroughGateway", "TestTaskRedeliveryRunsTheModelOnce",
 		"TestReviewLostAckRecoveryDispatchesOnce", "TestPersonasThroughGateway",
 	},
-	"build": {"TestBuildHarnessProof"},
+	"build": {
+		"TestBuildHarnessProof", "TestBuildSandboxHoldsNoCredential", "TestBuildAgentEgress",
+		"TestReviewAgentsHaveNoShellBesideBuild", "TestOnlyBuildAgentsUseTheBuildHarness",
+		"TestBuildAgentRunsThroughGateway", "TestBuildAgentAdmission", "TestCrashedBuildRunEndsFailed",
+	},
 }
 
 // shardTests returns the tests orchestration-kind.sh lists for shard (SHARD_TESTS).
@@ -141,10 +145,11 @@ func callsParallel(fn *ast.FuncDecl) bool {
 }
 
 // TestShardTestsParallel: each test of shard cluster changes the whole cluster, so go test must finish one
-// before the other starts: neither calls t.Parallel. The two of shard sweep do, and run side by side.
+// before the other starts: neither calls t.Parallel. Those of shard build share its two workers and end by
+// killing one, so none does either. The two of shard sweep do, and run side by side.
 func TestShardTestsParallel(t *testing.T) {
 	t.Parallel()
-	for shard, parallel := range map[string]bool{"sweep": true, "cluster": false} {
+	for shard, parallel := range map[string]bool{"sweep": true, "cluster": false, "build": false} {
 		for _, name := range shardTests(t, shard) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
