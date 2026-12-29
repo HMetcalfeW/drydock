@@ -92,7 +92,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -197,6 +197,18 @@ aws-plan-destroy: ## Bedrock on AWS: save a plan that destroys what aws-up made;
 
 aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 aws-plan-destroy printed)
 	hack/aws.sh down
+
+eks-plan: ## EKS on AWS: save a plan for infra/aws/eks (needs AWS_PROFILE; docs/eks.md)
+	hack/aws.sh eks plan
+
+eks-up: ## EKS on AWS: apply the saved plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 eks-plan printed; docs/eks.md)
+	hack/aws.sh eks up
+
+eks-plan-destroy: ## EKS on AWS: save a plan that destroys what eks-up made; prints its sha256 (needs AWS_PROFILE; docs/eks.md)
+	hack/aws.sh eks plan-destroy
+
+eks-down: ## EKS on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 eks-plan-destroy printed; docs/eks.md)
+	hack/aws.sh eks down
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:

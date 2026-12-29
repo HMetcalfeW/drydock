@@ -384,7 +384,22 @@ env | sort > "$REC/env.$n"
 if [ -f "$REC/signal-$2" ]; then kill -"$(cat "$REC/signal-$2")" 0; sleep 5; fi
 if [ "$2" = init ] && [ -e "$TF_DATA_DIR/environment" ]; then cp "$TF_DATA_DIR/environment" "$REC/environment-at-init"; fi
 if [ "$2" = init ] && [ -n "$TF_DATA_DIR" ]; then
-  case "$1" in -chdir=*) rm -rf "$REC/module-copy"; cp -R "${1#-chdir=}" "$REC/module-copy" ;; esac
+  case "$1" in -chdir=*)
+    copy="$REC/module-copy"
+    [ -f "${1#-chdir=}/cluster.tf" ] && copy="$REC/module-copy-eks"
+    rm -rf "$copy"; cp -R "${1#-chdir=}" "$copy" ;;
+  esac
+fi
+[ -f "$REC/fail-eks-$2" ] && [ -f "${1#-chdir=}/cluster.tf" ] && exit 1
+if [ "$2" = init ] && [ -f "$REC/noisy-init" ]; then echo "stub init"; fi
+# With no-outputs it does what tofu does on a state that lists none: -raw warns on standard output and exits 0.
+if [ "$2" = output ]; then
+  if [ -f "$REC/no-outputs" ]; then
+    [ "$3" != -json ] || exit 1
+    echo "Warning: No outputs found"
+    exit 0
+  fi
+  printf 'stub output %s' "$4"
 fi
 if [ "$2" = init ]; then
   d=$(dirname "$TF_DATA_DIR")
@@ -493,13 +508,24 @@ var fixtureModuleFiles = map[string]string{
 	"tests/a.tftest.hcl":  "# test\n",
 }
 
-// commitModule makes the fixture root a git repository with fixtureModuleFiles committed, and the
-// repository's .gitignore for private files.
+// fixtureEKSModuleFiles is the same for infra/aws/eks, which lint and test run over too. The stub tofu
+// tells a copy of this module by its cluster.tf.
+var fixtureEKSModuleFiles = map[string]string{
+	"cluster.tf":          "# cluster\n",
+	".terraform.lock.hcl": "# eks lock\n",
+	"tests/b.tftest.hcl":  "# eks test\n",
+}
+
+// commitModule makes the fixture root a git repository with fixtureModuleFiles and fixtureEKSModuleFiles
+// committed, and the repository's .gitignore for private files.
 func (f *awsFixture) commitModule(t *testing.T) {
 	t.Helper()
 	f.write(t, ".gitignore", "*.tfvars\n*.tfplan\n**/.terraform/\n")
 	for name, content := range fixtureModuleFiles {
 		f.write(t, filepath.Join("infra", "aws", "bedrock", name), content)
+	}
+	for name, content := range fixtureEKSModuleFiles {
+		f.write(t, filepath.Join("infra", "aws", "eks", name), content)
 	}
 	f.git(t, "init", "-q")
 	f.git(t, "add", ".gitignore", "install")
@@ -1816,20 +1842,26 @@ func TestAWSLintAndTest(t *testing.T) {
 		f := newAWSFixture(t)
 		res := f.aws(t, "lint", dirty...)
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, []string{
+		oneModule := []string{
 			tab("tofu", chdirOf(f), "init", "-backend=false", "-input=false", "-lockfile=readonly"),
 			tab("tofu", chdirOf(f), "fmt", "-check", "-recursive"),
 			tab("tofu", chdirOf(f), "validate"),
 			tab("tflint", "--config="+filepath.Join(copyOf(f), ".tflint.hcl"), "--chdir="+copyOf(f), "--minimum-failure-severity=notice"),
-		}, f.calls(t))
-		for i := range 3 {
+		}
+		assert.Equal(t, slices.Concat(oneModule, oneModule), f.calls(t), "both modules get all four")
+		for _, i := range []int{0, 1, 2, 4, 5, 6} {
 			wantOffline(t, f, f.envOf(t, i))
 		}
-		tflintEnv := f.envOf(t, 3)
-		assert.Equal(t, map[string]string{ //nolint:gosec // G101 false positive: a key naming an environment variable, whose value is /dev/null
-			"PATH": f.stubs + ":" + f.sys, "HOME": f.envOf(t, 0)["HOME"], "AWS_CONFIG_FILE": "/dev/null",
-			"AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "TFLINT_PLUGIN_DIR": filepath.Join(f.root, ".bin"),
-		}, tflintEnv)
+		for _, i := range []int{3, 7} {
+			assert.Equal(t, map[string]string{ //nolint:gosec // G101 false positive: a key naming an environment variable, whose value is /dev/null
+				"PATH": f.stubs + ":" + f.sys, "HOME": f.envOf(t, 0)["HOME"], "AWS_CONFIG_FILE": "/dev/null",
+				"AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "TFLINT_PLUGIN_DIR": filepath.Join(f.root, ".bin"),
+			}, f.envOf(t, i))
+		}
+		assert.FileExists(t, filepath.Join(f.rec, "module-copy", "main.tf"), "the Bedrock module's own copy")
+		assert.NoFileExists(t, filepath.Join(f.rec, "module-copy", "cluster.tf"))
+		assert.FileExists(t, filepath.Join(f.rec, "module-copy-eks", "cluster.tf"), "the EKS module's own copy")
+		assert.NoFileExists(t, filepath.Join(f.rec, "module-copy-eks", "main.tf"))
 		assert.Empty(t, f.copies(t))
 		assert.NoDirExists(t, filepath.Join(f.rec, ".config", "drydock", "aws"), "no private state for lint")
 		leftovers, err := filepath.Glob(filepath.Join(f.root, ".cache", "home.*"))
@@ -1847,8 +1879,10 @@ func TestAWSLintAndTest(t *testing.T) {
 		assert.Equal(t, []string{
 			tab("tofu", chdirOf(f), "init", "-backend=false", "-input=false", "-lockfile=readonly"),
 			tab("tofu", chdirOf(f), "test", "-var-file="+filepath.Join(copyOf(f), "aws.tfvars.example")),
-		}, f.calls(t))
-		for i := range 2 {
+			tab("tofu", chdirOf(f), "init", "-backend=false", "-input=false", "-lockfile=readonly"),
+			tab("tofu", chdirOf(f), "test", "-var-file="+filepath.Join(copyOf(f), "eks.tfvars.example")),
+		}, f.calls(t), "Bedrock first, then EKS, each with its own example")
+		for i := range 4 {
 			wantOffline(t, f, f.envOf(t, i))
 		}
 	})
@@ -1953,6 +1987,7 @@ func TestAWSUsage(t *testing.T) {
 			res := f.run(t, "aws.sh", args, "AWS_PROFILE=x", destroyEnv())
 			assert.Equal(t, 2, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "usage: aws.sh plan|plan-destroy|up|down|lint|test")
+			assert.Contains(t, res.stderr, "aws.sh eks plan|plan-destroy|up|down|output trust|caller_trust")
 			assert.Empty(t, f.calls(t))
 		})
 	}
