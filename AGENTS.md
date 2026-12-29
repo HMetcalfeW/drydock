@@ -432,8 +432,9 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
    run `make metrics-server` against a cluster. The script stops with "unexpected shape" if the manifest changed
    where it is edited.
-7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
-   version comment.
+7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` and `release-images.yml` stay pinned by full commit
+   SHA with a version comment. `hack/release_images_test.go` repeats the pins of `release-images.yml`, whose actions
+   run with the right to publish and sign: check that the new SHA is the tag's, then change it there too.
 
 ## No secrets
 

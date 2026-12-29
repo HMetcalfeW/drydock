@@ -45,7 +45,8 @@ The repository owner runs **release images** from the Actions tab on reviewed `m
 for that commit. Each job builds one image for `linux/amd64` and `linux/arm64`, with an SBOM and build
 provenance, into a registry on the runner's loopback address and scans it there. Only a build that
 passes the scan is copied to GHCR. It is signed and verified there before its `sha-<commit>` tag is
-written.
+written. Never run it from another branch: the checks that refuse one are in the workflow file, so a changed copy
+on that branch can drop them.
 
 - `ghcr.io/hmetcalfew/drydock/mock-llm`
 - `ghcr.io/hmetcalfew/drydock/orchestration-filter`
