@@ -1,0 +1,77 @@
+#!/bin/sh
+# drydock-patch: prints the changes in a git work tree, against HEAD, as one framed patch on stdout, so
+# that the patch can be copied out of a sandbox and checked. Run it anywhere in the work tree. It stages
+# everything with git add -A (ignored files stay out) and changes nothing else in the work tree. It reads
+# one setting, DRYDOCK_MAX_PATCH_KIB: the size limit of the patch in KiB, from 4 to 512, 64 when unset.
+#
+# On success stdout is exactly
+#
+#   -----BEGIN DRYDOCK PATCH-----
+#   base <the commit the patch applies to>
+#   bytes <the length of the patch>
+#   sha256 <the sha256 of the patch>
+#
+#   <the patch, byte for byte>
+#   -----END DRYDOCK PATCH-----
+#
+# The reader takes exactly that many bytes after the empty line: a line of the patch may read like the
+# end marker. A refusal is one line on stderr and nothing on stdout, with exit status 2 (wrong use),
+# 3 (no changes) or 4 (over the limit).
+set -eu
+
+refuse() {
+  printf 'drydock-patch: %s\n' "$2" >&2
+  exit "$1"
+}
+
+max_kib=${DRYDOCK_MAX_PATCH_KIB-64}
+case $max_kib in
+  [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) ;;
+  *) max_kib=0 ;;
+esac
+if [ "$max_kib" -lt 4 ] || [ "$max_kib" -gt 512 ]; then
+  refuse 2 "DRYDOCK_MAX_PATCH_KIB must be a number from 4 to 512"
+fi
+
+base=
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
+  base=$(git rev-parse --verify -q HEAD) || base=
+else
+  # A tree git refuses for its owner is not a wrong directory, so it has a sentence of its own.
+  case $(LC_ALL=C git rev-parse --is-inside-work-tree 2>&1 || :) in
+    *'detected dubious ownership'*) refuse 2 "git refuses this repository: another user owns it (dubious ownership)" ;;
+  esac
+fi
+[ -n "$base" ] || refuse 2 "run it inside the repository's work tree"
+
+git add -A >&2
+
+# The index against HEAD, from the plumbing command: it reads none of the diff.* settings that change the
+# form of a patch (prefixes, context lines, renames, an external diff). The options and -c settings close
+# the rest, textconv from .gitattributes included. The index does not change again, so each run prints the
+# same bytes and no copy of the patch is kept in a variable or a file.
+diff_index() {
+  git -c core.quotePath=true -c diff.suppressBlankEmpty=false diff-index --cached --patch --binary \
+    --full-index --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+    --src-prefix=a/ --dst-prefix=b/ "$base"
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum
+  else
+    shasum -a 256
+  fi
+}
+
+# A diff that fails stops here, while stdout is still empty: in a pipeline its status would be lost.
+diff_index >/dev/null
+bytes=$(($(diff_index | wc -c)))
+[ "$bytes" -gt 0 ] || refuse 3 "no changes to report"
+[ "$bytes" -le $((max_kib * 1024)) ] ||
+  refuse 4 "the patch is $bytes bytes, over the limit of $max_kib KiB (build.maxPatchKiB)"
+sum=$(diff_index | sha256 | cut -d ' ' -f 1)
+
+printf '%s\n' '-----BEGIN DRYDOCK PATCH-----' "base $base" "bytes $bytes" "sha256 $sum" ''
+diff_index
+printf '%s\n' '-----END DRYDOCK PATCH-----'

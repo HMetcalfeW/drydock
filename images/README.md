@@ -8,6 +8,7 @@ describes. Each base image is pinned by digest.
 |---|---|---|
 | [`claude-subscription`](#claude-subscription) | `make subscription-image` | kagent's Claude harness image |
 | [`claude-review`](#claude-review) | `hack/local-review-kind.py` | kagent's Claude harness image |
+| [`build-agent`](#build-agent) | `make build-image` | kagent's Claude harness image |
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
 | [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | kagent's `golang-adk` image |
 
@@ -74,6 +75,24 @@ drydock has not checked that the Claude Code in the base image runs that model.
   when this base differs from the one in `claude-subscription`. The `make drift` check on `claude-subscription`
   then covers both.
 - **Docs.** [`docs/pr-review-local.md`](../docs/pr-review-local.md).
+
+## build-agent
+
+A sandbox image with what it takes to change and check Go code: the Go toolchain of `GO_VERSION`, `make`,
+`curl`, `tar`, `unzip`, `openssl`, `coreutils`, `findutils` and `diffutils`, on a base that has `bash`, `git`
+and `ripgrep`. It holds no credential, C compiler, Docker client or cluster tool, and runs as user 65532.
+The image is built locally and is not published.
+
+- **`drydock-patch`.** Run in a git work tree, it stages every change that git does not ignore and prints
+  them on stdout as one patch against `HEAD`, framed with the base commit, the length in bytes and the
+  sha256. It refuses a patch over 64 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512).
+- **Built by.** `make build-image` runs `hack/build-image.sh`. It builds the image for the Docker server's
+  architecture, pushes it to the local registry on the kind network and prints its reference by digest.
+- **Based on.** The same Claude harness image as `claude-subscription`, with the toolchain copied from
+  `golang`'s Alpine image, pinned by digest. `make lint` checks that its tag is `GO_VERSION`.
+- **Drift check.** `make drift` runs `hack/check-images.sh`, which fails when the final `FROM` line differs
+  from `harnessImages.claude` in the pinned kagent chart. It needs network access to ghcr.io.
+- **Tests.** `go test ./images` runs `drydock-patch` against temporary repositories.
 
 ## orchestration-filter
 

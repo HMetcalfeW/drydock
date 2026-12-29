@@ -26,7 +26,7 @@ func shardTestName(t *testing.T, variable string) string {
 
 // listShards are the shards that list their tests, in the order main's -skip pattern names them. Shard main
 // runs every test that no list names.
-var listShards = []string{"sweep", "cluster", "profiles", "failures", "runs", "tasks"}
+var listShards = []string{"sweep", "cluster", "profiles", "failures", "runs", "tasks", "build"}
 
 // pinnedShardTests is written out, so a test that the script drops or moves fails here.
 var pinnedShardTests = map[string][]string{
@@ -56,6 +56,7 @@ var pinnedShardTests = map[string][]string{
 		"TestParallelRunsOverlap", "TestOutputSchemaThroughGateway", "TestTaskRedeliveryRunsTheModelOnce",
 		"TestReviewLostAckRecoveryDispatchesOnce", "TestPersonasThroughGateway",
 	},
+	"build": {"TestBuildHarnessProof"},
 }
 
 // shardTests returns the tests orchestration-kind.sh lists for shard (SHARD_TESTS).

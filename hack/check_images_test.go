@@ -69,6 +69,7 @@ func TestCheckImages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "check-images.sh")
 			f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile(adkRepo+digestA))
+			f.write(t, "images/build-agent/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
 			if tc.dockerfile != "" {
 				f.write(t, "images/claude-subscription/Dockerfile", tc.dockerfile)
 			}
@@ -125,6 +126,7 @@ func TestCheckImagesSnapshotStore(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, "check-images.sh")
 			f.write(t, "images/claude-subscription/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
+			f.write(t, "images/build-agent/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
 			if tc.dockerfile != "" {
 				f.write(t, "images/snapshot-store/Dockerfile", tc.dockerfile)
 			}

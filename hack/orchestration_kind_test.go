@@ -24,12 +24,20 @@ const testCorrelation = "drydock-acceptance-0123456789abcdef0123456789abcdef"
 const seedCorrelation = "drydock-acceptance-00000000000000000000000000000002"
 const historyCorrelation = "drydock-acceptance-00000000000000000000000000000003"
 
+// buildImageByDigest is what the fixture's build-image.sh prints, unless a case writes build-image-output.
+const buildImageByDigest = "172.18.0.5:5000/drydock/build-agent@sha256:" +
+	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // newKindFixture runs orchestration-kind.sh with the shared fixture: verified stubs of kubectl, helm, kind
 // and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
 func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh", "lib-mock-guard.sh")
 	f.gitInit(t)
+	// The build shard runs build-image.sh, which has tests of its own: a stub stands for it here.
+	writeFile(t, filepath.Join(f.root, "hack", "build-image.sh"), "#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+
+		"[ ! -f \"$REC/build-image-fails\" ] || exit 1\n"+
+		"cat \"$REC/build-image-output\" 2>/dev/null || echo '"+buildImageByDigest+"'\n", 0o700)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", kindKubectlStub)
 	f.trusted(t, "helm", `
@@ -73,6 +81,7 @@ case "$1" in
     command -v go > "$REC/e2e-go"
     printf '%s\n' "$PATH" > "$REC/e2e-path"
     printf '%s\n' "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" > "$REC/e2e-baseline"
+    printf '%s\n' "${DRYDOCK_E2E_BUILD_IMAGE-unset}" >> "$REC/e2e-build-image"
     printf 'run=%s skip=%s uninstall=%s\n' "${DRYDOCK_E2E_RUN-unset}" "${DRYDOCK_E2E_SKIP-unset}" \
       "${DRYDOCK_E2E_UNINSTALL-unset}" >> "$REC/e2e-runs"
     # What go test -v prints: for each test -run names, its PASS line or the lines a case chose for it.
@@ -275,7 +284,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Equal(t, "owned=true\n", string(output))
 
 		res := f.run(t, kindFixtureScript, []string{"test", "main"},
-			f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem", "DRYDOCK_E2E_UNINSTALL=true")...)
+			f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem", "DRYDOCK_E2E_UNINSTALL=true",
+				"DRYDOCK_E2E_BUILD_IMAGE=planted/image")...)
 		require.Zero(t, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "confirmed the MCP control invocation")
 		assert.Contains(t, res.stderr, "confirmed successful A2A and MCP requests")
@@ -311,6 +321,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
 		assert.Equal(t, "run=unset skip="+shardPattern(listedTests(t))+" uninstall=unset", recorded(t, f, "e2e-runs"),
 			"main runs once, leaves out the other shards' tests only, and never opts in to the uninstall, whatever the caller exported")
+		assert.Empty(t, f.callsTo(t, "build-image.sh"), "only shard build builds the build agent's image")
+		assert.Equal(t, "unset", recorded(t, f, "e2e-build-image"), "a caller's image does not reach make e2e")
 	})
 
 	// Both halves matter: a two-caller test that the pattern misses never runs against a cluster, and an
@@ -672,6 +684,20 @@ done`
 			assert.Equal(t, runs, recorded(t, f, "e2e-runs"), "only shard cluster uninstalls, in a run of its own")
 			assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
 
+			// Only shard build builds the build agent's image, hands it to its test and admits its Agent.
+			images, built := slices.Repeat([]string{"unset"}, len(makes)-1), []string(nil)
+			agents := []string{
+				"review", "triage", "sample", "security-review", "security-verify", "security-audit-max",
+				"e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
+			}
+			if shard == "build" {
+				images, built = []string{buildImageByDigest}, []string{"build-image.sh"}
+				agents = append(agents, "e2e-build")
+			}
+			assert.Equal(t, images, strings.Split(recorded(t, f, "e2e-build-image"), "\n"))
+			assert.Equal(t, built, f.callsTo(t, "build-image.sh"))
+			assert.Equal(t, agents, allowedAgentsOf(t, recorded(t, f, "e2e-values.yaml")+"\n"))
+
 			kubectl := f.callsTo(t, "kubectl")
 			for _, want := range []string{
 				"agent/review\t--timeout=10m", "agent/triage\t--timeout=10m", "agent/security-verify\t--timeout=10m",
@@ -752,6 +778,40 @@ esac`+echoResults)
 			res := f.run(t, kindFixtureScript, []string{"test", "cluster"}, f.kindEnv()...)
 			assert.Equal(t, 1, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		})
+	}
+}
+
+// TestOrchestrationKindBuildImage: shard build runs nothing without its image by digest. A test that got no
+// image, or a tag that can move, would skip itself or prove something about another image.
+func TestOrchestrationKindBuildImage(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name   string
+		file   string
+		output string
+		want   string
+	}{
+		{"the build fails", "build-image-fails", "", "the build agent's image could not be built"},
+		{"nothing is printed", "build-image-output", "", "did not print the image by its digest"},
+		{"a tag", "build-image-output", "172.18.0.5:5000/drydock/build-agent:dev\n", "did not print the image by its digest"},
+		{"a short digest", "build-image-output", "172.18.0.5:5000/drydock/build-agent@sha256:abc\n", "did not print the image by its digest"},
+		{"another registry", "build-image-output", "example.test:5000/drydock/build-agent@sha256:" + digest + "\n", "did not print the image by its digest"},
+		{"another image", "build-image-output", "172.18.0.5:5000/drydock/other@sha256:" + digest + "\n", "did not print the image by its digest"},
+		{"a second line", "build-image-output", buildImageByDigest + "\nmore\n", "did not print the image by its digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, up.code, up.stderr)
+			writeFile(t, filepath.Join(f.rec, tc.file), tc.output, 0o600)
+			res := f.run(t, kindFixtureScript, []string{"test", "build"}, f.kindEnv()...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"), "no e2e run")
+			assert.Empty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the fixture is not installed")
 		})
 	}
 }

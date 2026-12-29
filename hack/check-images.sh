@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fails unless each image built on a kagent image is based on the one kagent KAGENT_VERSION ships:
-# images/claude-subscription on the Claude harness image, and images/snapshot-store on the golang-adk image
-# of the kagent harness, the one a golden actor clones with, so both ends run one git. The references come
-# from the published chart (config.harnessImages in the controller ConfigMap), so this needs network access
-# to ghcr.io but no cluster.
+# images/claude-subscription and images/build-agent on the Claude harness image, and images/snapshot-store
+# on the golang-adk image of the kagent harness, the one a golden actor clones with, so both ends run one
+# git. The references come from the published chart (config.harnessImages in the controller ConfigMap), so
+# this needs network access to ghcr.io but no cluster.
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -30,3 +30,4 @@ check_base() {
 
 check_base claude-subscription claude claude-harness
 check_base snapshot-store kagent golang-adk
+check_base build-agent claude claude-harness

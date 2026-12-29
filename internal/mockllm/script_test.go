@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -302,6 +303,7 @@ func TestScriptLimits(t *testing.T) {
 		{"tool name of 63", name(63), true},
 		{"tool name of 64", name(64), true},
 		{"tool name of 65", name(65), false},
+		{"tool name with capitals", `{"steps":[{"call":"Bash","args":{}},{"call":"mcp__A_1","args":{}}]}`, true},
 		{"probe id of 0", probe(0, 4), false},
 		{"probe id of 1", probe(1, 4), true},
 		{"probe id of 23", probe(23, 4), true},
@@ -320,7 +322,8 @@ func TestScriptLimits(t *testing.T) {
 		{"directive of 16384", directiveOf(16384), true},
 		{"directive of 16385", directiveOf(16385), false},
 	}
-	offered := offering("read_file", "a", strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65))
+	offered := offering("read_file", "Bash", "mcp__A_1", "a", strings.Repeat("a", 63), strings.Repeat("a", 64),
+		strings.Repeat("a", 65))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, _ := newTestServer(t)
@@ -373,8 +376,18 @@ func TestScriptRefusals(t *testing.T) {
 		{"args an array", form(scriptOf(`{"steps":[{"call":"read_file","args":[]}]}`)), nil, errScriptForm},
 		{"bad probe id", form(scriptOf(`{"probes":{"Bad_Id":"abcd"}}`)), nil, errScriptForm},
 		{"literal outside the set", form(scriptOf(`{"probes":{"p":"planted/canary"}}`)), nil, errScriptForm},
-		{"two text parts", one([]any{textPart(scriptOf(step)), textPart("planted-canary")}), nil, errScriptForm},
-		{"marker in the second part", one([]any{textPart("hi"), textPart(scriptOf(step))}), nil, errScriptForm},
+		{"tool name with a hyphen", form(scriptOf(`{"steps":[{"call":"read-file","args":{}}]}`)), nil, errScriptForm},
+		{"an offered name in another case", form(scriptOf(`{"steps":[{"call":"Read_File","args":{}}]}`)), nil, errScriptTool},
+		{"a text part after the script", one([]any{textPart(scriptOf(step)), textPart("planted-canary")}), nil, errScriptForm},
+		{"the marker in two parts", one([]any{textPart(scriptOf(step)), textPart(scriptOf(step))}), nil, errScriptForm},
+		{"the marker in an earlier part too", one([]any{textPart("see DRYDOCK-MOCK-SCRIPT"), textPart(scriptOf(step))}), nil,
+			errScriptForm},
+		{"the marker in an earlier part that is not text", one([]any{msg{"type": "input_text", "text": scriptOf(step)},
+			textPart(scriptOf(step))}), nil, errScriptForm},
+		{"the marker in a later part that is not text", one([]any{textPart(scriptOf(step)),
+			msg{"type": "input_text", "text": "DRYDOCK-MOCK-SCRIPT"}}), nil, errScriptForm},
+		{"text before the script in the last part", one([]any{textPart("hi"), textPart("please " + scriptOf(step))}), nil,
+			errScriptForm},
 		{"a part that is not text", one([]any{msg{"type": "input_text", "text": scriptOf(step)}}), nil, errScriptForm},
 		{"a tool not offered", form(scriptOf(bash)), nil, errScriptTool},
 		{"no tools at all", form(scriptOf(step)), msg{"tools": nil}, errScriptTool},
@@ -398,6 +411,71 @@ func TestScriptRefusals(t *testing.T) {
 				assert.NotContains(t, logs.String(), secret)
 			})
 		}
+	}
+}
+
+// A harness that puts its own text first sends the script as the last text part of the user message.
+func TestScriptAsTheLastTextPart(t *testing.T) {
+	const step = `{"steps":[{"call":"Bash","args":{"command":"true"}}],"probes":{"p":"lit=x-1"}}`
+	reminder := textPart("<system-reminder>be brief</system-reminder>")
+	image := msg{"type": "image_url", "image_url": msg{"url": "data:,"}}
+	tests := []struct {
+		name  string
+		parts []any
+		want  string
+	}{
+		{"after one part", []any{reminder, textPart(scriptOf(step))}, "parts=2 roles=suat seen.p=-"},
+		{"after two parts, with a newline", []any{reminder, reminder, textPart(scriptOf(step) + "\n")}, "parts=3 roles=suat seen.p=-"},
+		{"before a part that is not text", []any{textPart(scriptOf(step)), image}, "parts=2 roles=suat seen.p=-"},
+		{"beside a probed literal", []any{textPart("lit=x-1"), textPart(scriptOf(step))}, "parts=2 roles=suat seen.p=u"},
+		{"alone", []any{textPart(scriptOf(step))}, "seen.p=-"},
+	}
+	for _, tc := range tests {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				ts, _ := newTestServer(t)
+				messages := []any{roleMsg("system", "s"), userMsg(tc.parts)}
+				request := msg{"model": "m", "stream": stream, "tools": offering("Bash"), "messages": messages}
+				_, call := readAnswer(t, postScript(t, ts, request), stream, false)
+				require.NotNil(t, call)
+				assert.Equal(t, "Bash", call.Function.Name)
+				assert.JSONEq(t, `{"command":"true"}`, call.Function.Arguments)
+
+				request["messages"] = append(messages, toolCallMsg("{}"), toolResult("ok"))
+				text, call := readAnswer(t, postScript(t, ts, request), stream, false)
+				require.Nil(t, call)
+				n := 0
+				if stream {
+					n = 1
+				}
+				assert.Equal(t, fmt.Sprintf("DRYDOCK-MOCK-OK model=m script=done calls=1 stream=%d tools=Bash tools_other=0 %s",
+					n, tc.want), text)
+			})
+		}
+	}
+}
+
+func TestScriptReportsTheLastRolesOnly(t *testing.T) {
+	script := userMsg([]any{textPart("hi"), textPart(scriptOf("{}"))})
+	tests := []struct {
+		name   string
+		before []any
+		want   string
+	}{
+		{"another role", []any{roleMsg("developer", "d"), "not a message"}, "oou"},
+		{"63 before", slices.Repeat([]any{roleMsg("assistant", "a")}, 63), strings.Repeat("a", 63) + "u"},
+		{"64 before", append([]any{roleMsg("system", "s")}, slices.Repeat([]any{roleMsg("assistant", "a")}, 63)...),
+			strings.Repeat("a", 63) + "u"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			r := postScript(t, ts, msg{"model": "m", "messages": append(slices.Clone(tc.before), script)})
+			text, _ := readAnswer(t, r, false, false)
+			_, got, ok := strings.Cut(text, " roles=")
+			require.True(t, ok, text)
+			assert.Equal(t, tc.want, got)
+		})
 	}
 }
 
@@ -522,6 +600,10 @@ func TestScriptReportsAProbeFoundAnywhere(t *testing.T) {
 		{"another field of the script message", `{"model":"m","messages":[{"role":"user","name":"lit=x-1","content":` + plain + `}]}`, "o"},
 		{"another field of the script's text part", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":` +
 			plain + `,"note":"lit=x-1"}]}]}`, "o"},
+		{"a part before the script's", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"lit=x-1"},` +
+			`{"type":"text","text":` + plain + `}]}]}`, "u"},
+		{"an escaped part before the script's", `{"model":"m","messages":[{"role":"user","content":[` +
+			`{"type":"text","text":"lit\u003dx-1"},{"type":"text","text":` + plain + `}]}]}`, "u"},
 		{"a replaced messages array", `{"model":"m","messages":[{"role":"user","content":"lit=x-1"}],"messages":[` + script + `]}`, "o"},
 		{"a replaced tools array", after("", `,"tools":["lit=x-1"],"tools":[]`), "o"},
 		{"system and metadata", after(`{"role":"system","content":"lit=x-1"},`, `,"metadata":"lit=x-1"`), "s,o"},
@@ -565,7 +647,8 @@ func TestScriptCountsEveryToolItCannotName(t *testing.T) {
 		{"a built-in tool", `[{"type":"web_search"}]`, "tools=- tools_other=1"},
 		{"entries that are not tools", `["bash",null,7,[],{}]`, "tools=- tools_other=5"},
 		{"a name that is not a string", `[{"function":{"name":["bash"]}},{"function":"bash"}]`, "tools=- tools_other=2"},
-		{"each unshowable name", `[{"function":{"name":"Bash"}},{"function":{"name":"Bash"}}]`, "tools=- tools_other=2"},
+		{"each unshowable name", `[{"function":{"name":"ba sh"}},{"function":{"name":"ba sh"}}]`, "tools=- tools_other=2"},
+		{"capital letters", `[{"function":{"name":"Bash"}},{"function":{"name":"Read"}}]`, "tools=Bash,Read tools_other=0"},
 		{"beside a named tool", "[" + named + `,{"type":"web_search"},` + named + "]", "tools=read_file tools_other=1"},
 		{"an object", `{"bash":{}}`, "tools=- tools_other=1"},
 		{"a string", `"bash"`, "tools=- tools_other=1"},
