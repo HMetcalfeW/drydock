@@ -1,10 +1,10 @@
 # sha256 of every pinned tool download, three platforms. Format: "<sha256>  <asset>".
 # Read by hack/tools.sh. For every tool that ships as an archive (helm, gitleaks, tflint,
-# golangci-lint, shellcheck, tofu, tflint-ruleset-aws) the digest is of the downloaded archive, not of the binary inside.
+# golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype) the digest is of the downloaded archive, not of the binary inside.
 # Each digest was taken from the upstream checksum asset and confirmed by hashing the downloaded
 # file (hack/tools.sh --verify-all). Re-derive on every version bump. Dates taken: kubectl, helm, kind,
 # jq, gitleaks 2026-12-05; kagent 2026-12-27; tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws
-# 2026-12-06.
+# 2026-12-06; grype 2026-12-28.
 #   kubectl  https://dl.k8s.io/release/v1.37.3/bin/<os>/<arch>/kubectl.sha256
 #            (asset name "kubectl-<platform>" is local, since upstream's name is just "kubectl")
 #   helm     https://get.helm.sh/helm-v4.3.2-<platform>.tar.gz.sha256sum
@@ -17,6 +17,7 @@
 #   tofu     github.com/opentofu/opentofu release v1.13.11, tofu_1.13.11_SHA256SUMS
 #   tflint-ruleset-aws github.com/terraform-linters/tflint-ruleset-aws release v0.50.0, checksums.txt
 #            (the .zip lines; each digest was also confirmed by hashing the downloaded archive)
+#   grype    github.com/anchore/grype release v0.124.0, grype_0.124.0_checksums.txt
 #   shellcheck github.com/koalaman/shellcheck release v0.12.0, taken 2026-12-06. Upstream publishes no
 #            checksum file, so these are the sha256 digests GitHub computed for the release assets (the
 #            "digest" field of the releases API), not an upstream-signed list. The release is mutable
@@ -54,3 +55,6 @@ c014f7e5f766d68c9ce6f2cd322f8c2b7e531dc7ad7f008b30ec76b6d606a307  shellcheck-v0.
 0117f75027cbc1bc452db1defd59d40b4a579ef3e7bb3a8b3079eaf6d372a9a6  tflint-ruleset-aws_darwin_arm64.zip
 cdd433fdbc0929e7b9f9709dd9e72237fdfe1fc235674445c284b1e4b94a5c26  tflint-ruleset-aws_linux_amd64.zip
 9be425f8a8e32b118b03a6f368d381aa8b9bebece5e4f9bb7d028e96ca9e0ee2  tflint-ruleset-aws_linux_arm64.zip
+0b7a3ebc5060c8b5d45c3f888c8d51c7d07b722326618c4bd3b1cfcffc5ed2e8  grype_0.124.0_darwin_arm64.tar.gz
+eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe  grype_0.124.0_linux_amd64.tar.gz
+aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145  grype_0.124.0_linux_arm64.tar.gz

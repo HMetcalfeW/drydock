@@ -1,0 +1,4 @@
+# The released images that the nightly scans for known vulnerabilities (hack/image-scan.sh --published).
+# After each release, a pull request adds the three lines that the release workflow prints, each
+# ghcr.io/hmetcalfew/drydock/<image>@sha256:<digest>. An image stays listed while people may still run it.
+# Blank lines and lines that start with # are skipped; any other line is refused.
