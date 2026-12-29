@@ -11,7 +11,7 @@ that stack and the decisions that other parts of the repo rely on.
 ```
 make up
   tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks, tflint,
-                                      golangci-lint, shellcheck, tofu, tflint-ruleset-aws -> .bin/
+                                      golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype -> .bin/
   cluster   infra/kind                kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
   metrics   hack/install-metrics-server.sh  metrics-server v0.9.2 in kube-system (kubectl top, HPA resource metrics)
   install   hack/install-kagent.sh    the kagent Namespace and the controller's deny-all base

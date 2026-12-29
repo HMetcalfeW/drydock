@@ -56,6 +56,7 @@ type ciStep struct {
 	With            map[string]any    `json:"with"`
 	Env             map[string]string `json:"env"`
 	ContinueOnError any               `json:"continue-on-error"`
+	TimeoutMins     any               `json:"timeout-minutes"`
 }
 
 // ciShards returns the shard of each entry of job e2e's matrix, in order.
@@ -261,7 +262,7 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 	wf := loadCIWorkflow(t)
 	for command, want := range map[string]string{
 		"make lint": "static", "make build": "static", "make image": "static", "make drift": "static",
-		"make check-latest-pins": "static", ciUnitTests: "unit", ciHackTests: "hack",
+		"make check-latest-pins": "static", ciUnitTests: "unit", ciHackTests: "hack", "make scan-published": "image-scan",
 	} {
 		var jobs []string
 		for id, job := range wf.Jobs {
@@ -322,10 +323,11 @@ func TestCIWorkflowCaches(t *testing.T) {
 	t.Run("each job restores what it needs and saves what it owns", func(t *testing.T) {
 		t.Parallel()
 		restored := map[string][]string{
-			"static": {"drydock-cache", "drydock-providers", "drydock-golangci", "drydock-go-static"},
-			"unit":   {"drydock-cache", "drydock-providers", "drydock-go-unit"},
-			"hack":   {"drydock-cache", "drydock-go-hack"},
-			"e2e":    {"drydock-cache"},
+			"static":     {"drydock-cache", "drydock-providers", "drydock-golangci", "drydock-go-static"},
+			"unit":       {"drydock-cache", "drydock-providers", "drydock-go-unit"},
+			"hack":       {"drydock-cache", "drydock-go-hack"},
+			"e2e":        {"drydock-cache"},
+			"image-scan": {"drydock-cache"},
 		}
 		saved := map[string][]string{
 			"static": {"drydock-cache", "drydock-providers", "drydock-golangci", "drydock-go-static"},
@@ -405,7 +407,7 @@ func TestCIWorkflowCaches(t *testing.T) {
 	t.Run("the tool archives have one path and key in every job", func(t *testing.T) {
 		t.Parallel()
 		want := findStepByName(t, wf.Jobs["static"], "Restore tool archives").With
-		for _, id := range []string{"unit", "hack", "e2e"} {
+		for _, id := range []string{"unit", "hack", "e2e", "image-scan"} {
 			assert.Equal(t, want, findStepByName(t, wf.Jobs[id], "Restore tool archives").With, "job %s", id)
 		}
 	})
@@ -1000,9 +1002,9 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 	report, ok := wf.Jobs["nightly-report"]
 	require.True(t, ok, "nightly-report job must exist")
 
-	t.Run("runs after the three jobs on a schedule, whatever they did", func(t *testing.T) {
+	t.Run("runs after the three jobs and the image scan on a schedule, whatever they did", func(t *testing.T) {
 		t.Parallel()
-		assert.ElementsMatch(t, []any{"static", "unit", "hack"}, report.Needs)
+		assert.ElementsMatch(t, []any{"static", "unit", "hack", "image-scan"}, report.Needs)
 		assert.Contains(t, report.If, "always()")
 		assert.Contains(t, report.If, "github.event_name == 'schedule'")
 		assert.Positive(t, report.TimeoutMins)
@@ -1027,7 +1029,9 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 		t.Parallel()
 		step := report.Steps[0]
 		assert.Equal(t, "${{ github.token }}", step.Env["GH_TOKEN"])
-		for name, job := range map[string]string{"STATIC_RESULT": "static", "UNIT_RESULT": "unit", "HACK_RESULT": "hack"} {
+		for name, job := range map[string]string{
+			"STATIC_RESULT": "static", "UNIT_RESULT": "unit", "HACK_RESULT": "hack", "IMAGE_SCAN_RESULT": "image-scan",
+		} {
 			assert.Equal(t, "${{ needs."+job+".result }}", step.Env[name], name)
 		}
 		for _, name := range []string{"GH_REPO", "RUN_ID", "RUN_URL", "HEAD_SHA"} {
@@ -1163,7 +1167,7 @@ type nightlyRun struct {
 }
 
 // runNightlyScript runs script as `bash -c`, without -e, so only the script's own `set -euo pipefail`
-// can stop it on a failing command. checkResult is job static's result, beside two successes; env overrides.
+// can stop it on a failing command. checkResult is job static's result, beside three successes; env overrides.
 func runNightlyScript(t *testing.T, f *fakeGH, script, checkResult string, env ...string) nightlyRun {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", script) //nolint:gosec // repository workflow script
@@ -1178,6 +1182,7 @@ func runNightlyScript(t *testing.T, f *fakeGH, script, checkResult string, env .
 		"STATIC_RESULT=" + checkResult,
 		"UNIT_RESULT=success",
 		"HACK_RESULT=success",
+		"IMAGE_SCAN_RESULT=success",
 		"FAKE_GH_LOG=" + f.log,
 		"FAKE_GH_JQ=" + f.jq,
 		"FAKE_GH_LIST_JSON=" + f.listJSON,
@@ -1417,37 +1422,42 @@ func TestCIWorkflowNightlyReportScript(t *testing.T) {
 	}
 }
 
-// TestCIWorkflowNightlyReportResultOfThreeJobs: a failed job reports, a cancelled one beside it included, three
+// TestCIWorkflowNightlyReportResultOfFourJobs: a failed job reports, a cancelled one beside it included, four
 // successes close, and anything else, a cancelled job with no failure included, touches nothing.
-func TestCIWorkflowNightlyReportResultOfThreeJobs(t *testing.T) {
+func TestCIWorkflowNightlyReportResultOfFourJobs(t *testing.T) {
 	t.Parallel()
 	script := loadCIWorkflow(t).Jobs["nightly-report"].Steps[0].Run
 	for _, tc := range []struct {
-		static, unit, hack string
-		comments, closes   int
+		static, unit, hack, scan string
+		comments, closes         int
 	}{
-		{"success", "success", "success", 1, 1},
-		{"failure", "success", "success", 1, 0},
-		{"success", "failure", "success", 1, 0},
-		{"success", "success", "failure", 1, 0},
-		{"failure", "failure", "failure", 1, 0},
-		{"skipped", "failure", "success", 1, 0},
-		{"cancelled", "success", "success", 0, 0},
-		{"success", "cancelled", "success", 0, 0},
-		{"success", "success", "cancelled", 0, 0},
-		{"cancelled", "failure", "success", 1, 0},
-		{"failure", "success", "cancelled", 1, 0},
-		{"cancelled", "cancelled", "failure", 1, 0},
-		{"cancelled", "cancelled", "cancelled", 0, 0},
-		{"success", "skipped", "success", 0, 0},
-		{"success", "success", "", 0, 0},
-		{"success", "Success", "success", 0, 0},
+		{"success", "success", "success", "success", 1, 1},
+		{"failure", "success", "success", "success", 1, 0},
+		{"success", "failure", "success", "success", 1, 0},
+		{"success", "success", "failure", "success", 1, 0},
+		{"success", "success", "success", "failure", 1, 0},
+		{"failure", "failure", "failure", "failure", 1, 0},
+		{"skipped", "failure", "success", "success", 1, 0},
+		{"cancelled", "success", "success", "success", 0, 0},
+		{"success", "cancelled", "success", "success", 0, 0},
+		{"success", "success", "cancelled", "success", 0, 0},
+		{"success", "success", "success", "cancelled", 0, 0},
+		{"cancelled", "failure", "success", "success", 1, 0},
+		{"failure", "success", "cancelled", "success", 1, 0},
+		{"success", "success", "cancelled", "failure", 1, 0},
+		{"cancelled", "cancelled", "failure", "cancelled", 1, 0},
+		{"cancelled", "cancelled", "cancelled", "cancelled", 0, 0},
+		{"success", "skipped", "success", "success", 0, 0},
+		{"success", "success", "success", "skipped", 0, 0},
+		{"success", "success", "", "success", 0, 0},
+		{"success", "success", "success", "", 0, 0},
+		{"success", "Success", "success", "success", 0, 0},
 	} {
-		t.Run(strings.Join([]string{tc.static, tc.unit, tc.hack}, ","), func(t *testing.T) {
+		t.Run(strings.Join([]string{tc.static, tc.unit, tc.hack, tc.scan}, ","), func(t *testing.T) {
 			t.Parallel()
 			f := newFakeGH(t, issuesExactJSON, noJobsJSON, "")
 			assert.Contains(t, script, `select(.name != "`+ciCheckName+`")`, "the listing leaves out job check by its name")
-			res := runNightlyScript(t, f, script, tc.static, "UNIT_RESULT="+tc.unit, "HACK_RESULT="+tc.hack)
+			res := runNightlyScript(t, f, script, tc.static, "UNIT_RESULT="+tc.unit, "HACK_RESULT="+tc.hack, "IMAGE_SCAN_RESULT="+tc.scan)
 			require.Equal(t, 0, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
 			assert.Len(t, f.withSub(t, "issue comment"), tc.comments)
 			assert.Len(t, f.withSub(t, "issue close"), tc.closes)
@@ -1458,6 +1468,39 @@ func TestCIWorkflowNightlyReportResultOfThreeJobs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCIWorkflowImageScanJob: the published images are scanned by the nightly alone, in a job of its own that no
+// pull request waits for, and a hung scan fails instead of being cancelled, which the nightly report leaves alone.
+func TestCIWorkflowImageScanJob(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	job, ok := wf.Jobs["image-scan"]
+	require.True(t, ok, "image-scan job must exist")
+
+	assert.Equal(t, "github.event_name == 'schedule'", job.If, "only the nightly scans")
+	assert.InDelta(t, 30, job.TimeoutMins, 0)
+	assert.Nil(t, job.Needs, "it runs beside the other jobs")
+	assert.Nil(t, job.Permissions, "it inherits the read-only default")
+	assert.Nil(t, job.ContinueOnError)
+	for id, other := range wf.Jobs {
+		if id != "nightly-report" {
+			needs, _ := other.Needs.([]any)
+			assert.NotContains(t, needs, "image-scan", "job %s must not wait for the scan", id)
+		}
+	}
+	assert.Equal(t, []string{"make tools", "make scan-published"}, ciRunLines(job))
+	assert.Equal(t, false, findStepByName(t, job, "Check out").With["persist-credentials"])
+	for _, s := range job.Steps {
+		assert.Empty(t, s.If, "step %q", s.Name)
+		assert.Nil(t, s.ContinueOnError, "step %q", s.Name)
+		assert.Empty(t, s.Env, "step %q: the scan takes no token", s.Name)
+	}
+	scan := findStepByName(t, job, "Scan the published images")
+	assert.Equal(t, "make scan-published", strings.TrimSpace(scan.Run))
+	limit, ok := scan.TimeoutMins.(float64)
+	require.True(t, ok, "the scan step needs a timeout of its own")
+	assert.InDelta(t, 25, limit, 0, "under the job's limit, so that a hung scan fails")
 }
 
 // TestCIWorkflowNightlyReportKeepsItsStrictMode proves the harness notices a script that loses `set -e` or

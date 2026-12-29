@@ -68,7 +68,7 @@ default_storage_class() {
 }
 
 # network_policy: the answer of the "network policy" line, from the first known agent among the DaemonSets of
-# kube-system. aws-node is looked for last: every EKS cluster runs it, so another agent beside it can enforce the
+# kube-system. aws-node is looked for last: most EKS clusters run it, so another agent beside it can enforce the
 # policies while aws-node's own setting is off. It reads a setting or a name and does not test that a policy blocks
 # traffic.
 network_policy() {
@@ -99,7 +99,9 @@ network_policy() {
   esac
 }
 
-# worker_nodes: the answer of the "worker nodes" line, the nodes that carry the label worker pods are meant for.
+# worker_nodes: the answer of the "worker nodes" line: how many nodes carry the label ate.dev/sandboxClass and how
+# many of those are Ready. The label alone does not keep worker pods on those nodes: that takes a nodeSelector for
+# it on the WorkerPool.
 worker_nodes() {
   local nodes answer unknown="unknown (could not list nodes)"
   nodes="$("$KUBECTL" get nodes -l ate.dev/sandboxClass -o json --request-timeout=10s 2>/dev/null)" || {
@@ -108,7 +110,7 @@ worker_nodes() {
   }
   answer="$(printf '%s' "$nodes" | "$JQ" -r '
     if (.items | type) != "array" then error("no items") else .items end
-    | if length == 0 then "none (no node carries the label ate.dev/sandboxClass; worker pods run on any node)"
+    | if length == 0 then "none (no node carries the label ate.dev/sandboxClass)"
       else "\(length) labelled ate.dev/sandboxClass, \([.[]
         | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length) Ready"
       end' 2>/dev/null)" || answer=""

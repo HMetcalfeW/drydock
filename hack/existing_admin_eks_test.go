@@ -34,11 +34,16 @@ const (
 
 var eksUser = wsSessionARN(wsAccount, eksRoleName, "EKSGetTokenAuth")
 
-// eksKubectlStub notes where the projected kubeconfig is and its mode, and answers `auth whoami` from STUB_WHOAMI*.
-// Every other call is clusterCheckKubectlStub's.
+// eksKubectlStub notes where the projected kubeconfig is, its mode and, call by call, the files beside it, and answers
+// `auth whoami` from STUB_WHOAMI*. Every other call is clusterCheckKubectlStub's.
 const eksKubectlStub = `if [ -n "${KUBECONFIG-}" ] && [ -f "$KUBECONFIG" ]; then
   printf '%s' "$KUBECONFIG" > "$REC/kubeconfig-path"
   /bin/ls -ln "$KUBECONFIG" > "$REC/kubeconfig-mode"
+  {
+    printf '%s:' "$*"
+    for entry in "${KUBECONFIG%/*}"/*; do printf ' %s' "${entry##*/}"; done
+    echo
+  } >> "$REC/kube-dir"
 fi
 if [ "$*" = "auth whoami -o json" ]; then
   [ -z "${STUB_WHOAMI_STDERR-}" ] || printf '%s\n' "$STUB_WHOAMI_STDERR" >&2
@@ -281,6 +286,30 @@ func TestExistingAdminEKS(t *testing.T) {
 		assert.Equal(t, "kubectl\t-n\tkube-system\tget\tconfigmap\tdrydock-e2e-disposable\t-o\tjson", calls[1])
 	})
 
+	t.Run("the answer to the identity check is removed and the run goes on", func(t *testing.T) {
+		t.Parallel()
+		for mode, env := range map[string]func(*testing.T, *fixture, map[string]any) []string{
+			"existing": eksExistingEnv, "disposable": eksDisposableEnv,
+		} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				f := eksFixture(t)
+				res := f.run(t, "cluster-check.sh", nil, env(t, f, eksTrust())...)
+				require.Equal(t, 0, res.code, res.stdout+res.stderr)
+				data, err := os.ReadFile(filepath.Join(f.rec, "kube-dir"))
+				require.NoError(t, err)
+				seen := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+				require.Greater(t, len(seen), 2)
+				assert.Equal(t, "auth whoami -o json: config meta.json whoami.err whoami.json", seen[0])
+				for _, call := range seen[1:] {
+					assert.NotContains(t, call, "whoami.")
+				}
+				assert.Contains(t, seen[len(seen)-1], "get nodes -l ate.dev/sandboxClass")
+				assert.Contains(t, res.stdout, "\nworker nodes: ")
+			})
+		}
+	})
+
 	t.Run("no token is asked for, logged or kept", func(t *testing.T) {
 		t.Parallel()
 		f := eksFixture(t)
@@ -360,22 +389,18 @@ func TestExistingAdminEKS(t *testing.T) {
 				bad{name: key + " empty", key: key, edit: set(key, "")})
 		}
 		for name, v := range map[string][2]string{
-			"a cluster name in upper case":       {"cluster_name", "Drydock-test"},
-			"a cluster name too short":           {"cluster_name", "ab"},
-			"a cluster name too long":            {"cluster_name", "a234567890123456789012345x"},
-			"a cluster name ending in a newline": {"cluster_name", "drydock-test\n"},
-			"a region with a space":              {"region", "us-east 1"},
-			"a region with a newline":            {"region", "us-east-1\n"},
-			"a region that is a pattern":         {"region", "us-.*-1"},
-			"a role with a path":                 {"role_arn", "arn:aws:iam::" + wsAccount + ":role/team/" + eksRoleName},
-			"a user instead of a role":           {"role_arn", "arn:aws:iam::" + wsAccount + ":user/" + eksRoleName},
-			"a role of a short account":          {"role_arn", "arn:aws:iam::1111:role/" + eksRoleName},
-			"a role ending in a newline":         {"role_arn", eksRoleARN + "\n"},
-			"a profile that starts with a dash":  {"aws_profile", "-canary-profile"},
-			"a profile with a space":             {"aws_profile", "canary profile"},
-			"a profile too long":                 {"aws_profile", strings.Repeat("p", 65)},
-			"CA data that is not base64":         {"certificate_authority_data", "not base64!"},
-			"CA data with a line break":          {"certificate_authority_data", b64String(eksCAPEM) + "\n"},
+			"a region with a space":             {"region", "us-east 1"},
+			"a region with a newline":           {"region", "us-east-1\n"},
+			"a region that is a pattern":        {"region", "us-.*-1"},
+			"a role with a path":                {"role_arn", "arn:aws:iam::" + wsAccount + ":role/team/" + eksRoleName},
+			"a user instead of a role":          {"role_arn", "arn:aws:iam::" + wsAccount + ":user/" + eksRoleName},
+			"a role of a short account":         {"role_arn", "arn:aws:iam::1111:role/" + eksRoleName},
+			"a role ending in a newline":        {"role_arn", eksRoleARN + "\n"},
+			"a profile that starts with a dash": {"aws_profile", "-canary-profile"},
+			"a profile with a space":            {"aws_profile", "canary profile"},
+			"a profile too long":                {"aws_profile", strings.Repeat("p", 65)},
+			"CA data that is not base64":        {"certificate_authority_data", "not base64!"},
+			"CA data with a line break":         {"certificate_authority_data", b64String(eksCAPEM) + "\n"},
 		} {
 			cases = append(cases, bad{name: name, key: v[0], edit: set(v[0], v[1]), value: strings.TrimSpace(v[1])})
 		}
@@ -409,6 +434,52 @@ func TestExistingAdminEKS(t *testing.T) {
 			doc["eks"] = map[string]any{}
 			eksRefused(t, f, eksDisposableEnv(t, f, doc), 1, "disposable trust eks.cluster_name ")
 		})
+	})
+
+	// EKS allows 1 to 100 characters: a letter or digit first, then letters, digits, hyphens and underscores.
+	t.Run("a cluster name", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, cluster string
+			accepted      bool
+		}{
+			{name: "of 1 character", cluster: "a", accepted: true},
+			{name: "of 100 characters", cluster: "a" + strings.Repeat("b", 99), accepted: true},
+			{name: "in upper case", cluster: "Drydock-Test", accepted: true},
+			{name: "with an underscore", cluster: "drydock_test", accepted: true},
+			{name: "with a leading digit", cluster: "1-drydock", accepted: true},
+			{name: "of 0 characters", cluster: ""},
+			{name: "of 101 characters", cluster: "a" + strings.Repeat("b", 100)},
+			{name: "with a leading hyphen", cluster: "-canary-cluster"},
+			{name: "with a leading underscore", cluster: "_canary-cluster"},
+			{name: "with a dot", cluster: "canary.cluster"},
+			{name: "with a space", cluster: "canary cluster"},
+			{name: "with a quote", cluster: `canary"cluster`},
+			{name: "with a newline at the end", cluster: "canary-cluster\n"},
+			{name: "with a non-ASCII letter", cluster: "canary-clust\u00e9r"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := eksFixture(t)
+				doc := eksTrust()
+				eks, ok := doc["eks"].(map[string]any)
+				require.True(t, ok)
+				eks["cluster_name"] = tc.cluster
+				env := eksExistingEnv(t, f, doc)
+				if !tc.accepted {
+					res := eksRefused(t, f, env, 1, "cluster-trust.json eks.cluster_name is malformed")
+					if tc.cluster != "" {
+						assert.NotContains(t, res.stderr, strings.TrimSpace(tc.cluster))
+					}
+					return
+				}
+				res := f.run(t, "cluster-check.sh", nil, env...)
+				require.Equal(t, 0, res.code, res.stdout+res.stderr)
+				got := projections(t, f)
+				require.NotEmpty(t, got)
+				assert.Contains(t, got[0], `"--cluster-name", "`+tc.cluster+`", "--region"`)
+			})
+		}
 	})
 
 	t.Run("a changed CA", func(t *testing.T) {
@@ -524,18 +595,21 @@ func TestExistingAdminEKS(t *testing.T) {
 	t.Run("a lapsed sign-in", func(t *testing.T) {
 		t.Parallel()
 		for name, stderr := range map[string]string{ //nolint:gosec // what aws prints for a lapsed sign-in, no credential
-			"never signed in":   "Error loading SSO Token: Token for " + eksProfile + " does not exist",
-			"session over":      "The SSO session associated with this profile has expired or is otherwise invalid. To refresh this SSO session run aws sso login with the corresponding profile.",
-			"refresh failed":    "Error when retrieving token from sso: Token has expired and refresh failed",
-			"no credentials":    "Unable to locate credentials. You can configure credentials by running \"aws configure\".",
-			"an expired token":  "An error occurred (ExpiredToken) when calling the AssumeRole operation: The security token included in the request is expired",
-			"among other lines": "E1228 memcache.go] unhandled error\nUnable to locate credentials\nUnable to connect to the server: getting credentials: exec: exit status 255",
+			"never signed in":              "Error loading SSO Token: Token for " + eksProfile + " does not exist",
+			"session over":                 "The SSO session associated with this profile has expired or is otherwise invalid. To refresh this SSO session run aws sso login with the corresponding profile.",
+			"refresh failed":               "Error when retrieving token from sso: Token has expired and refresh failed",
+			"no credentials":               "Unable to locate credentials. You can configure credentials by running \"aws configure\".",
+			"an expired token":             "An error occurred (ExpiredToken) when calling the AssumeRole operation: The security token included in the request is expired",
+			"among other lines":            "E1228 memcache.go] unhandled error\nUnable to locate credentials\nUnable to connect to the server: getting credentials: exec: exit status 255",
+			"an expired aws login session": "aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'.",
+			"a changed password":           "aws: [ERROR]: Unable to refresh login credentials because of a change in your password. Please reauthenticate with your new password using 'aws login'.",
+			"no cached login token":        "aws: [ERROR]: Error loading login session token: Unable to load a existing login session for session example, Please reauthenticate with 'aws login'.",
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				f := eksFixture(t)
 				env := append(eksExistingEnv(t, f, eksTrust()), "STUB_WHOAMI=", "STUB_WHOAMI_RC=1", "STUB_WHOAMI_STDERR="+stderr)
-				res := eksRefused(t, f, env, 2, "error: the AWS sign-in for profile "+eksProfile+" is missing or has lapsed; sign in again (for IAM Identity Center: aws sso login --profile "+eksProfile+") and rerun", eksWhoamiCall)
+				res := eksRefused(t, f, env, 2, "error: the AWS sign-in for profile "+eksProfile+" is missing or has lapsed; "+signInAgain(eksProfile)+" and rerun", eksWhoamiCall)
 				assert.Equal(t, 1, strings.Count(res.stderr, "\n"), res.stderr)
 			})
 		}
@@ -549,6 +623,11 @@ func TestExistingAdminEKS(t *testing.T) {
 		}{
 			{name: "no route", stderr: "Unable to connect to the server: dial tcp: i/o timeout", logged: []string{"kubectl: Unable to connect to the server: dial tcp: i/o timeout"}},
 			{name: "not authorised", stderr: "error: You must be logged in to the server (Unauthorized)", logged: []string{"Unauthorized"}},
+			{
+				name:   "aws login without the permission is not a lapsed sign-in",
+				stderr: "aws: [ERROR]: Unable to create or refresh login credentials due to insufficient permissions. You may be missing permission for the 'signin:CreateOAuth2Token' action.",
+				logged: []string{"due to insufficient permissions"},
+			},
 			{
 				name: "a denied role: no ARN, account or token is logged",
 				stderr: "An error occurred (AccessDenied) when calling the AssumeRole operation: User: " +

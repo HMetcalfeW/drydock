@@ -13,7 +13,8 @@ describes. Each base image is pinned by digest.
 
 ## Images on another cluster
 
-Three chart keys take an image.
+Three chart keys take an image that another cluster pulls from a registry. A fourth, `subscription.image`,
+belongs to [subscription mode](#claude-subscription), which `make subscription-image` sets up on kind only.
 
 | Chart key | Image |
 |---|---|
@@ -22,7 +23,9 @@ Three chart keys take an image.
 | `orchestration.snapshotImage` | [`snapshot-store`](#snapshot-store) |
 
 With `DRYDOCK_PLATFORM=existing` or `disposable`, `make profile` refuses an image that the release would
-run unless a digest pins it. A tag can move to another image. A digest cannot. Set the keys you use in a
+run unless a digest pins it. A tag can move to another image. A digest cannot. Only `make profile` checks
+this: the chart itself accepts a tag for the filter and the snapshot store, and the kind default for the mock, so
+a `helm upgrade` that you run yourself, or a GitOps tool, installs those too. Set the keys you use in a
 [deployment file](../docs/deployment.md):
 
 ```yaml
@@ -39,27 +42,53 @@ Replace each `<registry>` and `<digest>`. Use the digest of an image that you pu
 ## Signed releases
 
 The repository owner runs **release images** from the Actions tab on reviewed `main` after CI passes
-for that commit. Each job builds and pushes one image for `linux/amd64` and `linux/arm64` under its
-`sha-<commit>` tag, then signs and verifies the digest returned by the build.
+for that commit. Each job builds one image for `linux/amd64` and `linux/arm64`, with an SBOM and build
+provenance, into a registry on the runner's loopback address and scans it there. Only a build that
+passes the scan is copied to GHCR. It is signed and verified there before its `sha-<commit>` tag is
+written. Never run it from another branch: the checks that refuse one are in the workflow file, so a changed copy
+on that branch can drop them.
 
 - `ghcr.io/hmetcalfew/drydock/mock-llm`
 - `ghcr.io/hmetcalfew/drydock/orchestration-filter`
 - `ghcr.io/hmetcalfew/drydock/snapshot-store`
 
-The workflow uses its GitHub token to publish. New GHCR packages start private. For existing
-packages, grant this repository write access in the package's Actions settings. Give consumers
-read access or make the packages public for anonymous pulls. Cosign uses the workflow's GitHub
-OIDC identity for keyless signing and records signing information in Sigstore's public
-transparency log, even when the package is private.
-[GHCR package access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry),
-[Sigstore transparency log](https://docs.sigstore.dev/logging/overview/).
+**The scan.** `hack/image-scan.sh` runs the pinned Grype on both platforms. A Critical or High finding
+fails the release, whether or not a fix exists. Medium and lower findings do not fail it, nor do those whose
+severity Grype gives as Unknown. A report with any other severity cannot be read, so that scan counts as not
+completed and fails. A finding can be accepted for one image in
+[`install/accepted-vulnerabilities.json`](../install/accepted-vulnerabilities.json), with a reason and
+an expiry date at most 90 days ahead. An expired entry fails every scan until a pull request removes or
+renews it.
 
-A failed job may leave an unsigned upload. After all three jobs succeed, share the
-`repository@sha256:<digest>` references from their summaries. A tag can move after publication.
+**Tags.** A build that passed the scan is first copied to GHCR under `scanned-<digest>`, the 64 hex
+characters of its digest. Such a tag says only that the image passed the scan, not that it was signed or
+released: do not deploy from it. Then the job asks about `sha-<commit>`. When that tag is absent, the job
+signs the digest, verifies the signature and writes the tag last, so a failure at signing leaves only the
+`scanned-…` tag, and a rerun works. When the tag exists, the job signs nothing and writes nothing more.
+It passes only if the image that the tag names verifies as signed by this workflow for this commit. If it
+does not, look at that package version, delete it and run the workflow again. When the registry does not
+say whether the tag exists, the job stops. GHCR has no immutable tags: someone with write access to a
+package can still move a tag outside the workflow, so deploy by `repository@sha256:<digest>`, never by
+tag.
 
-For a private package, sign in to `ghcr.io` with read access first. With Cosign 3 installed, set
-`image` to the full digest reference from the run summary. The pull runs only after verification
-of that same reference succeeds.
+**First release.** The workflow uses its GitHub token to publish, and new GHCR packages start private.
+The copy under `scanned-…` creates the package, so that the registry can then say whether it has the
+release tag. The nightly scan reads GHCR without a login, so make each package public after its first
+release. For an existing package, grant this repository write access in the package's Actions settings.
+[GHCR package access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+**After a release.** A failed job, and a run that finds `sha-<commit>` already there, may leave a
+`scanned-…` tag behind. After all three jobs succeed, share the `repository@sha256:<digest>` references
+from their summaries, and add the three to
+[`install/published-images.txt`](../install/published-images.txt) in a pull request, so that the nightly
+scan covers them.
+
+**Verify an image.** Cosign signs with the workflow's GitHub OIDC identity, without a key, and records
+signing information in Sigstore's public
+[transparency log](https://docs.sigstore.dev/logging/overview/), even when the package is private. For a
+private package, sign in to `ghcr.io` with read access first. With Cosign 3 installed, set `image` to
+the full digest reference from the run summary. The pull runs only after verification of that same
+reference succeeds.
 
 ```sh
 image='ghcr.io/hmetcalfew/drydock/mock-llm@sha256:<digest-from-run-summary>'
@@ -68,6 +97,21 @@ cosign verify \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   "$image" &&
   docker pull "$image"
+```
+
+The identity names the workflow file and the branch it ran from. Someone who can push a branch here could run a
+changed copy of the workflow from it, or publish a package without it, but no such image passes this check. Deploy
+only an image that does.
+
+To require that the image was signed by a run for one commit as well, add
+`--certificate-github-workflow-sha <full commit SHA>` to the `cosign verify` command.
+
+**Read its SBOM and provenance.** Both are attestations inside the image index, so the signature over
+the index digest covers them. With Docker Buildx, for the same `image`:
+
+```sh
+docker buildx imagetools inspect "$image" --format '{{ json .SBOM }}'
+docker buildx imagetools inspect "$image" --format '{{ json .Provenance }}'
 ```
 
 ## claude-subscription
@@ -129,7 +173,8 @@ image that has git, running as user 65532. The chart runs it as the store for up
 - **Based on.** `golang`, pinned by digest, for the build stage, and kagent's `golang-adk` image, pinned by
   digest, for the final stage. A comment in the Dockerfile says that it is the image the golden actor
   clones with, so that both ends run one git, and that its digest goes up with `KAGENT_VERSION` in
-  `install/versions.env`. `make lint` checks neither that digest nor the Go tag of this Dockerfile.
+  `install/versions.env`. `make lint` (`hack/check-versions.sh`) checks the Go tag of this Dockerfile, and
+  `make drift` (`hack/check-images.sh`) checks that digest.
 - **Build context.** [`Dockerfile.dockerignore`](snapshot-store/Dockerfile.dockerignore) limits the context
   to `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`, without their test files.
 - **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the final `FROM` line differs from

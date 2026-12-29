@@ -306,7 +306,7 @@ make profile INFERENCE_PROFILE=bedrock    # gets the credentials, writes the Sec
 
 **What it accepts.** The script uses the answer only when it is for exactly that role, account and session name
 (`drydock-bedrock`), and holds all three values. Otherwise it stops before it writes the Secret, and Helm does not run. It
-also stops when your sign-in has expired, and prints the `aws sso login` command to run.
+also stops when your sign-in has expired, and tells you to sign in again with `aws sso login` or `aws login`.
 
 **Where the credentials go.** From the output of `aws` into the script's memory, through the verified `jq`, and to
 `kubectl` on its standard input. They are never in a file, an argument, an environment variable or a log line, and
@@ -520,7 +520,7 @@ What to look for:
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | 403 `model_authorization_denied` from the gateway | the request used a path or method the model does not admit, such as `/v1/responses` or a token count; the credentials and the IAM policy are not involved | send `POST /v1/chat/completions` or `POST /v1/messages` |
 | `hack/profile.sh` stops before any cluster call | the private file is missing or inside the repository; no `aws` of version 2.9.0 or newer; `aws.tfvars` is missing or has no `aws_account_id`. In CI, an AWS variable is unset | the message names the reason, the path or the variable |
-| `your AWS sign-in is missing or has expired` | the sign-in of your AWS profile ended | run the `aws sso login` command it prints, or on the MFA path the command in [step 5](aws-bootstrap.md#bootstrap-you-once) of the setup, then run it again |
+| `your AWS sign-in is missing or has expired` | the sign-in of your AWS profile ended | sign in again with `aws sso login` or `aws login`, with the `--profile` it names, or on the MFA path use the command in [step 5](aws-bootstrap.md#bootstrap-you-once) of the setup, then run it again |
 | `The source_profile ... does not exist`, or it has no credentials | on the MFA path, your existing profile keeps its keys in `~/.aws/credentials`, which drydock does not read | move them to `~/.aws/config` ([step 3](aws-bootstrap.md#bootstrap-you-once)) |
 | `unable to open database file` | your AWS profile has `cli_history = enabled`, and your AWS CLI stops when it cannot write its history | upgrade the AWS CLI, or turn `cli_history` off for that profile |
 | `aws assumed ..., not arn:aws:sts::...` | the profile is signed in to another account, or the role is not the one `aws.tfvars` names | correct `AWS_PROFILE` or `aws.tfvars` |

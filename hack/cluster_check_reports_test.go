@@ -62,7 +62,7 @@ func TestClusterCheckReports(t *testing.T) {
 		noSetting  = "unknown (aws-node gives no network policy setting)"
 		noAgent    = "unknown (no known policy agent in kube-system)"
 		noNodes    = "unknown (could not list nodes)"
-		noLabelled = "none (no node carries the label ate.dev/sandboxClass; worker pods run on any node)"
+		noLabelled = "none (no node carries the label ate.dev/sandboxClass)"
 
 		isDefault = `"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}`
 		notMarked = `"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}`

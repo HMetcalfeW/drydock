@@ -10,12 +10,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// lib.sh's use_aws and refuse_aws_alias serve the bedrock profile and the EKS sign-in of
-// hack/existing-admin.sh. These tests source the fixture's lib.sh and run them against a stub aws in the
-// fixture's AWS_DIRS and an alias file in the fixture user's home.
+// lib.sh's use_aws, refuse_aws_alias and aws_signin_lapsed serve the bedrock profile and the EKS sign-in of
+// hack/existing-admin.sh. These tests run them against a stub aws in the fixture's AWS_DIRS and an alias file in
+// the fixture user's home.
 
 // eksPurpose is what hack/existing-admin.sh sets before it calls use_aws.
 const eksPurpose = `AWS_PURPOSE="the EKS sign-in"; AWS_GUIDE=docs/eks.md; `
+
+// signInAgain is the advice both sign-in paths give once aws_signin_lapsed matched.
+func signInAgain(profile string) string {
+	return "sign in again (aws sso login or aws login, with --profile " + profile + ")"
+}
 
 func TestAWSPurpose(t *testing.T) {
 	t.Parallel()
@@ -89,6 +94,48 @@ func TestAWSPurpose(t *testing.T) {
 					return
 				}
 				assert.Contains(t, res.stderr, "the EKS sign-in needs the AWS CLI")
+			})
+		}
+	})
+
+	// The EKS side of these is in TestExistingAdminEKS.
+	t.Run("the bedrock path with aws login", func(t *testing.T) {
+		t.Parallel()
+		lapsed := "your AWS sign-in is missing or has expired: " + signInAgain("drydock")
+		for _, tc := range []struct {
+			name, stderr, want string
+		}{
+			{
+				name:   "an expired session is a lapsed sign-in",
+				stderr: "aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'.",
+				want:   lapsed,
+			},
+			{
+				name:   "a session ended by a password change is a lapsed sign-in",
+				stderr: "aws: [ERROR]: Unable to refresh login credentials because of a change in your password. Please reauthenticate with your new password using 'aws login'.",
+				want:   lapsed,
+			},
+			{
+				name:   "a login with no cached token is a lapsed sign-in",
+				stderr: "aws: [ERROR]: Error loading login session token: Unable to load a existing login session for session example, Please reauthenticate with 'aws login'.",
+				want:   lapsed,
+			},
+			{
+				name:   "a refused permission is not",
+				stderr: "aws: [ERROR]: Unable to create or refresh login credentials due to insufficient permissions. You may be missing permission for the 'signin:CreateOAuth2Token' action.",
+				want:   "aws sts assume-role into the invoke role failed (exit 255); nothing changed",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := bedrockWorkstation(t, false)
+				f.awsFails(t, tc.stderr)
+				res := f.putAWS(t)
+				require.Equal(t, 2, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.want)
+				assert.Equal(t, tc.want == lapsed, strings.Contains(res.stderr, "sign-in is missing"), res.stderr)
+				assert.Len(t, f.awsCalls(t), 1)
+				assert.Empty(t, f.callsTo(t, "kubectl"), "no Secret is written")
 			})
 		}
 	})

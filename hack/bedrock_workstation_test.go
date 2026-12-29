@@ -570,29 +570,29 @@ func TestBedrockWorkstationRefusals(t *testing.T) {
 			setup: awsAlias("[toplevel]\n# sts = !commented-out\nwhoami = sts get-caller-identity\nlists: s3 ls\n[command s3]\nhosts = ls\n[command custom-lists]\nshow = ls\n", 0o600)},
 		{name: "an alias function that calls sts is left alone", awsCalled: 1, code: 0,
 			setup: awsAlias("[toplevel]\nassume =\n  !f() {\n    [ -n \"$1\" ] && aws sts assume-role --role-arn \"$1\"\n    \"sts:AssumeRole\"\n  }; f\n", 0o600)},
-		{name: "the SSO session expired", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`", "step 5 of docs/aws-bootstrap.md", "nothing changed"},
+		{name: "the SSO session expired", awsCalled: 1, code: 2, want: []string{signInAgain("drydock"), "step 5 of docs/aws-bootstrap.md", "nothing changed"},
 			notWant: []string{"assumed"},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
 				f.awsFails(t, ssoExpired)
 			}},
-		{name: "the SSO session expired, for a named profile", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile work`"},
+		{name: "the SSO session expired, for a named profile", awsCalled: 1, code: 2, want: []string{signInAgain("work")},
 			env: []string{"AWS_PROFILE=work"},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
 				f.awsFails(t, ssoExpired)
 			}},
-		{name: "no SSO token", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`"},
+		{name: "no SSO token", awsCalled: 1, code: 2, want: []string{signInAgain("drydock")},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
 				f.awsFails(t, "Error loading SSO Token: Token for https://example.awsapps.com/start does not exist")
 			}},
-		{name: "no credentials", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`"},
+		{name: "no credentials", awsCalled: 1, code: 2, want: []string{signInAgain("drydock")},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
 				f.awsFails(t, "Unable to locate credentials. You can configure credentials by running \"aws configure\".")
 			}},
-		{name: "an expired token", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`"},
+		{name: "an expired token", awsCalled: 1, code: 2, want: []string{signInAgain("drydock")},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
 				f.awsFails(t, "An error occurred (ExpiredToken) when calling the AssumeRole operation: The security token included in the request is expired")
@@ -805,7 +805,7 @@ func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
 		f.awsFails(t, "The SSO session associated with this profile has expired or is otherwise invalid.")
 		res := f.profileBedrock(t)
 		assert.Equal(t, 2, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "run `aws sso login --profile drydock`")
+		assert.Contains(t, res.stderr, signInAgain("drydock"))
 		assert.Empty(t, f.helmUpgrades(t), "the chart was not installed")
 		for _, call := range f.callsTo(t, "kubectl") {
 			assert.NotContains(t, call, "create\tsecret")
@@ -925,7 +925,7 @@ func TestBedrockCombinationOnAWorkstation(t *testing.T) {
 		f.awsFails(t, "The SSO session associated with this profile has expired or is otherwise invalid.")
 		res := f.run(t, "profile.sh", []string{"bedrock,openrouter"})
 		assert.Equal(t, 2, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "run `aws sso login --profile drydock`")
+		assert.Contains(t, res.stderr, signInAgain("drydock"))
 		assert.Contains(t, res.stderr, "storing the Secret bedrock-credentials failed; that Secret was not changed and the Helm release was not changed\n")
 		assert.Empty(t, keyCalls(t, f, "macos", "OPENROUTER_API_KEY"), "no keychain prompt")
 		assert.NotContains(t, f.manifestApplied(t), "kind: Secret", "only the namespace was applied")
