@@ -189,6 +189,8 @@ spec:
       labels:
         app.kubernetes.io/name: mock-llm
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       containers:
         - name: mock-llm
           image: drydock/mock-llm:dev
@@ -205,8 +207,10 @@ spec:
             requests:
               cpu: 10m
               memory: 16Mi
+              ephemeral-storage: 16Mi
             limits:
               memory: 64Mi
+              ephemeral-storage: 64Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

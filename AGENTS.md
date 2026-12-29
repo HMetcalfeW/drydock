@@ -28,7 +28,12 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   bodies or files.
 - Every change goes through a pull request. Both required CI checks on arm64,
   `lint, unit tests, build, image, drift` and `end-to-end on kind`, must be green before merge. Merge on
-  GitHub with a squash commit.
+  GitHub with a squash commit. Tags and releases stay with the maintainer.
+- Agents merge here. This is the opt-in that the merging rule in the `HMetcalfeW/agentic-workflows`
+  playbook asks for. The main session, never a subagent, merges its own PR with
+  `gh pr merge <n> --squash --match-head-commit <scored sha>` once every merge condition in section 6 of
+  that playbook holds. The score comes from an independent reviewer in a fresh context, covers the complete
+  diff, and must be above 85 out of 100 with no finding open.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
@@ -244,6 +249,13 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
   write `RoleBinding` there.
+- Every Deployment the chart renders meets the restricted Pod Security Standard, turns service links off, sets
+  a memory limit and an ephemeral-storage limit, and mounts no ServiceAccount token unless it calls the
+  Kubernetes API (the filter does). `TestPodsMeetRestricted` checks every rendered Deployment, a new one
+  included.
+- Off kind (`existing`, `disposable`) `hack/profile.sh` refuses an image that is not pinned by digest:
+  `mock.image`, `orchestration.filterImage` and `orchestration.snapshotImage`. `mock.image` accepts only the
+  kind default or a digest.
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating

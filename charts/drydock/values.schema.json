@@ -28,6 +28,17 @@
       },
       "additionalProperties": { "$ref": "#/definitions/agent" }
     },
+    "mock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "^(drydock/mock-llm:dev|[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64})$"
+        },
+        "ephemeralStorageLimitMiB": { "type": "integer", "minimum": 16, "maximum": 1024 }
+      }
+    },
     "subscription": {
       "type": "object",
       "additionalProperties": false,
@@ -67,6 +78,7 @@
           "additionalProperties": false,
           "properties": {
             "memoryLimitMiB": { "type": "integer", "minimum": 256, "maximum": 16384 },
+            "ephemeralStorageLimitMiB": { "type": "integer", "minimum": 64, "maximum": 4096 },
             "memoryRequestMiB": { "type": "integer", "minimum": 32, "maximum": 16384 },
             "cpuRequestMillicores": { "type": "integer", "minimum": 10, "maximum": 4000 },
             "replicas": { "type": "integer", "minimum": 1, "maximum": 4 }
