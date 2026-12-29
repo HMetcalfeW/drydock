@@ -3,6 +3,7 @@ package hack_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,7 +120,10 @@ func TestClusterCheckReports(t *testing.T) {
 		{"calico-node", []string{sets("kube-proxy", "calico-node")}, policy, "on (calico-node; not proven)"},
 		{"cilium", []string{sets("cilium")}, policy, "on (cilium; not proven)"},
 		{"kindnet", []string{sets("kindnet", "kube-proxy")}, policy, "on (kindnet; not proven)"},
-		{"aws-node comes before the others", []string{sets("kindnet", "cilium", "calico-node", "aws-node"), cniOff}, policy, "off (aws-node runs with network policy disabled)"},
+		{"the others come before aws-node", []string{sets("aws-node", "kindnet", "cilium", "calico-node"), cniOff}, policy, "on (calico-node; not proven)"},
+		{"aws-node with its setting off beside calico-node", []string{sets("aws-node", "calico-node"), cniOff}, policy, "on (calico-node; not proven)"},
+		{"aws-node with its setting off beside cilium", []string{sets("aws-node", "cilium"), cniOff}, policy, "on (cilium; not proven)"},
+		{"aws-node with its setting off beside kindnet", []string{sets("aws-node", "kindnet"), cniOff}, policy, "on (kindnet; not proven)"},
 		{"calico-node comes before cilium", []string{sets("cilium", "calico-node")}, policy, "on (calico-node; not proven)"},
 		{"no known agent", []string{sets("kube-proxy", "aws-node-termination-handler")}, policy, noAgent},
 		{"no DaemonSet", []string{sets()}, policy, noAgent},
@@ -157,14 +161,42 @@ func TestClusterCheckReports(t *testing.T) {
 			"worker nodes: "+noLabelled+"\n"), res.stdout)
 		calls := kubectlCalls(t, f)
 		for _, want := range []string{
-			"kubectl\tget\tstorageclass\t-o\tjson",
-			"kubectl\t-n\tkube-system\tget\tdaemonsets\t-o\tjson",
-			"kubectl\t-n\tkube-system\tget\tconfigmap\tamazon-vpc-cni\t-o\tjson",
-			"kubectl\tget\tnodes\t-l\tate.dev/sandboxClass\t-o\tjson",
+			"kubectl\tget\tstorageclass\t-o\tjson\t--request-timeout=10s",
+			"kubectl\t-n\tkube-system\tget\tdaemonsets\t-o\tjson\t--request-timeout=10s",
+			"kubectl\t-n\tkube-system\tget\tconfigmap\tamazon-vpc-cni\t-o\tjson\t--request-timeout=10s",
+			"kubectl\tget\tnodes\t-l\tate.dev/sandboxClass\t-o\tjson\t--request-timeout=10s",
 		} {
 			assert.Contains(t, calls, want)
 		}
+		// Every call after the look for the snapshot store reads for these lines, a later one included.
+		store := slices.Index(calls, "kubectl\t-n\tkagent\tget\tdeployment\tdrydock-snapshots\t--ignore-not-found\t-o\tname")
+		require.GreaterOrEqual(t, store, 0, calls)
+		for _, call := range calls[store+1:] {
+			assert.True(t, strings.HasSuffix(call, "\t--request-timeout=10s"), call)
+		}
 		assert.Empty(t, kubectlBeyondReading(calls))
+	})
+
+	t.Run("every read of these lines is bounded, and one that fails gives unknown", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, call, label, want string
+			env                     []string
+		}{
+			{"the StorageClasses", "get\tstorageclass\t-o\tjson", storage, noStorage, []string{"STUB_SC_FAIL=yes"}},
+			{"the DaemonSets", "-n\tkube-system\tget\tdaemonsets\t-o\tjson", policy, noSets, []string{"STUB_DS_FAIL=yes"}},
+			{"the setting of aws-node", "-n\tkube-system\tget\tconfigmap\tamazon-vpc-cni\t-o\tjson", policy, noSetting, []string{awsNode}},
+			{"the labelled nodes", "get\tnodes\t-l\tate.dev/sandboxClass\t-o\tjson", workers, noNodes, []string{"STUB_WORKERS_FAIL=yes"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := clusterCheckFixture(t)
+				res := f.run(t, "cluster-check.sh", nil, tc.env...)
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, tc.want, reportLine(t, res.stdout, tc.label))
+				assert.Contains(t, kubectlCalls(t, f), "kubectl\t"+tc.call+"\t--request-timeout=10s")
+			})
+		}
 	})
 
 	t.Run("a write added to the script is caught", func(t *testing.T) {

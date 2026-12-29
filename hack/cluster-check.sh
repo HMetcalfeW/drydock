@@ -49,7 +49,7 @@ snapshot_dns() {
 # provisioner go to a terminal, so they are printed only when they hold no character such a name cannot have.
 default_storage_class() {
   local classes answer unknown="unknown (could not list StorageClasses)"
-  classes="$("$KUBECTL" get storageclass -o json 2>/dev/null)" || {
+  classes="$("$KUBECTL" get storageclass -o json --request-timeout=10s 2>/dev/null)" || {
     echo "$unknown"
     return 0
   }
@@ -68,10 +68,12 @@ default_storage_class() {
 }
 
 # network_policy: the answer of the "network policy" line, from the first known agent among the DaemonSets of
-# kube-system. It reads a setting or a name and does not test that a policy blocks traffic.
+# kube-system. aws-node is looked for last: every EKS cluster runs it, so another agent beside it can enforce the
+# policies while aws-node's own setting is off. It reads a setting or a name and does not test that a policy blocks
+# traffic.
 network_policy() {
   local sets agent setting unknown="unknown (could not list DaemonSets in kube-system)"
-  sets="$("$KUBECTL" -n kube-system get daemonsets -o json 2>/dev/null)" || {
+  sets="$("$KUBECTL" -n kube-system get daemonsets -o json --request-timeout=10s 2>/dev/null)" || {
     echo "$unknown"
     return 0
   }
@@ -79,11 +81,11 @@ network_policy() {
   agent="$(printf '%s' "$sets" | "$JQ" -r '
     if (.items | type) != "array" then error("no items") else . end
     | [.items[].metadata.name] as $names
-    | first(("aws-node", "calico-node", "cilium", "kindnet") | select(. as $agent | any($names[]; . == $agent)))
+    | first(("calico-node", "cilium", "kindnet", "aws-node") | select(. as $agent | any($names[]; . == $agent)))
       // "none"' 2>/dev/null)" || agent=""
   case "$agent" in
     aws-node)
-      setting="$("$KUBECTL" -n kube-system get configmap amazon-vpc-cni -o json 2>/dev/null |
+      setting="$("$KUBECTL" -n kube-system get configmap amazon-vpc-cni -o json --request-timeout=10s 2>/dev/null |
         "$JQ" -r '.data["enable-network-policy-controller"]' 2>/dev/null)" || setting=""
       case "$setting" in
         true) echo "on (aws-node, by its own setting; not proven)" ;;
@@ -100,7 +102,7 @@ network_policy() {
 # worker_nodes: the answer of the "worker nodes" line, the nodes that carry the label worker pods are meant for.
 worker_nodes() {
   local nodes answer unknown="unknown (could not list nodes)"
-  nodes="$("$KUBECTL" get nodes -l ate.dev/sandboxClass -o json 2>/dev/null)" || {
+  nodes="$("$KUBECTL" get nodes -l ate.dev/sandboxClass -o json --request-timeout=10s 2>/dev/null)" || {
     echo "$unknown"
     return 0
   }

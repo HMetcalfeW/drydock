@@ -596,3 +596,120 @@ func TestExistingAdminEKS(t *testing.T) {
 	})
 
 }
+
+// swapTrust makes the stub aws write next over the trust file at path when a script asks for its version, which is
+// between the two reads of that file: the one that says what it names and the one that writes the kubeconfig.
+func swapTrust(t *testing.T, f *fixture, path string, next []byte) {
+	t.Helper()
+	from := filepath.Join(f.kr, "next-trust.json")
+	writeFile(t, from, string(next), 0o600)
+	writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\n[ \"$1\" = --version ] || exit 64\n"+
+		"/bin/cp '"+from+"' '"+path+"'\necho 'aws-cli/2.15.30 Python/3.11.8'\n", 0o700)
+}
+
+// The trust file is read twice, first to say what it names, so that the script can find aws, and then to write the
+// kubeconfig. Bytes that differ between the two are refused.
+func TestExistingAdminTrustReadTwice(t *testing.T) {
+	t.Parallel()
+	const changed = "the trust file changed while it was read; run this again"
+	enrolled := func(f *fixture) string { return filepath.Join(f.home, ".config", "drydock", "cluster-trust.json") }
+
+	t.Run("existing: another trust at the second read", func(t *testing.T) {
+		t.Parallel()
+		set := func(key string, value any) func(doc, eks map[string]any) {
+			return func(_, eks map[string]any) { eks[key] = value }
+		}
+		for _, tc := range []struct {
+			name   string
+			edit   func(doc, eks map[string]any)
+			indent string
+			// user is who the cluster says the sign-in is: the new trust's role, so only the change can refuse.
+			user string
+		}{
+			{name: "another cluster name", edit: set("cluster_name", "drydock-other"), user: eksUser},
+			{name: "another profile", edit: set("aws_profile", "drydock-other"), user: eksUser},
+			{
+				name: "another role", edit: set("role_arn", "arn:aws:iam::"+wsOtherAccount+":role/"+eksRoleName),
+				user: wsSessionARN(wsOtherAccount, eksRoleName, "EKSGetTokenAuth"),
+			},
+			{name: "the same object in other bytes", edit: func(_, _ map[string]any) {}, indent: "  ", user: eksUser},
+			{name: "a kubeconfig form", edit: func(doc, _ map[string]any) { delete(doc, "eks") }, user: eksUser},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := eksFixture(t)
+				env := append(eksExistingEnv(t, f, eksTrust()), "STUB_WHOAMI="+eksWhoami(t, tc.user))
+				doc := eksTrust()
+				eks, ok := doc["eks"].(map[string]any)
+				require.True(t, ok)
+				tc.edit(doc, eks)
+				next, err := json.MarshalIndent(doc, "", tc.indent)
+				require.NoError(t, err)
+				swapTrust(t, f, enrolled(f), next)
+				eksRefused(t, f, env, 1, changed)
+				got, err := os.ReadFile(enrolled(f))
+				require.NoError(t, err)
+				assert.Equal(t, string(next), string(got), "the stub aws wrote the new trust")
+			})
+		}
+	})
+
+	t.Run("disposable: another trust at the second read", func(t *testing.T) {
+		t.Parallel()
+		f := eksFixture(t)
+		env := eksDisposableEnv(t, f, eksTrust())
+		var path string
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "DRYDOCK_DISPOSABLE_TRUST_FILE="); ok {
+				path = v
+			}
+		}
+		require.NotEmpty(t, path)
+		doc := eksTrust()
+		doc["cluster_uid"] = testDisposableUID + "-other"
+		next, err := json.Marshal(doc)
+		require.NoError(t, err)
+		swapTrust(t, f, path, next)
+		eksRefused(t, f, env, 1, changed)
+	})
+
+	t.Run("the same bytes written again are accepted", func(t *testing.T) {
+		t.Parallel()
+		f := eksFixture(t)
+		env := eksExistingEnv(t, f, eksTrust())
+		same, err := os.ReadFile(enrolled(f))
+		require.NoError(t, err)
+		swapTrust(t, f, enrolled(f), same)
+		res := f.run(t, "cluster-check.sh", nil, env...)
+		require.Equal(t, 0, res.code, res.stdout+res.stderr)
+	})
+
+	t.Run("a kubeconfig form in other bytes at the second read", func(t *testing.T) {
+		t.Parallel()
+		f := eksFixture(t)
+		kc, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+		const second = `  if ! _existing_admin_py project "$mode"`
+		f.patchScript(t, "existing-admin.sh", second, `  printf '\n' >>"$REAL_HOME/.config/drydock/cluster-trust.json"`+"\n"+second)
+		env := []string{"DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG=" + kc, "TMPDIR=" + filepath.Join(f.rec, "tmp")}
+		eksRefused(t, f, env, 1, changed)
+	})
+
+	t.Run("an answer of the first read in another shape is refused", func(t *testing.T) {
+		t.Parallel()
+		// The edit is made to what the first read printed, before the script takes it apart.
+		const after = `"${form:-existing-cluster trust validation failed}"` + "\n  fi\n"
+		for name, edit := range map[string]string{
+			"a word after it":            `form="$form extra"`,
+			"a second line":              `form="$form"$'\n'extra`,
+			"a hash one character short": `form="${form%?}"`,
+			"a hash that is not hex":     `form="${form%?}g"`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f := eksFixture(t)
+				f.patchScript(t, "existing-admin.sh", after, after+"  "+edit+"\n")
+				eksRefused(t, f, eksExistingEnv(t, f, eksTrust()), 1, "existing-cluster trust validation failed")
+			})
+		}
+	})
+}

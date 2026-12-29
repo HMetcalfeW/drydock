@@ -54,24 +54,24 @@ case "$*" in
     [ -z "${STUB_STORE-}" ] || echo deployment.apps/drydock-snapshots ;;
   "-n kube-system get configmap coredns -o json")
     cat "${STUB_COREDNS:-/nonexistent}" ;;
-  "get storageclass -o json")
+  "get storageclass -o json --request-timeout=10s")
     [ -z "${STUB_SC_FAIL-}" ] || exit 1
     if [ -n "${STUB_SC_JSON+x}" ]; then
       printf '%s\n' "$STUB_SC_JSON"
     else
       printf '%s\n' '{"items":[{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"rancher.io/local-path"}]}'
     fi ;;
-  "-n kube-system get daemonsets -o json")
+  "-n kube-system get daemonsets -o json --request-timeout=10s")
     [ -z "${STUB_DS_FAIL-}" ] || exit 1
     if [ -n "${STUB_DS_JSON+x}" ]; then
       printf '%s\n' "$STUB_DS_JSON"
     else
       printf '%s\n' '{"items":[{"metadata":{"name":"kube-proxy"}},{"metadata":{"name":"kindnet"}}]}'
     fi ;;
-  "-n kube-system get configmap amazon-vpc-cni -o json")
+  "-n kube-system get configmap amazon-vpc-cni -o json --request-timeout=10s")
     [ -n "${STUB_CNI_JSON+x}" ] || exit 1
     printf '%s\n' "$STUB_CNI_JSON" ;;
-  "get nodes -l ate.dev/sandboxClass -o json")
+  "get nodes -l ate.dev/sandboxClass -o json --request-timeout=10s")
     [ -z "${STUB_WORKERS_FAIL-}" ] || exit 1
     if [ -n "${STUB_WORKERS_JSON+x}" ]; then
       printf '%s\n' "$STUB_WORKERS_JSON"

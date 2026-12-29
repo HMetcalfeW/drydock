@@ -67,6 +67,10 @@ unless the answer is the role in the trust file.
 | `api_server is not an EKS endpoint of the region in eks.region` | Copy the endpoint again, and check `region` |
 | `eks.certificate_authority_data does not match api_ca_sha256` | Compute the sha256 of the decoded data, not of the base64 text |
 
+Later errors are printed as `kubectl` and `helm` write them and can name the role and the account, so read them
+before you paste them anywhere. `make diag` removes the account ID from the ARNs and ECR registry hosts in its report,
+but not the role name.
+
 ## Where the token goes
 
 `kubectl`, `helm` and the `kagent` installer run `aws eks get-token` themselves and keep the token in memory. drydock never reads, stores or
