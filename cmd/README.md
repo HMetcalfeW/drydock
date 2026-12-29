@@ -4,7 +4,8 @@ The Go programs that drydock builds. Each subfolder is one `package main`. `mock
 `orchestration-filter` and `snapshot-store` keep their request handling in a package under
 [`internal/`](../internal), and their `main.go` sets up the process around it. `drydock-snapshot` keeps
 its work in `internal/snapshot` in the same way. `pr-review` keeps its gateway client in its own folder
-and takes only the snapshot, receipt and result code from `internal/prreview`.
+and takes only the snapshot, receipt and result code from `internal/prreview`. `drydock-patch-fetch` also
+keeps its gateway client in its own folder, and checks the patch in `internal/patch`.
 
 `drydock-snapshot` and `snapshot-store` are the two ends of sending a local folder to drydock: the first
 sends it to the gateway from your computer, and the second keeps it for a run to clone.
@@ -17,6 +18,7 @@ sends it to the gateway from your computer, and the second keeps it for a run to
 | [`pr-review`](#pr-review) | On a workstation | `cmd/pr-review` and `internal/prreview` |
 | [`drydock-snapshot`](#drydock-snapshot) | On a workstation | `internal/snapshot` |
 | [`snapshot-store`](#snapshot-store) | In the cluster, as an image | `internal/snapshotstore` |
+| [`drydock-patch-fetch`](#drydock-patch-fetch) | On a workstation | `internal/patch` |
 
 ## mock-llm
 
@@ -145,3 +147,27 @@ and checks out within the size limit. Nothing outlives the process.
   `make up`, builds it and loads it into kind, and CI's `hack/orchestration-kind.sh` builds its own.
   `make build` compiles the program with the other packages.
 - **Docs.** [Local folders](../docs/local-folders.md).
+
+## drydock-patch-fetch
+
+A command that writes a patch from a task's record to a file on your computer:
+`drydock-patch-fetch --session ID --task ID --commit COMMIT --out FILE [--max-kib N]`. The task's shell
+tool must have printed the patch once, between a `-----BEGIN DRYDOCK PATCH-----` line, with the base
+commit, the size and the sha256 in the lines after it, and an `-----END DRYDOCK PATCH-----` line. The
+command writes `FILE`, which must not exist, only when the task has finished, the base is `COMMIT`, the size
+and the sha256 match, the patch is no larger than `--max-kib` (24 by default, 1 to 512), and it reads as
+`git diff --binary --full-index` output that renames or copies no file, changes no symbolic link or
+submodule and names no path that leaves the work tree or enters `.git`. It never applies the patch and
+starts no process. It prints the commands that apply it and the changed paths, those that can run code or
+steer a tool first. The exit status is 0 when written, 1 when refused and 2 for wrong use.
+
+The patch is untrusted: code in the sandbox chose it, and a passing check does not make it safe. Read all
+of it before you run anything from it.
+
+- **What is in the folder.** `main.go` parses the flags, writes the file and prints the result.
+  `gateway.go` reads the task with `get_task` over MCP, from `DRYDOCK_GATEWAY_URL` with the CA at
+  `DRYDOCK_GATEWAY_CA` and, on standard input, the JSON that a header helper prints with the bearer. The
+  search for the patch and the reading of it are in `internal/patch`.
+- **Where it runs.** It runs on a workstation. It is not an image, and nothing in the cluster runs it.
+- **How it is built and started.** No script builds it. From a checkout, `go run
+  ./cmd/drydock-patch-fetch` runs it, and `make build` compiles it with the other packages.
