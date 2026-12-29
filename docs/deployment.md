@@ -524,7 +524,7 @@ nothing. Three of its lines describe what the cluster offers. They never make th
 | Line | What it means |
 |---|---|
 | `storage class` | The StorageClass marked as default, with its provisioner. `none`: a volume claim that names no class stays Pending. `several`: more than one is marked default. `not shown`: the name or the provisioner holds a character that it cannot have, so it is not printed |
-| `network policy` | `on` or `off`, from the network agent in `kube-system`. `on (... not proven)` means that the check read a setting, or found the agent by its name, and did not test that a policy blocks traffic. drydock needs a network that enforces NetworkPolicy |
+| `network policy` | `on` or `off`, from the network agent in `kube-system`; `aws-node`, which every EKS cluster runs, counts only when no other known agent is there. An agent in another namespace is not seen, for example Calico installed by its operator, which runs in `calico-system`. `on (... not proven)` means that the check read a setting, or found the agent by its name, and did not test that a policy blocks traffic. drydock needs a network that enforces NetworkPolicy |
 | `worker nodes` | How many nodes carry the label `ate.dev/sandboxClass`, and how many of those are Ready. With none, worker pods run on any node |
 
 `unknown` means that the check could not tell: it could not read the answer, or, for `network policy`, it
