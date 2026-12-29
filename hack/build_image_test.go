@@ -11,10 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// buildImageFixture answers docker as subscriptionDockerStub does: build-image.sh makes the same calls.
+// buildImageFixture answers docker as subscriptionDockerStub does: build-image.sh makes the same calls. It is
+// a git work tree that tracks the image's sources, as a checkout does.
 func buildImageFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "build-image.sh")
+	f.gitInit(t)
+	f.write(t, "images/build-agent/Dockerfile", "FROM scratch\n")
+	gitRun(t, f.root, "add", "images")
 	f.stub(t, "docker", subscriptionDockerStub)
 	return f
 }
@@ -105,6 +109,25 @@ func TestBuildImageScriptFailures(t *testing.T) {
 				require.NoError(t, os.Remove(filepath.Join(f.kr, "plugins", "docker-buildx")))
 			}},
 	}
+	// images/build-agent is the build context: it holds tracked files only.
+	const untracked = "the build agent image's sources hold files git does not track"
+	for _, src := range []struct {
+		name, file string
+		ignored    bool
+	}{
+		{name: "an untracked file in the image's sources", file: "planted"},
+		{name: "an ignored file in the image's sources", file: "planted", ignored: true},
+		{name: "an untracked .dockerignore in the image's sources", file: ".dockerignore"},
+	} {
+		tests = append(tests, failure{name: src.name, wantCode: 1, wantStderr: untracked, noDocker: true,
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, "images/build-agent/"+src.file, "planted\n")
+				if src.ignored {
+					f.write(t, ".gitignore", src.file+"\n")
+				}
+			}})
+	}
 	for _, port := range []string{"80", "1023", "65536", "500x", "5001:5000", "localhost", "-p"} {
 		tests = append(tests, failure{name: "port " + port, env: []string{"DRYDOCK_REGISTRY_PORT=" + port},
 			wantCode: 2, wantStderr: "DRYDOCK_REGISTRY_PORT must be a port", noDocker: true})
@@ -134,6 +157,7 @@ func TestBuildImageScriptEnvironment(t *testing.T) {
 		t.Parallel()
 		f := buildImageFixture(t)
 		plant(t, f, "docker")
+		plant(t, f, "git")
 		env, markers := hostileEnv(t, f)
 		res := f.runRelative(t, "build-image.sh", nil, env...)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -143,6 +167,14 @@ func TestBuildImageScriptEnvironment(t *testing.T) {
 			assert.NoFileExists(t, marker)
 		}
 		assert.NotEmpty(t, f.callsTo(t, "docker"), "the system's docker, here the stub, built the image")
+	})
+	t.Run("a tracked file that was modified still builds", func(t *testing.T) {
+		t.Parallel()
+		f := buildImageFixture(t)
+		f.write(t, "images/build-agent/Dockerfile", "FROM scratch\n# changed, not committed\n")
+		res := f.run(t, "build-image.sh", nil, "REG_STATE=running")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, buildImageRef+"\n", res.stdout)
 	})
 	t.Run("docker gets the fixed socket and no default platform of the caller", func(t *testing.T) {
 		t.Parallel()

@@ -108,9 +108,10 @@ A sandbox image with what it takes to change and check Go code: the Go toolchain
 and `ripgrep`. It holds no credential, C compiler, Docker client or cluster tool, and runs as user 65532.
 The image is built locally and is not published.
 
-- **`drydock-patch`.** Run in a git work tree, it stages every change that git does not ignore and prints
-  them on stdout as one patch against `HEAD`, framed with the base commit, the length in bytes and the
-  sha256. It refuses a patch over 24 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces
+- **`drydock-patch`.** Run in a git work tree, it prints every change that git does not ignore on stdout
+  as one patch against `HEAD`, framed with the base commit, the length in bytes and the sha256. It stages
+  nothing. It works on a copy of the index, so what was staged before stays as it was, after a patch and
+  after a refusal. It refuses a patch over 24 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces
   a command's output of about 30 KB or more with a short preview, so a larger patch may not arrive whole.
 - **Claude Code's tools.** `managed-settings.json` leaves six: `Bash`, `Edit`, `NotebookEdit`, `Read`, `TaskStop`
   and `Write`. It removes web search and web fetch, subagents, skills, scheduled jobs and the tools that wait
@@ -118,6 +119,7 @@ The image is built locally and is not published.
   can still send the inference gateway any request that the gateway admits.
 - **Built by.** `make build-image` runs `hack/build-image.sh`. It builds the image for the Docker server's
   architecture, pushes it to the local registry on the kind network and prints its reference by digest.
+  It refuses to build when `images/build-agent` holds a file that git does not track, ignored or not.
 - **Based on.** The same Claude harness image as `claude-subscription`, with the toolchain copied from
   `golang`'s Alpine image, pinned by digest. `make lint` checks that its tag is `GO_VERSION`.
 - **Drift check.** `make drift` runs `hack/check-images.sh`, which fails when the final `FROM` line differs

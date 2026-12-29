@@ -532,7 +532,8 @@ certificate, whatever the Secret held.
 The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
 `go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`), and the snapshot store
 image only from tracked files in `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`
-(`check_snapshot_files`). A script that
+(`check_snapshot_files`). The build agent image builds only from tracked files in `images/build-agent`
+(`check_image_sources` in `hack/build-image.sh`). A script that
 builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
 (`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
 version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it

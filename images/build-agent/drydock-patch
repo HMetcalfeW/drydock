@@ -1,8 +1,11 @@
 #!/bin/sh
 # drydock-patch: prints the changes in a git work tree, against HEAD, as one framed patch on stdout, so
-# that the patch can be copied out of a sandbox and checked. Run it anywhere in the work tree. It stages
-# everything with git add -A (ignored files stay out) and changes nothing else in the work tree. It reads
-# one setting, DRYDOCK_MAX_PATCH_KIB: the size limit of the patch in KiB, from 4 to 512, 24 when unset.
+# that the patch can be copied out of a sandbox and checked. Run it anywhere in the work tree. The patch
+# holds every change that git does not ignore. The script stages nothing: it runs git add -A on a copy of
+# the index and never writes the repository's own index, after a patch or after a refusal. It changes no
+# file in the work tree. git add does store the content of changed files among the repository's objects.
+# It reads one setting, DRYDOCK_MAX_PATCH_KIB: the size limit of the patch in KiB, from 4 to 512, 24 when
+# unset.
 # Claude Code hands on a command's output of about 30 KB or more as a short preview, so a patch over the
 # default may not leave the sandbox whole.
 #
@@ -49,11 +52,28 @@ else
 fi
 [ -n "$base" ] || refuse 2 "run it inside the repository's work tree"
 
+# git add and the diffs use a copy of the index, in a directory of this run's own that goes when the script
+# ends. The copy starts from the index git would use, a caller's GIT_INDEX_FILE included, and that file is
+# only read. cp -p keeps its time: git reads a file again when the file is not older than the index, so a
+# copy with a new time could miss a change made in the same second.
+index=$(git rev-parse --git-path index)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/drydock-patch.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT QUIT PIPE TERM
+# git takes a relative GIT_INDEX_FILE from the top of the work tree, not from here.
+case $tmp in
+  /*) ;;
+  *) tmp=$PWD/$tmp ;;
+esac
+# Where TMPDIR is inside the work tree, this keeps the copy out of the patch.
+printf '*\n' >"$tmp/.gitignore"
+[ ! -f "$index" ] || cp -p "$index" "$tmp/index"
+export GIT_INDEX_FILE="$tmp/index"
 git add -A >&2
 
-# The index against HEAD, from the plumbing command: it reads none of the diff.* settings that change the
+# The copy against HEAD, from the plumbing command: it reads none of the diff.* settings that change the
 # form of a patch (prefixes, context lines, renames, an external diff). The options and -c settings close
-# the rest, textconv from .gitattributes included. The index does not change again, so each run prints the
+# the rest, textconv from .gitattributes included. The copy does not change again, so each run prints the
 # same bytes and no copy of the patch is kept in a variable or a file.
 diff_index() {
   git -c core.quotePath=true -c diff.suppressBlankEmpty=false diff-index --cached --patch --binary \

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -213,8 +214,13 @@ func (r *patchRepo) env(extra ...string) []string {
 
 func (r *patchRepo) gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	return r.gitEnv(t, dir, nil, args...)
+}
+
+func (r *patchRepo) gitEnv(t *testing.T, dir string, env []string, args ...string) string {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // fixed tool, test arguments
-	cmd.Dir, cmd.Env = dir, r.env()
+	cmd.Dir, cmd.Env = dir, r.env(env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	require.NoError(t, cmd.Run(), "git %v: %s", args, errb.String())
@@ -272,7 +278,45 @@ func readBlock(t *testing.T, out string) (base, patch string) {
 	return m[1], patch
 }
 
-// assertApplies applies patch to a clean clone at base and requires the tree the script's index holds.
+// workTree is the tree of what the work tree holds, ignored files left out, built in an index of the test's own.
+func (r *patchRepo) workTree(t *testing.T) string {
+	t.Helper()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(t.TempDir(), "index")}
+	r.gitEnv(t, r.dir, env, "read-tree", "HEAD")
+	r.gitEnv(t, r.dir, env, "add", "-A")
+	return r.gitEnv(t, r.dir, env, "write-tree")
+}
+
+// staged is what a user sees of the index that git uses in dir.
+func (r *patchRepo) staged(t *testing.T, dir string, env ...string) string {
+	t.Helper()
+	return r.gitEnv(t, dir, env, "diff", "--cached", "--name-only") + "--\n" +
+		r.gitEnv(t, dir, env, "status", "--porcelain")
+}
+
+// indexFile is the bytes of the index that git uses in dir, nil where there is no file.
+func (r *patchRepo) indexFile(t *testing.T, dir string, env ...string) []byte {
+	t.Helper()
+	path := strings.TrimSuffix(r.gitEnv(t, dir, env, "rev-parse", "--git-path", "index"), "\n")
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // the test repository's index
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	return data
+}
+
+func assertEmptyDir(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing is left in the temporary directory")
+}
+
+// assertApplies applies patch to a clean clone at base and requires the tree of the work tree.
 func (r *patchRepo) assertApplies(t *testing.T, base, patch string) {
 	t.Helper()
 	assert.Equal(t, strings.TrimSpace(r.git(t, "rev-parse", "HEAD")), base)
@@ -283,7 +327,7 @@ func (r *patchRepo) assertApplies(t *testing.T, base, patch string) {
 	require.NoError(t, os.WriteFile(file, []byte(patch), 0o600))
 	r.gitIn(t, clone, "apply", "--check", file)
 	r.gitIn(t, clone, "apply", "--index", file)
-	assert.Equal(t, r.git(t, "write-tree"), r.gitIn(t, clone, "write-tree"))
+	assert.Equal(t, r.workTree(t), r.gitIn(t, clone, "write-tree"))
 }
 
 func TestBuildAgentPatch(t *testing.T) {
@@ -522,6 +566,206 @@ func TestBuildAgentPatchLimit(t *testing.T) {
 			r.assertApplies(t, base, patch)
 		})
 	}
+}
+
+// The script works on a copy of the index, so what is staged stays as it was, whatever the outcome.
+func TestBuildAgentPatchLeavesTheIndex(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"a.txt": "a\n", "sub/b.txt": "b\n", ".gitignore": "ignored.txt\n"}
+	large := strings.Repeat("x", 5000) + "\n"
+	type patchRun struct {
+		dir     string   // where drydock-patch runs
+		env     []string // beside TMPDIR
+		tmpdir  string   // TMPDIR as the script gets it
+		scratch string   // the directory TMPDIR names
+	}
+	stage := func(t *testing.T, r *patchRepo, name, content string) {
+		t.Helper()
+		r.write(t, name, content)
+		r.git(t, "add", name)
+	}
+	mkdir := func(t *testing.T, path ...string) string {
+		t.Helper()
+		dir := filepath.Join(path...)
+		require.NoError(t, os.Mkdir(dir, 0o750))
+		return dir
+	}
+	for _, tc := range []struct {
+		name    string
+		setup   func(t *testing.T, r *patchRepo, p *patchRun)
+		code    int
+		want    []string // in the patch
+		notWant []string
+	}{
+		{name: "success", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			r.write(t, "a.txt", "changed\n")
+			r.write(t, "new.txt", "new\n")
+		}, want: []string{"+changed\n", "+++ b/new.txt\n"}},
+		{name: "success, a file staged and then changed again", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			stage(t, r, "a.txt", "one\n")
+			r.write(t, "a.txt", "two\n")
+		}, want: []string{"+two\n"}, notWant: []string{"+one\n"}},
+		{name: "success, a new file staged and then deleted", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			stage(t, r, "new.txt", "new\n")
+			require.NoError(t, os.Remove(filepath.Join(r.dir, "new.txt")))
+			r.write(t, "a.txt", "changed\n")
+		}, want: []string{"+changed\n"}, notWant: []string{"new.txt"}},
+		{name: "success, a removal staged before", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			r.git(t, "rm", "-q", "a.txt")
+			r.write(t, "sub/b.txt", "changed\n")
+		}, want: []string{"deleted file mode 100644\n", "+changed\n"}},
+		{name: "success, an intent-to-add entry", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			r.write(t, "new.txt", "meant\n")
+			r.git(t, "add", "-N", "new.txt")
+		}, want: []string{"+meant\n"}},
+		{name: "success, an ignored file that was staged by force stays in", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			r.write(t, "ignored.txt", "forced\n")
+			r.git(t, "add", "-f", "ignored.txt")
+			r.write(t, "a.txt", "changed\n")
+		}, want: []string{"+forced\n", "+changed\n"}},
+		{name: "success, from a subdirectory", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			stage(t, r, "a.txt", "one\n")
+			r.write(t, "sub/b.txt", "changed\n")
+			p.dir = filepath.Join(r.dir, "sub")
+		}, want: []string{"+one\n", "+changed\n"}},
+		{name: "success, in a linked worktree", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			p.dir = filepath.Join(filepath.Dir(r.dir), "linked")
+			r.git(t, "worktree", "add", "-q", p.dir)
+			require.NoError(t, os.WriteFile(filepath.Join(p.dir, "a.txt"), []byte("one\n"), 0o600))
+			r.gitIn(t, p.dir, "add", "a.txt")
+			require.NoError(t, os.WriteFile(filepath.Join(p.dir, "new.txt"), []byte("linked\n"), 0o600))
+		}, want: []string{"+one\n", "+linked\n"}},
+		{name: "success, a repository with no index file", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			r.write(t, "a.txt", "changed\n")
+			require.NoError(t, os.Remove(filepath.Join(r.dir, ".git", "index")))
+		}, want: []string{"+changed\n"}},
+		{name: "success, the caller's GIT_INDEX_FILE is where it starts", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			p.env = []string{"GIT_INDEX_FILE=" + filepath.Join(filepath.Dir(r.dir), "own-index")}
+			r.gitEnv(t, r.dir, p.env, "read-tree", "HEAD")
+			r.write(t, "ignored.txt", "forced\n")
+			r.gitEnv(t, r.dir, p.env, "add", "-f", "ignored.txt")
+			r.write(t, "a.txt", "changed\n")
+		}, want: []string{"+forced\n", "+changed\n"}},
+		// git takes a relative GIT_INDEX_FILE from the top of the work tree.
+		{name: "success, a relative GIT_INDEX_FILE from a subdirectory", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			p.dir, p.env = filepath.Join(r.dir, "sub"), []string{"GIT_INDEX_FILE=../own-index"}
+			r.gitEnv(t, p.dir, p.env, "read-tree", "HEAD")
+			r.write(t, "ignored.txt", "forced\n")
+			r.gitEnv(t, p.dir, p.env, "add", "-f", "../ignored.txt")
+			r.write(t, "a.txt", "changed\n")
+		}, want: []string{"+forced\n", "+changed\n"}},
+		{name: "success, a relative TMPDIR from a subdirectory", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			r.write(t, "a.txt", "changed\n")
+			p.dir, p.tmpdir = filepath.Join(r.dir, "sub"), "../../tmp"
+			p.scratch = mkdir(t, filepath.Dir(r.dir), "tmp")
+		}, want: []string{"+changed\n"}},
+		{name: "success, a TMPDIR inside the work tree stays out of the patch", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			r.write(t, "a.txt", "changed\n")
+			p.scratch = mkdir(t, r.dir, "scratch")
+			p.tmpdir = p.scratch
+		}, want: []string{"+changed\n"}, notWant: []string{"scratch/"}},
+		{name: "exit 3, no change", setup: func(*testing.T, *patchRepo, *patchRun) {}, code: 3},
+		{name: "exit 3, a change staged and then put back", setup: func(t *testing.T, r *patchRepo, _ *patchRun) {
+			t.Helper()
+			stage(t, r, "a.txt", "one\n")
+			r.write(t, "a.txt", "a\n")
+		}, code: 3},
+		{name: "exit 4, over the limit", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			r.write(t, "big.txt", large)
+			p.env = []string{"DRYDOCK_MAX_PATCH_KIB=4"}
+		}, code: 4},
+		{name: "exit 4, with something staged before", setup: func(t *testing.T, r *patchRepo, p *patchRun) {
+			t.Helper()
+			stage(t, r, "a.txt", "one\n")
+			r.write(t, "big.txt", large)
+			p.env = []string{"DRYDOCK_MAX_PATCH_KIB=4"}
+		}, code: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPatchRepo(t, files)
+			scratch := t.TempDir()
+			p := &patchRun{dir: r.dir, tmpdir: scratch, scratch: scratch}
+			tc.setup(t, r, p)
+			staged := r.staged(t, p.dir, p.env...)
+			index, own := r.indexFile(t, p.dir, p.env...), r.indexFile(t, p.dir)
+
+			res := r.patch(t, p.dir, append(slices.Clone(p.env), "TMPDIR="+p.tmpdir)...)
+
+			require.Equal(t, tc.code, res.code, res.stderr)
+			assert.Equal(t, index, r.indexFile(t, p.dir, p.env...), "the index file git uses is as it was")
+			assert.Equal(t, own, r.indexFile(t, p.dir), "the repository's own index file is as it was")
+			assert.Equal(t, staged, r.staged(t, p.dir, p.env...))
+			assertEmptyDir(t, p.scratch)
+			if tc.code != 0 {
+				assert.Empty(t, res.stdout)
+				return
+			}
+			assert.Empty(t, res.stderr)
+			_, patch := readBlock(t, res.stdout)
+			for _, s := range tc.want {
+				assert.Contains(t, patch, s)
+			}
+			for _, s := range tc.notWant {
+				assert.NotContains(t, patch, s)
+			}
+		})
+	}
+
+	t.Run("a signal ends the run and removes the copy", func(t *testing.T) {
+		t.Parallel()
+		r := newPatchRepo(t, files)
+		r.write(t, "a.txt", "changed\n")
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+		// A git in front of the real one, which signals the script when it stages.
+		bin, scratch := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), //nolint:gosec // test stub must be executable
+			[]byte("#!/bin/sh\n[ \"$1\" != add ] || kill -TERM \"$PPID\"\nexec '"+realGit+"' \"$@\"\n"), 0o700))
+		staged, index := r.staged(t, r.dir), r.indexFile(t, r.dir)
+
+		res := r.patch(t, r.dir, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+scratch)
+
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Empty(t, res.stdout)
+		assert.Equal(t, index, r.indexFile(t, r.dir))
+		assert.Equal(t, staged, r.staged(t, r.dir))
+		assertEmptyDir(t, scratch)
+	})
+
+	// git reads a file again when it is not older than the index. A copy that had a new time would pass over
+	// a change made in the same second as the index was written.
+	t.Run("a change made in the second the index was written is in the patch", func(t *testing.T) {
+		t.Parallel()
+		r := newPatchRepo(t, files)
+		r.git(t, "config", "core.trustctime", "false")
+		name, when := filepath.Join(r.dir, "a.txt"), time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(t, os.Chtimes(name, when, when))
+		r.git(t, "add", "a.txt")
+		r.write(t, "a.txt", "z\n") // the same size, in the same inode
+		require.NoError(t, os.Chtimes(name, when, when))
+		require.NoError(t, os.Chtimes(filepath.Join(r.dir, ".git", "index"), when, when))
+
+		res := r.patch(t, r.dir)
+
+		require.Equal(t, 0, res.code, res.stderr)
+		_, patch := readBlock(t, res.stdout)
+		assert.Contains(t, patch, "\n-a\n+z\n")
+	})
 }
 
 // The image is not built in unit tests, so these assertions keep its Dockerfile honest.
