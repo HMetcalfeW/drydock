@@ -112,6 +112,7 @@ func TestProfileOffKindImages(t *testing.T) {
 		{name: "existing with a mock model under a selection that reads a key", platform: "existing", selection: "anthropic", deployment: mockModel, refused: "mock.image"},
 		{name: "existing with a mock model under a selection that reads a key on Linux", platform: "existing", selection: "anthropic", deployment: mockModel, refused: "mock.image", linuxKeyring: true},
 		{name: "existing with mock set to null", platform: "existing", selection: "mock", deployment: "mock: null\n", refused: "mock.image"},
+		{name: "existing with the mock image set to null", platform: "existing", selection: "mock", deployment: "mock:\n  image: null\n", refused: "mock.image"},
 		{name: "disposable with the default mock image", platform: "disposable", selection: "mock", deployment: "providers: {}\n", refused: "mock.image"},
 		{name: "disposable with a tagged filter image", platform: "disposable", selection: "mock", deployment: mockImage + orchestration(true, filterTag, ""), refused: "orchestration.filterImage"},
 		{name: "existing with a tagged filter image", platform: "existing", selection: "mock", deployment: mockImage + orchestration(true, filterTag, ""), refused: "orchestration.filterImage"},

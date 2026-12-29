@@ -156,7 +156,8 @@ scan() {
       ! lines="$("$jq" -r -s --argjson ids "$ids" '
         def shown: tostring | gsub("[^ -~]"; "?");
         if length == 1 and (.[0] | type) == "object" and (.[0].matches | type) == "array"
-          and all(.[0].matches[]; (.vulnerability.id | type) == "string" and (.vulnerability.severity | type) == "string")
+          and all(.[0].matches[]; (.vulnerability.id | type) == "string"
+            and (.vulnerability.severity | IN("Critical", "High", "Medium", "Low", "Negligible", "Unknown")))
         then
           [.[0].matches[]
             | .vulnerability as $v
@@ -166,7 +167,7 @@ scan() {
               else "found \($line)"
               end]
           | unique[]
-        else error("not a report with a list of matches")
+        else error("not a report with a list of matches, each with a severity that Grype defines")
         end
       ' "$SCRATCH_HOME/report.json")"; then
       log "error: the scan of $ref ($platform) did not complete"

@@ -255,6 +255,12 @@ func TestImageScan(t *testing.T) {
 			code: 1, stderr: []string{incomplete}, not: []string{"scan passed"}, scans: 2,
 		},
 		{
+			name: "every severity below High that Grype prints passes",
+			answers: found(scanMatch{"CVE-2026-0011", "Negligible", "git", "2.54.1-r0", "unknown"},
+				scanMatch{"CVE-2026-0012", "Unknown", "git", "2.54.1-r0", "unknown"}),
+			stdout: []string{passed(2, 0)}, scans: 2,
+		},
+		{
 			name: "a scan that did not complete reports no unused entry", accepted: scanAccepted(good), answers: map[string]string{"out.json": "{}\n"}, code: 1,
 			not: []string{"matches no"}, scans: 2,
 		},
@@ -321,6 +327,14 @@ func TestImageScan(t *testing.T) {
 		tests = append(tests, scanCase{
 			name: "a reference with " + bad.name + " is refused", args: []string{"snapshot-store", bad.ref}, code: 2,
 			stderr: []string{"error: " + bad.ref + " is not an image pinned by digest on localhost:5000 or ghcr.io\n"},
+		})
+	}
+	// A severity that Grype does not print is not one below High: the report cannot be read, so nothing passed.
+	for _, severity := range []string{"", "HIGH", "critical", "High ", "Severe"} {
+		tests = append(tests, scanCase{
+			name:    "the severity " + strconv.Quote(severity) + " did not complete",
+			answers: found(medium, scanMatch{"CVE-2026-0013", severity, "git", "2.54.1-r0", "fixed"}), code: 1,
+			stderr: []string{incomplete}, not: []string{"scan passed"}, scans: 2,
 		})
 	}
 	for _, bad := range []string{"Snapshot-Store", "x", "-store", "a/b", strings.Repeat("a", 42), ""} {

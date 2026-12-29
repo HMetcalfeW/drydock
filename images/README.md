@@ -13,7 +13,8 @@ describes. Each base image is pinned by digest.
 
 ## Images on another cluster
 
-Three chart keys take an image.
+Three chart keys take an image that another cluster pulls from a registry. A fourth, `subscription.image`,
+belongs to [subscription mode](#claude-subscription), which `make subscription-image` sets up on kind only.
 
 | Chart key | Image |
 |---|---|
@@ -22,7 +23,9 @@ Three chart keys take an image.
 | `orchestration.snapshotImage` | [`snapshot-store`](#snapshot-store) |
 
 With `DRYDOCK_PLATFORM=existing` or `disposable`, `make profile` refuses an image that the release would
-run unless a digest pins it. A tag can move to another image. A digest cannot. Set the keys you use in a
+run unless a digest pins it. A tag can move to another image. A digest cannot. Only `make profile` checks
+this: the chart itself accepts a tag for the filter and the snapshot store, and the kind default for the mock, so
+a `helm upgrade` that you run yourself, or a GitOps tool, installs those too. Set the keys you use in a
 [deployment file](../docs/deployment.md):
 
 ```yaml
@@ -49,8 +52,9 @@ written.
 - `ghcr.io/hmetcalfew/drydock/snapshot-store`
 
 **The scan.** `hack/image-scan.sh` runs the pinned Grype on both platforms. A Critical or High finding
-fails the release, whether or not a fix exists. Medium and lower findings do not fail it. A finding can
-be accepted for one image in
+fails the release, whether or not a fix exists. Medium and lower findings do not fail it, nor do those whose
+severity Grype gives as Unknown. A report with any other severity cannot be read, so that scan counts as not
+completed and fails. A finding can be accepted for one image in
 [`install/accepted-vulnerabilities.json`](../install/accepted-vulnerabilities.json), with a reason and
 an expiry date at most 90 days ahead. An expired entry fails every scan until a pull request removes or
 renews it.
@@ -93,6 +97,10 @@ cosign verify \
   "$image" &&
   docker pull "$image"
 ```
+
+The identity names the workflow file and the branch it ran from. Someone who can push a branch here could run a
+changed copy of the workflow from it, or publish a package without it, but no such image passes this check. Deploy
+only an image that does.
 
 To require that the image was signed by a run for one commit as well, add
 `--certificate-github-workflow-sha <full commit SHA>` to the `cosign verify` command.
