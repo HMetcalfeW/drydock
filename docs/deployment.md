@@ -398,6 +398,7 @@ number. All of these keys are under `orchestration`.
 | `filter.memoryLimitMiB` | 2048 | 256 to 16384, at least 64 + 40 x `maxCalls` | you change `maxCalls` |
 | `filter.memoryRequestMiB` | 64 | 32 to 16384, at most the limit | the scheduler must set more memory aside for the pod |
 | `filter.cpuRequestMillicores` | 50 | 10 to 4000 | many callers are active and the node is busy |
+| `filter.ephemeralStorageLimitMiB` | 256 | 64 to 4096 | your nodes keep more logs for each container than the 50 MiB that is Kubernetes' default |
 | `filter.replicas` | 1 | 1 to 4 | your cluster has several nodes |
 
 ```yaml
@@ -422,6 +423,13 @@ holds 49 of the largest calls. The memory was measured with the filter on macOS,
 **The cap does not guarantee the memory.** A task result with very many small data items can hold more than
 100 MiB for one call. Many such reads at once can still get the pod restarted, and the calls in flight then end
 with an unknown outcome. To make room, raise `memoryLimitMiB` or lower `maxCalls`.
+
+**The disk limit.** Kubernetes stops a pod that uses more disk than its limit, and its logs count. By default a
+node keeps at most five log files of 10 MiB for each container, which fits in every default here. The mock has
+its own key, `mock.ephemeralStorageLimitMiB` (64 by default, 16 to 1024). The snapshot store has none: its limit
+is the size of its volume and 64 MiB more. If your nodes keep more logs than that (the kubelet's
+`containerLogMaxSize` times `containerLogMaxFiles`), raise the limits of the filter and the mock to match, and
+leave the store on nodes with the default.
 
 Two things are fixed. The chart sets `GOMEMLIMIT` to three quarters of the memory limit, so that Go frees
 memory before the pod reaches the limit. The pod has no CPU limit, because a pod that is held back answers

@@ -12,16 +12,16 @@ import (
 
 // offKindFixture is profile.sh against stub kubectl and keyring tools, with a helm that hands the offline dry run to
 // the pinned helm and the repository's chart, so the images judged are the ones the chart computes from the files the
-// script passes. The release holds the values release, and the deployment file is deployment. The keyring is the macOS
-// one, whose stub tells a presence check from a read of a value (-w).
-func offKindFixture(t *testing.T, release, deployment string) *fixture {
+// script passes. The release holds the values release, and the deployment file is deployment. The keyring is that of
+// the host system keyringOS, macos or linux.
+func offKindFixture(t *testing.T, keyringOS, release, deployment string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
 	helm := filepath.Join(repo, ".bin", "helm")
 	if _, err := os.Stat(helm); err != nil {
 		failOrSkipPrereq(t, "pinned helm is missing; run make tools")
 	}
-	f := keyringProfile(t, "macos", bothKeys())
+	f := keyringProfile(t, keyringOS, bothKeys())
 	// keyringProfile already names this file in DRYDOCK_VALUES.
 	writeFile(t, filepath.Join(f.rec, "deployment.yaml"), deployment, 0o600)
 	writeFile(t, filepath.Join(f.rec, "release.json"), release, 0o600)
@@ -105,9 +105,12 @@ func TestProfileOffKindImages(t *testing.T) {
 		release                               string
 		// refused is the values key the run is refused for, empty for a run that goes through.
 		refused string
+		// linuxKeyring takes the keys from the Linux keyring, not from the macOS one.
+		linuxKeyring bool
 	}{
 		{name: "existing with the default mock image", platform: "existing", selection: "mock", deployment: "providers: {}\n", refused: "mock.image"},
 		{name: "existing with a mock model under a selection that reads a key", platform: "existing", selection: "anthropic", deployment: mockModel, refused: "mock.image"},
+		{name: "existing with a mock model under a selection that reads a key on Linux", platform: "existing", selection: "anthropic", deployment: mockModel, refused: "mock.image", linuxKeyring: true},
 		{name: "existing with mock set to null", platform: "existing", selection: "mock", deployment: "mock: null\n", refused: "mock.image"},
 		{name: "disposable with the default mock image", platform: "disposable", selection: "mock", deployment: "providers: {}\n", refused: "mock.image"},
 		{name: "disposable with a tagged filter image", platform: "disposable", selection: "mock", deployment: mockImage + orchestration(true, filterTag, ""), refused: "orchestration.filterImage"},
@@ -120,6 +123,7 @@ func TestProfileOffKindImages(t *testing.T) {
 		{name: "disposable with a digest", platform: "disposable", selection: "mock", deployment: mockImage},
 		{name: "existing with a digest", platform: "existing", selection: "mock", deployment: mockImage},
 		{name: "existing with a mock model and a digest under a selection that reads a key", platform: "existing", selection: "anthropic", deployment: mockModel + mockImage},
+		{name: "existing with a mock model and a digest under a selection that reads a key on Linux", platform: "existing", selection: "anthropic", deployment: mockModel + mockImage, linuxKeyring: true},
 		{name: "existing with no model on the mock", platform: "existing", selection: "anthropic", deployment: "providers: {}\n"},
 		{name: "existing with every image pinned", platform: "existing", selection: "mock", deployment: mockImage + orchestration(true, pinned("orchestration-filter"), pinned("snapshot-store"))},
 		{name: "existing with a tag and a digest on every image", platform: "existing", selection: "mock", deployment: "mock:\n  image: " + tagged("mock-llm") + "\n" + orchestration(true, tagged("orchestration-filter"), tagged("snapshot-store"))},
@@ -136,10 +140,20 @@ func TestProfileOffKindImages(t *testing.T) {
 			if release == "" {
 				release = "null"
 			}
-			f := offKindFixture(t, release, tc.deployment)
+			keyringOS := "macos"
+			if tc.linuxKeyring {
+				keyringOS = "linux"
+			}
+			f := offKindFixture(t, keyringOS, release, tc.deployment)
 			res := f.run(t, "profile.sh", []string{tc.selection}, platformEnv(t, f, tc.platform)...)
 
+			// macOS asks for a value with -w. Linux has one call for both, so the first is the check that the key
+			// is there and only a second one reads it.
 			keyRead := strings.Contains(strings.Join(f.callsTo(t, "security"), "\n"), "\t-w\t")
+			if tc.linuxKeyring {
+				require.NotEmpty(t, f.callsTo(t, "secret-tool"))
+				keyRead = len(f.callsTo(t, "secret-tool")) > 1
+			}
 			var upgrades, applies []string
 			for _, call := range f.callsTo(t, "helm") {
 				if strings.HasPrefix(call, "helm\tupgrade\t") {

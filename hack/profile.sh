@@ -50,9 +50,10 @@
 # It has no default path: a bedrock file in ~/.config/drydock must not be merged into it. Under
 # bedrock,openrouter the files serve both (bedrock's rules): bedrock's own default path, which that selection
 # must find (it is its private values file), is the deployment file openrouter needs.
-# Before the keyring is read and before anything is changed, one offline `helm install --dry-run=client -o json`
-# with the same -f list asks Helm what the values come to. A refusal (the schema, a template) ends the run there
-# with Helm's message. From the JSON (jq, .chart.values * .config: the chart's defaults under the user values)
+# Before a key is read from the keyring to be stored (until then the script only asks whether it is there) and
+# before anything is changed, one offline `helm install --dry-run=client -o json` with the same -f list asks
+# Helm what the values come to. A refusal (the schema, a template) ends the run there with Helm's message.
+# From the JSON (jq, .chart.values * .config: the chart's defaults under the user values)
 # the script learns, with no model name written anywhere in it: the models to await (every key that is not
 # null, plus "<model>.max" where an agent sets or allows reasoningEffort max on it), whether one has api: decisions
 # (svc/inference-gateway must then expose port 8081, the `decisions` listener), whether the mock serves one (the
@@ -652,7 +653,7 @@ if [ -n "$release_values" ]; then
   unset carry
 fi
 
-# Before the keyring is read or anything is changed, Helm says offline what these values come to. The output
+# Before a key is read to be stored or anything is changed, Helm says offline what these values come to. The output
 # can hold a region and model IDs, so it stays in a variable. A refusal (the schema, a template) ends the run
 # with Helm's own message, printed as it is: a schema error can echo a malformed value (`'X' does not match
 # pattern`), as a failed helm upgrade could before.

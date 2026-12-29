@@ -82,7 +82,8 @@ spec:
             limits:
               memory: {{ printf "%dMi" ($config.snapshotMemoryLimitMiB | default 1024 | int) }}
 {{- /* Every container here has an ephemeral-storage limit, so the emptyDir counts against their sum. The limit is
-the volume and 64 MiB more: a smaller one would evict the store for filling the volume it is allowed to fill. */}}
+the volume and 64 MiB more: a smaller one would evict the store for filling the volume it is allowed to fill. The
+64 MiB hold the logs, of which a kubelet keeps 50 MiB by default (5 files of 10 MiB). */}}
               ephemeral-storage: {{ printf "%dMi" (add $volume 64) }}
           volumeMounts:
             - name: snapshots
