@@ -353,27 +353,25 @@ A task whose worker is lost ends `TASK_STATE_FAILED`. drydock never sends the me
 **No real model has been tried.** Every run so far used the mock, which follows a fixed script. Whether a real
 model changes code well, runs the right checks and ends with `drydock-patch` is not known.
 
-In CI on kind, `TestBuildHarnessProof` (`test/e2e/build_test.go`) builds the image, applies **its own copies** of
-the Harness, the egress list, the models and the agent, and runs scripted turns through the gateway. It checks:
+In CI on kind, a job of its own builds the image, installs the chart with a build agent, and runs scripted turns
+through the gateway (`test/e2e/build_test.go`):
 
-- the tool list that the model receives;
-- the checkout is at the pinned commit;
-- no provider key and no service account token is found in the sandbox, and the model receives no `x-api-key`
-  header;
-- a small program builds, tests and comes back as a whole patch, and a module download works;
-- the Go module proxy answers, and a list of other addresses, `api.openai.com` and the Kubernetes API among them,
-  does not;
-- patches within the limit arrive whole, one over it is refused, and no change is refused;
-- a lost worker fails the task, the input is not sent again, and the session takes a new message.
+- `TestBuildAgentRunsThroughGateway`: a receipt, a run and a patch that comes back whole. A failing build, no change
+  and a patch over the limit are each reported and do not fail the task. The same receipt again starts nothing new.
+- `TestBuildSandboxHoldsNoCredential`: the tools the model receives, the pinned commit, and no provider key or service
+  account token in the sandbox or in what the model receives.
+- `TestBuildAgentEgress`: the Go module proxy answers, and a list of other addresses, `api.openai.com` and the
+  Kubernetes API among them, does not.
+- `TestBuildAgentAdmission`: the cluster admits the one shape the gateway creates, and refuses each Agent the test
+  tries that differs from it in one way.
+- `TestCrashedBuildRunEndsFailed`: a lost worker fails the task, the input is not sent again, and the session takes a
+  new message.
 
-The chart's own objects are checked without a cluster: `TestBuildObjects`, `TestBuildOffRendersNothing` and
-`TestBuildRejections` (`charts/build_test.go`). `TestBuildAdmission` in the same file reads the text of the
-admission rules; it does not ask a cluster. The gateway's refusals are unit tests
-(`internal/orchestration/build_test.go`), and `drydock-patch` has its own (`images/images_test.go`).
+Without a cluster, `charts/build_test.go` checks what the chart renders and refuses,
+`internal/orchestration/build_test.go` the gateway's refusals, and `images/images_test.go` `drydock-patch`.
 
 Not verified:
 
-- The chart's objects and admission rules together with the gateway on a cluster.
 - The `bedrock` and `anthropic` profiles with a build agent.
 - The steps and commands on this page, run as written. `drydock-patch-fetch` has its own tests
   (`cmd/drydock-patch-fetch` and `internal/patch`), against a stand-in for the gateway.
