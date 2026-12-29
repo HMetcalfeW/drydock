@@ -46,7 +46,7 @@ const recorderLib = `record() {
 }
 `
 
-var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws"}
+var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws", "grype"}
 
 var allPlatforms = []string{"darwin-arm64", "linux-amd64", "linux-arm64"}
 
@@ -73,7 +73,7 @@ type fixture struct {
 var hostTools = map[string]bool{
 	"kubectl": true, "helm": true, "kind": true, "kagent": true, "jq": true, "gitleaks": true,
 	"terraform": true, "tflint": true, "docker": true, "shellcheck": true, "golangci-lint": true,
-	"kubeconform": true, "tofu": true, "tflint-ruleset-aws": true,
+	"kubeconform": true, "tofu": true, "tflint-ruleset-aws": true, "grype": true,
 }
 
 var (
@@ -2904,6 +2904,8 @@ func expectedAsset(v map[string]string, tool, plat string) string {
 		return "tofu_" + v["OPENTOFU_VERSION"] + "_" + os + "_" + arch + ".zip"
 	case "tflint-ruleset-aws":
 		return "tflint-ruleset-aws_" + os + "_" + arch + ".zip"
+	case "grype":
+		return "grype_" + v["GRYPE_VERSION"] + "_" + os + "_" + arch + ".tar.gz"
 	case "golangci-lint":
 		return "golangci-lint-" + v["GOLANGCI_LINT_VERSION"] + "-" + plat + ".tar.gz"
 	case "shellcheck":
@@ -2924,7 +2926,7 @@ func expectedMember(v map[string]string, tool, plat string) string {
 		return plat + "/helm"
 	case "gitleaks":
 		return "gitleaks"
-	case "tflint", "tofu", "tflint-ruleset-aws":
+	case "tflint", "tofu", "tflint-ruleset-aws", "grype":
 		return tool
 	case "golangci-lint":
 		return "golangci-lint-" + v["GOLANGCI_LINT_VERSION"] + "-" + plat + "/golangci-lint"
@@ -2954,6 +2956,8 @@ func expectedURL(v map[string]string, tool, plat string) string {
 		return "https://github.com/opentofu/opentofu/releases/download/v" + v["OPENTOFU_VERSION"] + "/" + asset
 	case "tflint-ruleset-aws":
 		return "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v" + v["TFLINT_AWS_RULESET_VERSION"] + "/" + asset
+	case "grype":
+		return "https://github.com/anchore/grype/releases/download/v" + v["GRYPE_VERSION"] + "/" + asset
 	case "golangci-lint":
 		return "https://github.com/golangci/golangci-lint/releases/download/v" + v["GOLANGCI_LINT_VERSION"] + "/" + asset
 	case "shellcheck":
@@ -2996,7 +3000,7 @@ func TestChecksumsFile(t *testing.T) {
 	}
 	sort.Strings(want)
 	sort.Strings(got)
-	assert.Equal(t, want, got, "exactly the 33 assets for eleven tools on three platforms")
+	assert.Equal(t, want, got, "exactly the 36 assets for twelve tools on three platforms")
 	assert.Equal(t, pinnedKagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the digest verified for KAGENT_VERSION")
 }
 
@@ -3084,6 +3088,7 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		"tofu":          "OpenTofu v" + tf.pins["OPENTOFU_VERSION"],
 		// A tflint plugin cannot report a version; tools.sh records one beside it.
 		"tflint-ruleset-aws": "This binary is a plugin",
+		"grype":              "grype " + tf.pins["GRYPE_VERSION"],
 	}
 	var lines []string
 	for _, p := range allPlatforms {
@@ -3148,7 +3153,7 @@ func TestToolsInstall(t *testing.T) {
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
-	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the eleven pinned URLs for this platform")
+	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the twelve pinned URLs for this platform")
 
 	t.Run("second run skips tools at the pinned version", func(t *testing.T) {
 		before := len(tf.urls(t))
@@ -3174,6 +3179,8 @@ var newLintTools = []string{"tflint", "golangci-lint", "shellcheck"}
 
 var awsTools = []string{"tofu", "tflint-ruleset-aws"}
 
+var scanTools = []string{"grype"}
+
 // pinVar names the versions.env key that pins tool when it is not the upper-cased tool name.
 func pinVar(tool string) string {
 	switch tool {
@@ -3192,7 +3199,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 	require.Equal(t, 0, res.code, res.stderr)
 	require.NoFileExists(t, filepath.Join(tf.stubs, "tofu"), "no host tofu is provided")
 
-	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
+	for _, tool := range slices.Concat(newLintTools, awsTools, scanTools) {
 		t.Run(tool+" is installed and verified", func(t *testing.T) {
 			info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
 			require.NoError(t, err)
@@ -3262,7 +3269,7 @@ func TestToolsRulesetStamp(t *testing.T) {
 
 func TestToolsRejectsTamperedLintTool(t *testing.T) {
 	t.Parallel()
-	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
+	for _, tool := range slices.Concat(newLintTools, awsTools, scanTools) {
 		t.Run(tool, func(t *testing.T) {
 			tf := newToolsFixture(t)
 			writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, tool, tf.plat))), "tampered", 0o600)
@@ -3343,7 +3350,7 @@ func TestToolsVerifyAll(t *testing.T) {
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", []string{"--verify-all"})
 	require.Equal(t, 0, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "verified 33 assets")
+	assert.Contains(t, res.stderr, "verified 36 assets")
 	assert.NoDirExists(t, filepath.Join(tf.root, ".bin"), "verify-all installs nothing")
 
 	var want []string

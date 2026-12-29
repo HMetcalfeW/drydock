@@ -15,4 +15,8 @@ FROM ghcr.io/kagent-dev/kagent/golang-adk@sha256:6dbe1c41417233d03f1b69d8ce6dd38
 COPY --from=build /out/snapshot-store /snapshot-store
 USER 65532:65532
 EXPOSE 8080 8443
+LABEL org.opencontainers.image.source="https://github.com/HMetcalfeW/drydock" \
+      org.opencontainers.image.title="snapshot-store" \
+      org.opencontainers.image.description="Short-lived store of one-commit Git snapshots that sandboxed drydock agents clone read-only." \
+      org.opencontainers.image.licenses="Apache-2.0"
 ENTRYPOINT ["/snapshot-store"]

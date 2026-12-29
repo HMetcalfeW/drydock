@@ -77,7 +77,7 @@ test results and calls these `make` targets, and every tool they need is the pin
 local run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (eleven tools)
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools)
 make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
@@ -87,10 +87,14 @@ make image    # docker build for amd64 and arm64
 make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
-The scheduled nightly (cron) runs `static`, `unit`, `hack` and `check`: never `e2e`, never a live profile. When
-one of the first three fails (a run in which one was cancelled and none failed leaves the issue alone), job
-`nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
-comments on it and closes it. The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
+The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
+profile. When `static`, `unit`, `hack` or `image-scan` fails (a run in which one was cancelled and none failed
+leaves the issue alone), job `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and
+the next green nightly comments on it and closes it. The nightly also scans the published images (job
+`image-scan`, `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
+`install/accepted-vulnerabilities.json` does not accept, or an expired acceptance, fails it into the same issue,
+and pull requests, pushes and manual runs never run it.
+The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
 images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
 highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential; git runs with only `PATH` of
@@ -102,8 +106,8 @@ up to date) and 3 when the script could not start (a bad `DRYDOCK_PIN_FETCH_TIME
 lands; each comment names the failing job and step, so a new lint, test or drift failure stays visible there (and
 a failure earlier in `static` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
 a stale pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want
-the answer. A manual `workflow_dispatch` run executes every job, `e2e` included, and never touches the
-issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
+the answer. A manual `workflow_dispatch` run executes every job but `image-scan`, `e2e` included, and never touches
+the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
 days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
 workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
 (or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
@@ -386,7 +390,8 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the files that restate it). If `KAGENT_VERSION`,
+1. Edit `install/versions.env` (and the files that restate it). `BUILDKIT_IMAGE` and `SBOM_SCANNER_IMAGE`
+   each take a new tag and that tag's multi-arch index digest together. If `KAGENT_VERSION`,
    `SUBSTRATE_VERSION` or `AGENTGATEWAY_VERSION` changed, run `hack/drift.sh --update-digests`, which rewrites
    `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), and review its
    diff. A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
@@ -427,8 +432,9 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
    run `make metrics-server` against a cluster. The script stops with "unexpected shape" if the manifest changed
    where it is edited.
-7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
-   version comment.
+7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` and `release-images.yml` stay pinned by full commit
+   SHA with a version comment. `hack/release_images_test.go` repeats the pins of `release-images.yml`, whose actions
+   run with the right to publish and sign: check that the new SHA is the tag's, then change it there too.
 
 ## No secrets
 
