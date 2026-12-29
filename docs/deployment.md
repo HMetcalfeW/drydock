@@ -124,9 +124,12 @@ models:
 - To drop a model, delete its lines under `models` and `modelIds`. No agent may still use it.
 - A decision model takes the same keys with `api: decisions`, and `orchestration.decisionModel` names it.
   Leave both out and no decision model is served under `openrouter`.
-- Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
-  `snapshotImage`, `allowedSubjects` or anything under `subscription`. `make orchestration` and
-  `make subscription-image` write those on kind (for another cluster, see
+- On kind, do not set `mock.image`, `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`,
+  `filterImage`, `snapshotImage`, `allowedSubjects` or anything under `subscription`. The default
+  `mock.image` is right there, and `make orchestration` and `make subscription-image` write the others.
+  On another cluster (`DRYDOCK_PLATFORM=existing` or `disposable`), set each of `mock.image`,
+  `filterImage` and `snapshotImage` that the release runs,
+  [pinned by digest](../images/README.md#images-on-another-cluster) (see also
   [Local folders](local-folders.md#on-an-existing-cluster)). Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
   [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run), the
   [limits of workspace runs](#limits-of-workspace-runs-and-results) and

@@ -93,6 +93,12 @@ func TestProfileOffKindImages(t *testing.T) {
 	}
 	const carriedTag = `{"orchestration":{"enabled":true,"hostname":"orchestration.test","tlsSecretRef":"orchestration-tls",` +
 		`"filterImage":"` + filterTag + `","allowedSubjects":["system:serviceaccount:kagent:caller"]}}`
+	// The carried filter image is pinned here, so the carried snapshot image is what is refused.
+	carriedStoreTag := `{"orchestration":{"enabled":true,"hostname":"orchestration.test","tlsSecretRef":"orchestration-tls",` +
+		`"filterImage":"` + pinned("orchestration-filter") + `","snapshotImage":"` + storeTag + `",` +
+		`"allowedSubjects":["system:serviceaccount:kagent:caller"]}}`
+	// A tag beside the digest is only a label: the digest says which image runs.
+	tagged := func(name string) string { return "registry.test:5000/drydock/" + name + ":v1.2.3@sha256:" + digest }
 
 	cases := []struct {
 		name, platform, selection, deployment string
@@ -109,12 +115,14 @@ func TestProfileOffKindImages(t *testing.T) {
 		{name: "existing with a tagged filter image and no mock model", platform: "existing", selection: "anthropic", deployment: orchestration(true, filterTag, ""), refused: "orchestration.filterImage"},
 		{name: "existing with a tagged filter image the release carries", platform: "existing", selection: "mock", deployment: mockImage, release: carriedTag, refused: "orchestration.filterImage"},
 		{name: "existing with a tagged snapshot image", platform: "existing", selection: "mock", deployment: mockImage + orchestration(true, pinned("orchestration-filter"), storeTag), refused: "orchestration.snapshotImage"},
+		{name: "existing with a tagged snapshot image the release carries", platform: "existing", selection: "mock", deployment: mockImage, release: carriedStoreTag, refused: "orchestration.snapshotImage"},
 
 		{name: "disposable with a digest", platform: "disposable", selection: "mock", deployment: mockImage},
 		{name: "existing with a digest", platform: "existing", selection: "mock", deployment: mockImage},
 		{name: "existing with a mock model and a digest under a selection that reads a key", platform: "existing", selection: "anthropic", deployment: mockModel + mockImage},
 		{name: "existing with no model on the mock", platform: "existing", selection: "anthropic", deployment: "providers: {}\n"},
 		{name: "existing with every image pinned", platform: "existing", selection: "mock", deployment: mockImage + orchestration(true, pinned("orchestration-filter"), pinned("snapshot-store"))},
+		{name: "existing with a tag and a digest on every image", platform: "existing", selection: "mock", deployment: "mock:\n  image: " + tagged("mock-llm") + "\n" + orchestration(true, tagged("orchestration-filter"), tagged("snapshot-store"))},
 		{name: "existing with no snapshot store", platform: "existing", selection: "mock", deployment: mockImage + orchestration(true, pinned("orchestration-filter"), "")},
 		{name: "existing with tags that orchestration off never runs", platform: "existing", selection: "mock", deployment: mockImage + orchestration(false, filterTag, storeTag)},
 		{name: "kind with the default mock image", platform: "kind", selection: "mock", deployment: "providers: {}\n"},

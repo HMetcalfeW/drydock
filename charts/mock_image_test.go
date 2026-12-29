@@ -1,6 +1,10 @@
 package charts_test
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,6 +70,7 @@ func TestMockImage(t *testing.T) {
 		{"a commit tag", "mock:\n  image: ghcr.io/example/mock-llm:sha-abc\n", "/mock/image", `"ghcr.io/example/mock-llm:sha-abc"`},
 		{"a digest of 63 characters", "mock:\n  image: ghcr.io/example/mock-llm@sha256:" + digest[:63] + "\n", "/mock/image", digest[:63]},
 		{"an uppercase digest", "mock:\n  image: ghcr.io/example/mock-llm@sha256:" + strings.ToUpper(digest) + "\n", "/mock/image", strings.ToUpper(digest)},
+		{"an uppercase repository", "mock:\n  image: ghcr.io/Example/mock-llm@sha256:" + digest + "\n", "/mock/image", "Example/mock-llm@sha256:"},
 		{"a reference with a space", "mock:\n  image: \"ghcr.io/example/mock llm@sha256:" + digest + "\"\n", "/mock/image", "mock llm@sha256:"},
 		{"the empty string", "mock:\n  image: \"\"\n", "/mock/image", `""`},
 		{"a number", "mock:\n  image: 5\n", "/mock/image", `"5"`},
@@ -89,6 +94,17 @@ func TestMockImage(t *testing.T) {
 			assert.Contains(t, res.stderr, "must be drydock/mock-llm:dev or a reference pinned by sha256 digest")
 		})
 	}
+
+	// The template restates the schema's rule for a render that skips the schema, so both hold one pattern.
+	t.Run("the template's pattern is the schema's", func(t *testing.T) {
+		t.Parallel()
+		pattern, ok := at(t, loadSchema(t), "properties", "mock", "properties", "image", "pattern").(string)
+		require.True(t, ok)
+		helpers, err := os.ReadFile(filepath.Join(chartDir, "templates", "_helpers.tpl"))
+		require.NoError(t, err)
+		calls := regexp.MustCompile(`regexMatch ".*" \$image`).FindAllString(string(helpers), -1)
+		assert.Contains(t, calls, "regexMatch "+strconv.Quote(pattern)+" $image")
+	})
 
 	t.Run("the schema refuses an unknown key", func(t *testing.T) {
 		t.Parallel()

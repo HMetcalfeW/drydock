@@ -267,7 +267,7 @@ inference/gateway.yaml, which always renders.
 {{- /* The schema's image rule for the mock again, only while the mock is served. */ -}}
 {{- if eq (include "drydock.usesMock" .) "true" -}}
 {{- $image := include "drydock.mockImage" . -}}
-{{- if not (or (eq $image "drydock/mock-llm:dev") (regexMatch "^[^\\s@]+@sha256:[a-f0-9]{64}$" $image)) -}}
+{{- if not (regexMatch "^(drydock/mock-llm:dev|[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64})$" $image) -}}
 {{- fail (printf "mock.image: %q must be drydock/mock-llm:dev or a reference pinned by sha256 digest" $image) -}}
 {{- end -}}
 {{- end -}}
