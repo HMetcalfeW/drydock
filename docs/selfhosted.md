@@ -192,7 +192,8 @@ public address, and it does not claim that nothing leaves your network:
 |---|---|
 | The decision model. `suggest_agent`, and `prepare_invoke` with no agent, send the message text to its provider | [Turn it off](#keep-every-model-call-on-your-server), or use `mock`, whose decision model stays in the cluster |
 | Agents still bound to a hosted model | Use `mock`, where the script refuses them |
-| Every agent's sandbox may connect to `https://api.openai.com`, which kagent 1.1.1 adds. drydock sends nothing there, but a program in a sandbox could | Block it at your firewall. See [where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect) |
+| Every agent's sandbox, a [build agent's](build-agent.md) and the subscription agent's excepted, may connect to `https://api.openai.com`, which kagent 1.1.1 adds. drydock sends nothing there, but a program in a sandbox could | Block it at your firewall. See [where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect) |
+| A [build agent](build-agent.md). It takes no model of yours, and its sandbox reaches the hosts in `build.egressOrigins` | Leave build agents off, which is the default |
 | GitHub: a run on a repository clones it and looks it up | Needed for repository runs |
 | The model server: cloud models, usage data, a proxy that forwards | Turn them off (step 1), and put a firewall on the server |
 | [Subscription mode](subscription.md) | Leave it off. It sends to Anthropic |

@@ -121,6 +121,7 @@ and sends it only when you run it again with `--send`.
 | `docs-check` \* | comparing a repository's documentation with its code | yes | [Checking agents](docs/check-agents.md) |
 | `finding-check` | checking another agent's security findings against the repository, on Claude Opus 5.6 | yes | [Check the findings](docs/security-audit.md#check-the-findings-with-a-second-model) |
 | `triage` | recommending how to classify a GitHub issue | no | [Issue triage](docs/ticket-triage.md) |
+| `build` | changing code and returning a patch that you apply; it has a shell and is off until you turn it on | yes, a public one only | [Build agents](docs/build-agent.md) |
 
 Check what they report: they advise, and a person decides. Some have never run on a live model, as their guides say.
 
@@ -152,8 +153,9 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
 
 - **Who can call it.** Every call needs a short-lived token, which the clients fetch for you. drydock opens no port to
   your network, only a forward on this machine. Anyone who can run commands under your account can use it.
-- **What an agent can do.** The agents in the table above are offered no shell; subscription mode's agent has one. A
-  sandbox can connect to a few addresses, one of which drydock does not need. Tests cover only part of that.
+- **What an agent can do.** The agents in the table above are offered no shell, except `build`; subscription mode's
+  agent has one too. A sandbox can connect to a few addresses, one of which drydock does not need; a build agent's
+  can connect to more. Tests cover only part of that.
 - **Where your data goes.** With a live profile, prompts and the code an agent reads go to the model provider. With a
   model server that you run, they go to it, but [not only to it](docs/selfhosted.md#what-leaves-your-network). A key
   sits in a Kubernetes Secret that a cluster administrator can read.

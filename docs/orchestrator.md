@@ -443,22 +443,27 @@ runs the request on a per-request Agent, built for that repository and commit. N
 For some agents a repository run can also [choose a reasoning effort](#choose-the-reasoning-effort).
 
 A workspace can also be a folder on your computer: `drydock-snapshot` uploads it and prints the `workspace` to
-pass ([Local folders](local-folders.md)).
+pass ([Local folders](local-folders.md)). A [build agent](build-agent.md) takes no folder.
 
 #### What can take a workspace
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents`. Every declared agent is callable
   ([Admit it](deployment.md#admit-it)). Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
-  `general-fast`, `general-deep`, `docs-check` and `finding-check` set it. `security-review`, `security-verify`, `review`,
+  `general-fast`, `general-deep`, `docs-check`, `finding-check` and [`build`](build-agent.md), which is off until
+  you turn it on, set it. `security-review`, `security-verify`, `review`,
   `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
   one only when you set `workspace: true` on it.** The chart gives the filter these names in
   `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other
   agent is refused (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
   `provider` for every allowed agent that the release declares, with or without the key.
-- **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
+- **The harness.** The per-request Agent runs on `kagent-default`: no shell, no memory. The one exception is a
+  [build agent](build-agent.md), declared with `harness: build` while `build.enabled` is on: its runs have a
+  shell, run the repository's code and can connect to more places. It builds nothing without a `workspace`: a
+  call without one is `permission_denied`.
 - **The repository.** On `github.com`, a public one or a private one that the operator listed
   ([Private repositories](private-repos.md)); or a snapshot of a folder that you uploaded to the gateway
-  ([Local folders](local-folders.md)). There is no setting for another host.
+  ([Local folders](local-folders.md)). There is no setting for another host. A build agent takes a public
+  repository only.
 - **Its size.** The files of the commit must be within `orchestration.maxRepositoryMiB`, 250 MiB by default
   (see [The size limit](#the-size-limit)). A listed private repository is not checked.
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
@@ -1011,7 +1016,7 @@ cluster's own message.
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
 | `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a `ref` for a [listed private repository](private-repos.md), a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes. For a [snapshot of a folder](local-folders.md), also a `ref`, or a `commit` that is not the last segment of its URL | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | No agent got the message, nothing was created and no `message_id` was minted. The decision model was asked, so its provider may have the message | name the agent from the candidates in the error text, or rephrase the request |
-| `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
+| `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create. For a [build agent](build-agent.md#errors): no `workspace`, an uploaded folder or a listed private repository | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
