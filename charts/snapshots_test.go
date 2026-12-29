@@ -143,8 +143,8 @@ template:
           timeoutSeconds: 1
           failureThreshold: 2
         resources:
-          requests: {cpu: 10m, memory: 32Mi}
-          limits: {memory: 1024Mi}
+          requests: {cpu: 10m, memory: 32Mi, ephemeral-storage: 64Mi}
+          limits: {memory: 1024Mi, ephemeral-storage: 1594Mi}
         volumeMounts:
           - {name: snapshots, mountPath: /var/lib/drydock-snapshots}
           - {name: tls, mountPath: /run/servicedns.podcert.ate.dev, readOnly: true}
