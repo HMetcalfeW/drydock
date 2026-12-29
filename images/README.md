@@ -85,7 +85,8 @@ The image is built locally and is not published.
 
 - **`drydock-patch`.** Run in a git work tree, it stages every change that git does not ignore and prints
   them on stdout as one patch against `HEAD`, framed with the base commit, the length in bytes and the
-  sha256. It refuses a patch over 64 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512).
+  sha256. It refuses a patch over 24 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces
+  a command's output of about 30 KB or more with a short preview, so a larger patch may not arrive whole.
 - **Built by.** `make build-image` runs `hack/build-image.sh`. It builds the image for the Docker server's
   architecture, pushes it to the local registry on the kind network and prints its reference by digest.
 - **Based on.** The same Claude harness image as `claude-subscription`, with the toolchain copied from

@@ -2,7 +2,9 @@
 # drydock-patch: prints the changes in a git work tree, against HEAD, as one framed patch on stdout, so
 # that the patch can be copied out of a sandbox and checked. Run it anywhere in the work tree. It stages
 # everything with git add -A (ignored files stay out) and changes nothing else in the work tree. It reads
-# one setting, DRYDOCK_MAX_PATCH_KIB: the size limit of the patch in KiB, from 4 to 512, 64 when unset.
+# one setting, DRYDOCK_MAX_PATCH_KIB: the size limit of the patch in KiB, from 4 to 512, 24 when unset.
+# Claude Code hands on a command's output of about 30 KB or more as a short preview, so a patch over the
+# default may not leave the sandbox whole.
 #
 # On success stdout is exactly
 #
@@ -24,7 +26,7 @@ refuse() {
   exit "$1"
 }
 
-max_kib=${DRYDOCK_MAX_PATCH_KIB-64}
+max_kib=${DRYDOCK_MAX_PATCH_KIB-24}
 case $max_kib in
   [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) ;;
   *) max_kib=0 ;;
@@ -69,7 +71,7 @@ diff_index >/dev/null
 bytes=$(($(diff_index | wc -c)))
 [ "$bytes" -gt 0 ] || refuse 3 "no changes to report"
 [ "$bytes" -le $((max_kib * 1024)) ] ||
-  refuse 4 "the patch is $bytes bytes, over the limit of $max_kib KiB (build.maxPatchKiB)"
+  refuse 4 "the patch is $bytes bytes, over the limit of $max_kib KiB (DRYDOCK_MAX_PATCH_KIB)"
 sum=$(diff_index | sha256 | cut -d ' ' -f 1)
 
 printf '%s\n' '-----BEGIN DRYDOCK PATCH-----' "base $base" "bytes $bytes" "sha256 $sum" ''

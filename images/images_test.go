@@ -487,8 +487,8 @@ func TestBuildAgentPatchLimit(t *testing.T) {
 	}{
 		{name: "the smallest limit, met exactly", limit: "4", kib: 4, size: 4 * 1024},
 		{name: "the smallest limit, one byte over", limit: "4", kib: 4, size: 4*1024 + 1, over: true},
-		{name: "the default, met exactly", kib: 64, size: 64 * 1024},
-		{name: "the default, one byte over", kib: 64, size: 64*1024 + 1, over: true},
+		{name: "the default, met exactly", kib: 24, size: 24 * 1024},
+		{name: "the default, one byte over", kib: 24, size: 24*1024 + 1, over: true},
 		{name: "the largest limit, met exactly", limit: "512", kib: 512, size: 512 * 1024},
 		{name: "the largest limit, one byte over", limit: "512", kib: 512, size: 512*1024 + 1, over: true},
 	} {
@@ -504,7 +504,7 @@ func TestBuildAgentPatchLimit(t *testing.T) {
 				assert.Equal(t, 4, res.code, res.stderr)
 				assert.Empty(t, res.stdout)
 				assert.Equal(t, "drydock-patch: the patch is "+strconv.Itoa(tc.size)+" bytes, over the limit of "+
-					strconv.Itoa(tc.kib)+" KiB (build.maxPatchKiB)\n", res.stderr)
+					strconv.Itoa(tc.kib)+" KiB (DRYDOCK_MAX_PATCH_KIB)\n", res.stderr)
 				return
 			}
 			require.Equal(t, 0, res.code, res.stderr)

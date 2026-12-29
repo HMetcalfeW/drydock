@@ -75,7 +75,7 @@ var (
 		{"GOPATH", "/data/go"},
 		{"GOCACHE", "/data/go-cache"},
 		{"GOMODCACHE", "/data/go/pkg/mod"},
-		{"DRYDOCK_MAX_PATCH_KIB", "64"},
+		{"DRYDOCK_MAX_PATCH_KIB", "24"},
 		{"BASH_MAX_OUTPUT_LENGTH", "150000"},
 		{"BASH_DEFAULT_TIMEOUT_MS", "1200000"},
 		{"BASH_MAX_TIMEOUT_MS", "1200000"},
@@ -958,11 +958,15 @@ func TestBuildHarnessProof(t *testing.T) {
 
 	t.Run("patch sizes at the default limit", func(t *testing.T) {
 		turn := p.script(t, buildTurnBudget, nil, []mockScriptStep{
-			buildSizeStep(30, ""), buildSizeStep(62, ""), buildSizeStep(70, ""),
+			buildSizeStep(8, ""), buildSizeStep(22, ""), buildSizeStep(26, ""),
 			buildBash("cd " + buildCheckout + ` && rm -rf big hello; drydock-patch; echo "rc=$?"`),
 		})
 		require.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State)
-		sizes(t, turn, 30, 62)
+		sizes(t, turn, 8, 22)
+		for _, i := range []int{1, 2} {
+			_, _, err := buildPatch(turn.results[i].text)
+			require.NoError(t, err, "a patch within the default limit comes back whole")
+		}
 		assert.Contains(t, turn.results[3].text, "rc=4", "a patch over the limit is refused")
 		assert.NotContains(t, turn.results[3].text, "BEGIN DRYDOCK PATCH")
 		assert.Contains(t, turn.results[4].text, "rc=3", "no change is refused")
@@ -970,10 +974,10 @@ func TestBuildHarnessProof(t *testing.T) {
 
 	t.Run("patch sizes over the default limit", func(t *testing.T) {
 		turn := p.script(t, buildTurnBudget, nil, []mockScriptStep{
-			buildSizeStep(96, "DRYDOCK_MAX_PATCH_KIB=512 "), buildSizeStep(140, "DRYDOCK_MAX_PATCH_KIB=512 "),
-			buildSizeStep(240, "DRYDOCK_MAX_PATCH_KIB=512 "),
+			buildSizeStep(26, "DRYDOCK_MAX_PATCH_KIB=512 "), buildSizeStep(28, "DRYDOCK_MAX_PATCH_KIB=512 "),
+			buildSizeStep(62, "DRYDOCK_MAX_PATCH_KIB=512 "),
 		})
-		sizes(t, turn, 96, 140, 240)
+		sizes(t, turn, 26, 28, 62)
 	})
 
 	t.Run("files and memory", func(t *testing.T) {
