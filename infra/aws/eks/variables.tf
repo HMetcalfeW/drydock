@@ -19,9 +19,9 @@ variable "region" {
 }
 
 variable "cluster_name" {
-  description = "The cluster's name. Every named resource carries it, so that two clusters and everything else in the account stay apart."
+  description = "The cluster's name. Every named resource carries it, so that two clusters and everything else in the account stay apart. Not drydock-*: the Bedrock module's provisioner policy (docs/aws-bootstrap.md) covers roles of that name."
   type        = string
-  default     = "drydock-eks"
+  default     = "eks-drydock"
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{2,24}$", var.cluster_name))

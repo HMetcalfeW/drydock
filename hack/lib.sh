@@ -366,7 +366,7 @@ bedrock_account() {
 # eks_tfvars: sets EKS_ACCOUNT, EKS_REGION and EKS_CLUSTER from aws_account_id, region and cluster_name in the
 # private tfvars of the EKS module (<your home directory>/.config/drydock/eks.tfvars, docs/eks.md), with the checks
 # of bedrock_account on the directory and the file. The file is read as data: the account and the region exactly
-# once, the cluster name at most once (default drydock-eks), each a quoted value of the form infra/aws/eks accepts.
+# once, the cluster name at most once (default eks-drydock), each a quoted value of the form infra/aws/eks accepts.
 # Every line that assigns one of the three counts, so a cluster name that is not of that form is refused and never
 # replaced by the default. No message prints a value.
 EKS_ACCOUNT=""
@@ -398,7 +398,7 @@ eks_tfvars() {
       cluster_name) cluster="$value" clusters=$((clusters + 1)) ;;
     esac
   done <"$file"
-  [ "$clusters" -ne 0 ] || cluster=drydock-eks
+  [ "$clusters" -ne 0 ] || cluster=eks-drydock
   { [ "$accounts" -eq 1 ] && [[ "$account" =~ $account_re ]]; } ||
     refuse_bedrock "$file must hold exactly one line aws_account_id = \"<12 digits>\"; see docs/eks.md"
   { [ "$regions" -eq 1 ] && [[ "$region" =~ $region_re ]]; } ||

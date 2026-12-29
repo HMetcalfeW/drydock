@@ -26,9 +26,10 @@ Checked without an AWS account:
 **Not checked:**
 
 - Nobody has applied the module to a real AWS account, and `make eks-scan` has not run against one.
-- The two IAM policies below have never been used. They were written from the module's resources and from
-  general knowledge of IAM. The first real apply is their first real use. Expect an `AccessDenied` or two, and
-  read each one before you widen anything.
+- The two IAM policies below have never been used. They were written from the module's resources, and their actions,
+  resources and conditions were compared with AWS's service authorization reference. The first real apply is their
+  first real use. Expect an `AccessDenied` or two, and read each one before you widen anything. The likeliest is
+  `ec2:RunInstances` when EKS makes a node group: AWS does not document what that check asks for.
 - No script has signed in to a real cluster.
 - `make eks-setup`, `make install`, `make gateway` and `make profile` have not run on EKS. So it is not known
   that the pods start, that volumes are made, or that the network blocks what a NetworkPolicy forbids.
@@ -46,7 +47,7 @@ Checked without an AWS account:
 - The add-ons for pod networking, DNS, kube-proxy, Pod Identity and EBS volumes, and a CloudWatch log group for
   the control plane's logs.
 
-The default cluster name is `drydock-eks`. The module's settings and their limits are in
+The default cluster name is `eks-drydock`. The module's settings and their limits are in
 [`variables.tf`](../infra/aws/eks/variables.tf).
 
 ## What you need
@@ -99,7 +100,7 @@ See [Remove everything](#remove-everything).
 ## Make the two IAM policies
 
 An administrator does this once, by hand. In both policies replace `<account-id>`, `<region>` and
-`<cluster-name>` (`drydock-eks` unless you change it). Do not save the filled-in copies in the repository.
+`<cluster-name>` (`eks-drydock` unless you change it). Do not save the filled-in copies in the repository.
 Neither policy has been used yet: the first real apply is their first real use.
 
 1. **The boundary.** Make a customer managed policy named `DrydockEksBoundary`. The module cannot make a role
@@ -112,16 +113,15 @@ This page calls the sign-in role `drydock-provisioner`, as `eks.tfvars.example` 
 
 Read both before you make them. Two things matter:
 
-- The provisioner policy may change every IAM role named `<cluster-name>-*`, including who may assume it. So
-  whoever holds the policy can make themselves the cluster's administrator. Do not choose a cluster name that
-  is a prefix of other people's role names.
+- The provisioner policy may change every IAM role that is named `<cluster-name>-*` and is under the boundary,
+  including who may assume it. So whoever holds the policy can make themselves the cluster's administrator. It
+  cannot change a role that has no such boundary, or give it one.
 - Do not give your sign-in role a name that starts with the cluster name and a hyphen: the policy would let it
   change itself. If it is not named `drydock-provisioner`, add its ARN to the last statement.
 
-If the account also has the [Bedrock setup](aws-bootstrap.md) of drydock: its `DrydockProvisioner` policy covers
-every role named `drydock-*`, so it covers the roles of a cluster named `drydock-eks` too. Its holder can change
-who may assume them, the operator role included, and replace their boundary with the Bedrock one. To keep the
-two apart, choose a cluster name that does not start with `drydock-`.
+Do not choose a cluster name that starts with `drydock-` if the account also has the [Bedrock setup](aws-bootstrap.md)
+of drydock. Its `DrydockProvisioner` policy covers every role named `drydock-*`, so its holder could change who may
+assume the cluster's roles, the operator role included.
 
 ### The provisioner (`DrydockEksProvisioner`)
 
@@ -182,14 +182,23 @@ cluster's operator and caller roles.
      "Resource": ["arn:aws:ec2:<region>:<account-id>:instance/*",
                   "arn:aws:ec2:<region>:<account-id>:volume/*",
                   "arn:aws:ec2:<region>:<account-id>:network-interface/*",
-                  "arn:aws:ec2:<region>:<account-id>:security-group/*",
-                  "arn:aws:ec2:<region>:<account-id>:subnet/*",
                   "arn:aws:ec2:<region>::image/*",
                   "arn:aws:ec2:<region>::snapshot/*"],
      "Condition": {"ArnLike": {"ec2:LaunchTemplate":
        "arn:aws:ec2:<region>:<account-id>:launch-template/*"}}},
+    {"Sid": "NodeGroupLaunchGroup", "Effect": "Allow", "Action": "ec2:RunInstances",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:security-group/*",
+     "Condition": {"StringEquals": {"aws:ResourceTag/aws:eks:cluster-name": "<cluster-name>"},
+                   "ArnLike": {"ec2:LaunchTemplate":
+                     "arn:aws:ec2:<region>:<account-id>:launch-template/*"}}},
+    {"Sid": "NeverLaunchFromYourOwnDisks", "Effect": "Deny", "Action": "ec2:RunInstances",
+     "Resource": ["arn:aws:ec2:<region>::image/*", "arn:aws:ec2:<region>::snapshot/*"],
+     "Condition": {"StringEquals": {"ec2:Owner": "<account-id>"}}},
+    {"Sid": "CreateClusterTagged", "Effect": "Allow", "Action": "eks:CreateCluster", "Resource": "*",
+     "Condition": {"StringEquals": {"aws:RequestTag/drydock:cluster": "<cluster-name>",
+                                    "aws:RequestedRegion": "<region>"}}},
     {"Sid": "Cluster", "Effect": "Allow",
-     "Action": ["eks:CreateCluster", "eks:DeleteCluster", "eks:UpdateClusterConfig",
+     "Action": ["eks:DeleteCluster", "eks:UpdateClusterConfig",
                 "eks:UpdateClusterVersion", "eks:DescribeUpdate", "eks:CreateNodegroup",
                 "eks:DescribeNodegroup", "eks:UpdateNodegroupConfig", "eks:UpdateNodegroupVersion",
                 "eks:DeleteNodegroup", "eks:CreateAddon", "eks:DescribeAddon", "eks:UpdateAddon",
@@ -221,12 +230,11 @@ cluster's operator and caller roles.
     {"Sid": "Roles", "Effect": "Allow",
      "Action": ["iam:GetRole", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
                 "iam:ListInstanceProfilesForRole", "iam:ListRoleTags", "iam:GetRolePolicy",
-                "iam:UpdateRole", "iam:UpdateAssumeRolePolicy", "iam:TagRole", "iam:UntagRole",
-                "iam:DeleteRole"],
+                "iam:TagRole", "iam:UntagRole"],
      "Resource": "arn:aws:iam::<account-id>:role/<cluster-name>-*"},
     {"Sid": "RolesOnlyUnderTheBoundary", "Effect": "Allow",
-     "Action": ["iam:CreateRole", "iam:PutRolePermissionsBoundary", "iam:PutRolePolicy",
-                "iam:DeleteRolePolicy"],
+     "Action": ["iam:CreateRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole",
+                "iam:PutRolePolicy", "iam:DeleteRolePolicy"],
      "Resource": "arn:aws:iam::<account-id>:role/<cluster-name>-*",
      "Condition": {"ArnEquals": {"iam:PermissionsBoundary":
        "arn:aws:iam::<account-id>:policy/DrydockEksBoundary"}}},
@@ -263,26 +271,34 @@ cluster's operator and caller roles.
 }
 ```
 
-Three limits are weaker than they look:
+These limits are weaker than they look:
 
-- The role may put the cluster's tag on any security group of the region, and then remove that group's rules.
-  The new VPC's default group has no tag until the module tags it.
-- With a launch template that carries the cluster's tag, it may start instances from any image, in any subnet
-  and security group of the region. EKS asks for this right when it makes a node group.
+- Whoever holds the policy can do all that the boundary allows: they can write a policy for the operator role and
+  assume it. In the cluster's region that includes changing network interfaces, reading any instance's settings and
+  startup script, and pulling images from any ECR repository.
+- `TagDefaultGroup` lets them put the cluster's tag on any security group of the region, then remove its rules or
+  start an instance in it. It is there because the new VPC's default group has no tag until the module tags it. Delete
+  the statement after the first apply that succeeds, and put it back before you make the cluster again.
+- With a launch template that carries the cluster's tag, they may start instances with settings of their own in the
+  cluster's subnets. EKS asks for this right when it makes a node group. The policy refuses images and snapshots that
+  your own account owns, so such an instance cannot read a copy of your disks.
+- `DetachOurAddress` may let them detach the Elastic IP of another workload in the region.
+- The cluster that they may make must carry the cluster's tag, but IAM cannot hold it to the name.
 - `eks:DescribeCluster` is allowed in every region, for the leftover scan.
 
 ### The boundary (`DrydockEksBoundary`)
 
 A boundary grants nothing. It is the most that the module's five roles can ever do, whatever is attached to
-them. It allows no IAM or STS action, no snapshot and no load balancer: a Service of type LoadBalancer will not
-work.
+them. It allows no IAM or STS action, no snapshot, no copy of a volume and no load balancer: a Service of type
+LoadBalancer will not work.
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {"Sid": "Reads", "Effect": "Allow",
-     "Action": ["ec2:Describe*", "autoscaling:DescribeAutoScalingGroups"],
+     "Action": ["ec2:Describe*", "ec2:GetAwsNetworkPerformanceData",
+                "autoscaling:DescribeAutoScalingGroups"],
      "Resource": "*",
      "Condition": {"StringEquals": {"aws:RequestedRegion": "<region>"}}},
     {"Sid": "NodeAndDriverSignIn", "Effect": "Allow",
@@ -302,6 +318,10 @@ work.
      "Resource": "arn:aws:ec2:<region>:<account-id>:*"},
     {"Sid": "TagPodNetwork", "Effect": "Allow", "Action": ["ec2:CreateTags", "ec2:DeleteTags"],
      "Resource": "arn:aws:ec2:<region>:<account-id>:network-interface/*"},
+    {"Sid": "TagClusterNodes", "Effect": "Allow", "Action": "ec2:CreateTags",
+     "Resource": "arn:aws:ec2:<region>:<account-id>:instance/*",
+     "Condition": {"StringEquals": {"aws:ResourceTag/drydock:cluster": "<cluster-name>"},
+                   "ForAnyValue:StringLike": {"aws:TagKeys": "kubernetes.io/cluster/*"}}},
     {"Sid": "CreateClusterVolumes", "Effect": "Allow", "Action": "ec2:CreateVolume",
      "Resource": "arn:aws:ec2:<region>:<account-id>:volume/*",
      "Condition": {"StringEquals": {"aws:RequestTag/drydock:cluster": "<cluster-name>"}}},
@@ -330,6 +350,8 @@ work.
 | `ec2:DescribeVpcEndpoints`, `ec2:DescribePrefixLists`, `ec2:DescribeInstanceTypes` | The same |
 | `ec2:DescribeLaunchTemplates`, `ec2:DescribeLaunchTemplateVersions` | The same |
 | `ec2:Describe*` (boundary) | A ceiling over the reads of AWS's managed policies, which change. Held to one region |
+| `ec2:GetAwsNetworkPerformanceData` (boundary) | It takes no resource. The volume driver's managed policy has it |
+| `eks:CreateCluster` | It takes no resource. Held to one region and to the cluster's tag |
 | `ecr:GetAuthorizationToken` | It takes no resource |
 
 ## Write eks.tfvars

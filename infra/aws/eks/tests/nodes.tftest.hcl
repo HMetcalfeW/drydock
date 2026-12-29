@@ -57,7 +57,7 @@ run "the_node_groups" {
   }
 
   assert {
-    condition     = aws_eks_node_group.system.node_group_name == "drydock-eks-system" && aws_eks_node_group.worker.node_group_name == "drydock-eks-worker"
+    condition     = aws_eks_node_group.system.node_group_name == "eks-drydock-system" && aws_eks_node_group.worker.node_group_name == "eks-drydock-worker"
     error_message = "the groups are named for the cluster"
   }
 
@@ -107,7 +107,7 @@ run "the_node_groups" {
   }
 
   assert {
-    condition     = aws_iam_role.node.name == "drydock-eks-node" && toset([for a in aws_iam_role_policy_attachment.node : a.policy_arn]) == toset(["arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy", "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly", "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"]) && alltrue([for a in aws_iam_role_policy_attachment.node : a.role == aws_iam_role.node.name])
+    condition     = aws_iam_role.node.name == "eks-drydock-node" && toset([for a in aws_iam_role_policy_attachment.node : a.policy_arn]) == toset(["arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy", "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly", "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"]) && alltrue([for a in aws_iam_role_policy_attachment.node : a.role == aws_iam_role.node.name])
     error_message = "the node role has exactly the three node policies"
   }
 

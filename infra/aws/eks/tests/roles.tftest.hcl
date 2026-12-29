@@ -47,7 +47,7 @@ run "the_roles" {
   }
 
   assert {
-    condition     = join(",", [aws_iam_role.ebs_csi.name, aws_iam_role.operator.name, aws_iam_role.caller.name]) == "drydock-eks-ebs-csi,drydock-eks-operator,drydock-eks-caller"
+    condition     = join(",", [aws_iam_role.ebs_csi.name, aws_iam_role.operator.name, aws_iam_role.caller.name]) == "eks-drydock-ebs-csi,eks-drydock-operator,eks-drydock-caller"
     error_message = "the roles are named for the cluster"
   }
 
@@ -97,7 +97,7 @@ run "the_roles" {
             "aws:RequestTag/kubernetes-namespace"       = "kube-system"
             "aws:RequestTag/kubernetes-service-account" = "ebs-csi-controller-sa"
           }
-          ArnEquals = { "aws:SourceArn" = "arn:aws:eks:us-east-1:111122223333:cluster/drydock-eks" }
+          ArnEquals = { "aws:SourceArn" = "arn:aws:eks:us-east-1:111122223333:cluster/eks-drydock" }
         }
       }]
     }))
@@ -128,7 +128,7 @@ run "the_roles" {
       api_server    = "https://0123456789ABCDEF0123456789ABCDEF.gr7.us-east-1.eks.amazonaws.com"
       api_ca_sha256 = sha256("-----BEGIN CERTIFICATE-----\nc3ludGhldGlj\n-----END CERTIFICATE-----\n")
       eks = {
-        cluster_name               = "drydock-eks"
+        cluster_name               = "eks-drydock"
         region                     = "us-east-1"
         role_arn                   = "arn:aws:iam::111122223333:role/mock-operator"
         aws_profile                = "operator-profile"
@@ -143,7 +143,7 @@ run "the_roles" {
       api_server    = "https://0123456789ABCDEF0123456789ABCDEF.gr7.us-east-1.eks.amazonaws.com"
       api_ca_sha256 = sha256("-----BEGIN CERTIFICATE-----\nc3ludGhldGlj\n-----END CERTIFICATE-----\n")
       eks = {
-        cluster_name               = "drydock-eks"
+        cluster_name               = "eks-drydock"
         region                     = "us-east-1"
         role_arn                   = "arn:aws:iam::111122223333:role/mock-caller"
         aws_profile                = "caller-profile"

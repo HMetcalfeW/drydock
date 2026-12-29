@@ -459,7 +459,7 @@ var eksProvisionerActions = map[string][]string{
 	"aws_cloudwatch_log_group": {"logs:CreateLogGroup", "logs:DescribeLogGroups", "logs:PutRetentionPolicy",
 		"logs:ListTagsForResource", "logs:TagResource", "logs:UntagResource", "logs:DeleteLogGroup"},
 	"aws_iam_role": {"iam:CreateRole", "iam:GetRole", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
-		"iam:ListInstanceProfilesForRole", "iam:PutRolePermissionsBoundary", "iam:UpdateRole",
+		"iam:ListInstanceProfilesForRole", "iam:UpdateRole",
 		"iam:UpdateAssumeRolePolicy", "iam:TagRole", "iam:UntagRole", "iam:DeleteRole", "iam:PassRole"},
 	"aws_iam_role_policy_attachment": {"iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:ListAttachedRolePolicies"},
 	"aws_iam_role_policy":            {"iam:PutRolePolicy", "iam:GetRolePolicy", "iam:DeleteRolePolicy", "iam:ListRolePolicies"},
@@ -736,7 +736,12 @@ func TestEKSPolicies(t *testing.T) {
 		p := eksPolicy(t, eksProvisionerPolicy)
 		boundary := []string{"arn:aws:iam::<account-id>:policy/" + eksBoundaryPolicy}
 		assert.Contains(t, eksSource(t), `default     = "`+eksBoundaryPolicy+`"`, "the module's default name")
-		for _, action := range []string{"iam:CreateRole", "iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"} {
+		// With this one the holder could put a role that is not theirs under the boundary, and then change it.
+		assert.Empty(t, p.allowing("iam:PutRolePermissionsBoundary"))
+		for _, action := range []string{
+			"iam:CreateRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole",
+			"iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+		} {
 			statements := p.allowing(action)
 			require.NotEmpty(t, statements, action)
 			for _, s := range statements {
@@ -753,6 +758,42 @@ func TestEKSPolicies(t *testing.T) {
 				assert.Equal(t, slices.Compact(managed), got, "%s in %s", action, s.Sid)
 			}
 		}
+	})
+
+	t.Run("starts instances in the cluster's network only, and never from the account's own disks", func(t *testing.T) {
+		t.Parallel()
+		p := eksPolicy(t, eksProvisionerPolicy)
+		require.NotEmpty(t, p.allowing("ec2:RunInstances"))
+		for _, s := range p.allowing("ec2:RunInstances") {
+			for _, r := range s.Resource {
+				if strings.HasSuffix(r, ":subnet/*") || strings.HasSuffix(r, ":security-group/*") || strings.HasSuffix(r, ":*") {
+					ours := append(s.condition("StringEquals", "aws:ResourceTag/drydock:cluster"),
+						s.condition("StringEquals", "aws:ResourceTag/aws:eks:cluster-name")...)
+					assert.Equal(t, []string{"<cluster-name>"}, ours, "%s: %s", s.Sid, r)
+				} else {
+					assert.NotEmpty(t, s.condition("ArnLike", "ec2:LaunchTemplate"), "%s: %s", s.Sid, r)
+				}
+			}
+		}
+		var denied []string
+		for _, s := range p.Statement {
+			if s.Effect == "Deny" && slices.Contains(s.Action, "ec2:RunInstances") {
+				assert.Equal(t, map[string]map[string]iamStrings{"StringEquals": {"ec2:Owner": {"<account-id>"}}}, s.Condition, s.Sid)
+				denied = append(denied, s.Resource...)
+			}
+		}
+		assert.ElementsMatch(t, []string{"arn:aws:ec2:<region>::image/*", "arn:aws:ec2:<region>::snapshot/*"}, denied)
+	})
+
+	t.Run("makes a cluster only with its tag and in its region, on a resource of *", func(t *testing.T) {
+		t.Parallel()
+		// eks:CreateCluster takes no resource, so a statement that names the cluster might never match it.
+		statements := eksPolicy(t, eksProvisionerPolicy).allowing("eks:CreateCluster")
+		require.Len(t, statements, 1)
+		assert.Equal(t, iamStrings{"*"}, statements[0].Resource)
+		assert.Equal(t, map[string]map[string]iamStrings{"StringEquals": {
+			"aws:RequestTag/drydock:cluster": {"<cluster-name>"}, "aws:RequestedRegion": {"<region>"},
+		}}, statements[0].Condition)
 	})
 
 	t.Run("passes the service roles to their services and assumes the two roles of people", func(t *testing.T) {

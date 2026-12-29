@@ -44,7 +44,7 @@ run "access_is_by_entry_only" {
 
 run "the_cluster" {
   assert {
-    condition     = aws_eks_cluster.main.name == "drydock-eks" && aws_eks_cluster.main.version == "1.37"
+    condition     = aws_eks_cluster.main.name == "eks-drydock" && aws_eks_cluster.main.version == "1.37"
     error_message = "the cluster has the default name and Kubernetes version"
   }
 
@@ -71,7 +71,7 @@ run "the_cluster" {
 
 run "the_log_group" {
   assert {
-    condition     = aws_cloudwatch_log_group.cluster.name == "/aws/eks/drydock-eks/cluster" && aws_cloudwatch_log_group.cluster.retention_in_days == 7
+    condition     = aws_cloudwatch_log_group.cluster.name == "/aws/eks/eks-drydock/cluster" && aws_cloudwatch_log_group.cluster.retention_in_days == 7
     error_message = "the control plane logs to the group EKS names, kept for 7 days"
   }
 
@@ -83,7 +83,7 @@ run "the_log_group" {
 
 run "the_cluster_role" {
   assert {
-    condition     = aws_iam_role.cluster.name == "drydock-eks-cluster"
+    condition     = aws_iam_role.cluster.name == "eks-drydock-cluster"
     error_message = "the role is named for the cluster"
   }
 

@@ -33,7 +33,7 @@ const (
 	eksScanTfvars = "# placeholders only\naws_account_id = \"" + wsAccount + "\"\nregion = \"us-east-1\"\n"
 	// The stub names three regions, so a scan makes 7 calls and 8 more a region.
 	eksScanCalls = 7 + 8*3
-	eksScanNone  = "no resources of cluster drydock-eks found in 3 regions\n"
+	eksScanNone  = "no resources of cluster eks-drydock found in 3 regions\n"
 )
 
 // eksRule answers the calls whose arguments, each followed by a space, match the sh pattern match.
@@ -300,7 +300,7 @@ func TestEKSScanReports(t *testing.T) {
 	volume := eksARN("eu-west-1", "volume/vol-0example")
 	eni, sg := eksARN("us-east-1", "network-interface/eni-0example"), eksARN("us-east-1", "security-group/sg-0example")
 	left := func(n string) string {
-		return "cluster drydock-eks has left something behind (lines above: " + n + "; a resource can be on two); nothing was deleted\n"
+		return "cluster eks-drydock has left something behind (lines above: " + n + "; a resource can be on two); nothing was deleted\n"
 	}
 	cases := []struct {
 		name  string
@@ -317,26 +317,26 @@ func TestEKSScanReports(t *testing.T) {
 		{
 			name: "an auto scaling group in one region, which the tagging API never lists",
 			rules: []eksRule{eksAnswer("autoscaling * --region ap-south-1 *",
-				eksJSON(t, "AutoScalingGroups", "AutoScalingGroupName", "eks-drydock-eks-worker-0example"))},
-			want: "found ap-south-1 autoscaling-group eks-drydock-eks-worker-0example\n" + left("1"), code: 1,
+				eksJSON(t, "AutoScalingGroups", "AutoScalingGroupName", "eks-eks-drydock-worker-0example"))},
+			want: "found ap-south-1 autoscaling-group eks-eks-drydock-worker-0example\n" + left("1"), code: 1,
 		},
 		{
 			name: "one of each kind, in a fixed order",
 			rules: []eksRule{
 				eksAnswer("resourcegroupstaggingapi *Key=drydock:cluster,* --region us-east-1 *", eksTagged(t, sg)),
 				eksAnswer("resourcegroupstaggingapi *Key=eks:cluster-name,* --region us-east-1 *", eksTagged(t, sg, eni)),
-				eksAnswer("iam get-role --role-name drydock-eks-operator *", `{"Role":{"RoleName":"drydock-eks-operator"}}`),
-				eksAnswer("eks describe-cluster *--region eu-west-1 *", `{"cluster":{"name":"drydock-eks"}}`),
+				eksAnswer("iam get-role --role-name eks-drydock-operator *", `{"Role":{"RoleName":"eks-drydock-operator"}}`),
+				eksAnswer("eks describe-cluster *--region eu-west-1 *", `{"cluster":{"name":"eks-drydock"}}`),
 				eksAnswer("autoscaling *--region eu-west-1 *", eksJSON(t, "AutoScalingGroups", "AutoScalingGroupName", "eks-b", "eks-a")),
-				eksAnswer("logs *--region ap-south-1 *", eksJSON(t, "logGroups", "logGroupName", "/aws/eks/drydock-eks/cluster")),
+				eksAnswer("logs *--region ap-south-1 *", eksJSON(t, "logGroups", "logGroupName", "/aws/eks/eks-drydock/cluster")),
 			},
-			want: "found ap-south-1 log-group /aws/eks/drydock-eks/cluster\n" +
-				"found eu-west-1 cluster drydock-eks\n" +
+			want: "found ap-south-1 log-group /aws/eks/eks-drydock/cluster\n" +
+				"found eu-west-1 cluster eks-drydock\n" +
 				"found eu-west-1 autoscaling-group eks-a\n" +
 				"found eu-west-1 autoscaling-group eks-b\n" +
 				"found us-east-1 tagged-resource " + eni + "\n" +
 				"found us-east-1 tagged-resource " + sg + "\n" +
-				"found global role drydock-eks-operator\n" + left("7"),
+				"found global role eks-drydock-operator\n" + left("7"),
 			code: 1,
 		},
 	}
@@ -383,7 +383,7 @@ func TestEKSScanNeverReadsAFailureAsNothing(t *testing.T) {
 		{name: "a refusal that quotes the not-found code", rule: eksRule{match: inEU("eks"), rc: 254, err: "\nAn error occurred (AccessDeniedException) when calling the DescribeCluster operation: ResourceNotFoundException is not for you\n"}, service: "eks", zone: eu},
 		{name: "autoscaling is refused", rule: eksRefusal(inEU("autoscaling"), "AccessDenied", "DescribeAutoScalingGroups"), service: "autoscaling", zone: eu},
 		{name: "autoscaling answers no list", rule: eksAnswer(inEU("autoscaling"), `{}`), service: "autoscaling", zone: eu},
-		{name: "iam is refused", rule: eksRefusal("iam get-role --role-name drydock-eks-node *", "AccessDenied", "GetRole"), service: "iam", zone: "global"},
+		{name: "iam is refused", rule: eksRefusal("iam get-role --role-name eks-drydock-node *", "AccessDenied", "GetRole"), service: "iam", zone: "global"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,7 +410,7 @@ func TestEKSScanNeverReadsAFailureAsNothing(t *testing.T) {
 			eksAnswer("resourcegroupstaggingapi *--region us-east-1 *", eksTagged(t, volume)))
 		res := f.eksScan(t)
 		assert.Equal(t, 1, res.code)
-		assert.Equal(t, "found us-east-1 tagged-resource "+volume+"\ncluster drydock-eks has left something behind (lines above: 1; a resource can be on two); nothing was deleted\n", res.stdout)
+		assert.Equal(t, "found us-east-1 tagged-resource "+volume+"\ncluster eks-drydock has left something behind (lines above: 1; a resource can be on two); nothing was deleted\n", res.stdout)
 		assert.Contains(t, res.stderr, "could not read logs in eu-west-1\n")
 		assert.Contains(t, res.stderr, "AccessDeniedException", "what aws said")
 		assert.Contains(t, res.stderr, "error: the scan is incomplete\n")
@@ -533,9 +533,9 @@ func TestEKSScanRefuses(t *testing.T) {
 func TestEKSScanReadsTheClusterName(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ lines, want string }{
-		"no line gives the default": {want: "drydock-eks"},
+		"no line gives the default": {want: "eks-drydock"},
 		"a commented line is not one": {
-			lines: "# cluster_name = \"old-eks\"\n// cluster_name = \"older-eks\"\n", want: "drydock-eks",
+			lines: "# cluster_name = \"old-eks\"\n// cluster_name = \"older-eks\"\n", want: "eks-drydock",
 		},
 		"a line with a comment and a CR":  {lines: "  cluster_name=\"lab-eks\" # the lab\r\n", want: "lab-eks"},
 		"the last line without a newline": {lines: "cluster_name = \"lab-eks\"", want: "lab-eks"},
