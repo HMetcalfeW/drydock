@@ -427,12 +427,53 @@ jobs:
             exit 1
           fi
 
-  # Keeps one open issue while a nightly `static`, `unit` or `hack` job fails: a failure opens it or adds a
-  # comment, the next green nightly comments and closes it. Reads the failing step from the run's jobs
+  # The nightly's scan of the released images (install/published-images.txt) for known vulnerabilities, in a job
+  # of its own: the database alone is over 4 GB and takes minutes to set up. It is no part of `check`, so no
+  # pull request, push or manual run waits for it. The scan step ends before the job does, so that a hung scan
+  # fails and nightly-report sees it: GitHub cancels a job at its limit.
+  image-scan:
+    name: scan the published images
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore tool archives
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
+
+      - name: Tools
+        run: make tools
+
+      - name: Scan the published images
+        timeout-minutes: 25
+        run: make scan-published
+
+  # Keeps one open issue while a nightly `static`, `unit`, `hack` or `image-scan` job fails: a failure opens it
+  # or adds a comment, the next green nightly comments and closes it. Reads the failing step from the run's jobs
   # API, so it needs `actions: read` besides `issues: write`. No checkout, no third-party action.
   nightly-report:
     name: report the nightly result
-    needs: [static, unit, hack]
+    needs: [static, unit, hack, image-scan]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
@@ -450,22 +491,23 @@ jobs:
           STATIC_RESULT: ${{ needs.static.result }}
           UNIT_RESULT: ${{ needs.unit.result }}
           HACK_RESULT: ${{ needs.hack.result }}
+          IMAGE_SCAN_RESULT: ${{ needs.image-scan.result }}
         run: |
           set -euo pipefail
           title='Nightly CI failed on main'
-          # One result from the three jobs, not from `check`, which reports a cancelled job as a failure. A
+          # One result from the four jobs, not from `check`, which reports a cancelled job as a failure. A
           # failed job wins, so that a job stopped beside it does not hide it. A run that was stopped with no
           # failure leaves the issue alone.
-          case " $STATIC_RESULT $UNIT_RESULT $HACK_RESULT " in
+          case " $STATIC_RESULT $UNIT_RESULT $HACK_RESULT $IMAGE_SCAN_RESULT " in
             *' failure '*) CHECK_RESULT=failure ;;
             *' cancelled '*) CHECK_RESULT=cancelled ;;
-            ' success success success ') CHECK_RESULT=success ;;
+            ' success success success success ') CHECK_RESULT=success ;;
             *) CHECK_RESULT=incomplete ;;
           esac
           case "$CHECK_RESULT" in
             failure | success) ;;
             *)
-              echo "check finished as '$CHECK_RESULT' (static '$STATIC_RESULT', unit '$UNIT_RESULT', hack '$HACK_RESULT'); leaving the nightly issue alone"
+              echo "the nightly finished as '$CHECK_RESULT' (static '$STATIC_RESULT', unit '$UNIT_RESULT', hack '$HACK_RESULT', image-scan '$IMAGE_SCAN_RESULT'); leaving the nightly issue alone"
               exit 0
               ;;
           esac
