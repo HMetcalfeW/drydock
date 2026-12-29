@@ -55,13 +55,16 @@ _check_httproute_if_present() {
 # require_mock_models: read-only verification that all active models point exclusively to mock-llm
 # at current generation, zero paid credential Secrets exist, subscription mode is disabled, and any
 # present gateways/routes report current-generation Accepted=True and ResolvedRefs=True.
-# The rule is by provider, never by name: at least one model must exist; a model with provider Custom (a
-# decision model) is safe only by the rule internal/e2eguard applies: spec.custom holds formats and nothing
-# else (backendRef or providerOverride could route somewhere other than baseURL), the formats are exactly
-# Decisions, and baseURL is the mock's own root with /v1 or /api/v1; any other model must be provider OpenAI at
-# exactly the mock URL. internal/e2eguard also takes a Custom model whose one format is Completions at the
-# mock's /v1 (a self-hosted model that stands on the mock). This script refuses that one on purpose: it checks a
-# cluster before the suite installs any such model, so one that is there already was not put there by the suite.
+# The rule is by provider, never by name: at least one model must exist; a model with provider Custom is safe
+# only by a rule internal/e2eguard applies too, in one of two shapes. A decision model: spec.custom holds
+# formats and nothing else (backendRef or providerOverride could route somewhere other than baseURL), the
+# formats are exactly Decisions, and baseURL is the mock's own root with /v1 or /api/v1. The chart's mock model
+# while build.enabled is on: spec.custom is the formats Completions and Messages, in that order, and nothing
+# else, baseURL is exactly the mock URL, and it sets no other spec block and no policy but headers. Any other
+# model must be provider OpenAI at exactly the mock URL. internal/e2eguard also takes a Custom model whose one
+# format is Completions at the mock's /v1 (a self-hosted model that stands on the mock). This script refuses
+# that one on purpose: it checks a cluster before the suite installs any such model, so one that is there
+# already was not put there by the suite. Both guards run internal/e2eguard/testdata/mock_pair.json.
 # shellcheck disable=SC2016 # jq programs, not shell expansions
 require_mock_models() {
   local inference_ns="${INFERENCE_NS:-drydock-inference}"
@@ -78,6 +81,11 @@ require_mock_models() {
       (.spec.custom | type == "object" and (keys == ["formats"]) and
         (.formats | type == "array" and (map(.type) == ["Decisions"]))) and
       (.spec.baseURL == $root + "/v1" or .spec.baseURL == $root + "/api/v1");
+    def mock_pair:
+      .spec.custom == {"formats": [{"type": "Completions"}, {"type": "Messages"}]} and
+      .spec.baseURL == $url and
+      (.spec | keys - ["baseURL", "custom", "match", "parentRefs", "policies", "provider", "visibility"]) == [] and
+      (.spec.policies // {} | keys - ["headers"]) == [];
     type == "object" and
     (.items | type == "array") and
     (.items | length) >= 1 and
@@ -85,7 +93,7 @@ require_mock_models() {
       (.metadata.generation | type == "number" and . >= 1) and
       (.metadata.generation as $gen |
         (if .spec.provider == "Custom"
-         then decisions_only
+         then decisions_only or mock_pair
          else .spec.provider == "OpenAI" and .spec.baseURL == $url end) and
         (.spec.policies.auth == null) and
         (.status.parents | type == "array") and
@@ -97,7 +105,7 @@ require_mock_models() {
       )
     )
   ' >/dev/null ||
-    die "at least one model must exist, and every model must point to the exact mock endpoint (a Custom decision model on the mock's decisions path only) with current-generation Accepted=True and ResolvedRefs=True"
+    die "at least one model must exist, and every model must point to the exact mock endpoint (a Custom model only as a decision model on the mock's decisions path or as the chart's Completions and Messages model) with current-generation Accepted=True and ResolvedRefs=True"
 
   for paid_secret in \
     "$inference_ns/anthropic-api-key" \

@@ -1794,6 +1794,36 @@ func TestClusterCheck(t *testing.T) {
 	}
 }
 
+// TestVerifyMockModelsPair runs the table that internal/e2eguard's TestMockPair runs against the Go guard:
+// the two-format shape of the chart's mock models, then that shape with one part changed.
+func TestVerifyMockModelsPair(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("../internal/e2eguard/testdata/mock_pair.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Name string          `json:"name"`
+		Safe bool            `json:"safe"`
+		Spec json.RawMessage `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	require.NotEmpty(t, cases)
+	const status = `"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}`
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			models := `{"items":[{"metadata":{"name":"m","generation":1},"spec":` + string(tc.Spec) + `,` + status + `}]}`
+			f := verifyMockModelsFixture(t)
+			res := f.run(t, "verify-mock-models.sh", nil, "STUB_MODELS_JSON="+models)
+			if tc.Safe {
+				require.Equal(t, 0, res.code, res.stderr)
+				return
+			}
+			assert.NotEqual(t, 0, res.code, res.stdout)
+			assert.Contains(t, res.stderr, "exact mock endpoint")
+		})
+	}
+}
+
 func TestVerifyMockModels(t *testing.T) {
 	t.Parallel()
 
