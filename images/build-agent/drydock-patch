@@ -6,6 +6,9 @@
 # Claude Code hands on a command's output of about 30 KB or more as a short preview, so a patch over the
 # default may not leave the sandbox whole.
 #
+# It takes the work tree git names. A clone cannot carry a core.worktree setting; only a command in the
+# sandbox can set one, and such a command can print any patch at all. So the reader checks the patch.
+#
 # On success stdout is exactly
 #
 #   -----BEGIN DRYDOCK PATCH-----

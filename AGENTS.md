@@ -487,7 +487,7 @@ can be put in it, and every script puts it first on `PATH`; the caller's environ
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/build-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`), and also `hack/build-image.sh`, which handles no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names

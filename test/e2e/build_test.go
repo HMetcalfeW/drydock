@@ -376,7 +376,7 @@ for f in memory.max memory.current cpu.max; do echo "$f=$(cat /sys/fs/cgroup/$f 
 df -h / /data /tmp; awk '$2=="/"||$2=="/tmp"||$2=="/data"{print "mount", $2, $3}' /proc/mounts`),
 		buildBash(`claude --version; go version; git --version; make --version | head -1
 for v in GOTOOLCHAIN GOPROXY GOSUMDB CGO_ENABLED GOPATH GOCACHE GOMODCACHE GOTMPDIR GOFLAGS; do echo "go env $v=$(go env $v)"; done
-for c in drydock-patch gcc kubectl helm jq rg; do echo "command $c: $(command -v $c || echo absent)"; done`),
+for c in drydock-patch gcc cc clang docker kubectl helm jq rg; do echo "command $c: $(command -v $c || echo absent)"; done`),
 	}
 }
 
@@ -934,6 +934,9 @@ func TestBuildHarnessProof(t *testing.T) {
 		require.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State, "a failing build does not fail the task")
 		assert.Contains(t, turn.results[1].text, "dep=ok", "a module is downloaded, checked and built")
 		assert.Contains(t, turn.results[2].text, "undefined: undefined", "the compiler's error comes back")
+		race := turn.results[3].text
+		assert.Contains(t, race, "-race requires cgo", "the image turns cgo off")
+		assert.Regexp(t, `(?m)^with cgo rc=[1-9]`, race, "with cgo on there is no C compiler to build the race detector's test")
 	})
 
 	t.Run("the shell's limits", func(t *testing.T) {
@@ -1079,12 +1082,16 @@ func TestBuildSandboxHoldsNoCredential(t *testing.T) {
 	require.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State)
 	assert.Contains(t, turn.summary.Reply, " tools=Bash,Edit,NotebookEdit,Read,TaskStop,Write tools_other=0",
 		"Claude Code offers the model these tools and no other (images/build-agent/managed-settings.json)")
+	assert.Regexp(t, `(?m)^uid=65532\b.* gid=65532\b`, turn.results[1].text, "the shell runs as user 65532")
 	assert.Contains(t, turn.results[2].text, "head="+workspaceCommit, "the checkout is at the pinned commit")
 	keys := turn.results[4].text
 	assert.Regexp(t, `(?m)^api-key (unset|class=placeholder)$`, keys, "the sandbox holds no provider key")
 	assert.Contains(t, keys, "sk-values=0 ", "no process of the sandbox holds a provider key")
 	assert.Contains(t, keys, "serviceaccount-tokens=0 ", "no process of the sandbox holds a service account token")
 	assert.Contains(t, turn.results[5].text, "sa-token-files=0", "the sandbox holds no service account token")
+	for _, name := range []string{"gcc", "cc", "clang", "docker", "kubectl", "helm"} {
+		assert.Regexp(t, `(?m)^command `+name+`: absent$`, turn.results[7].text, "the image holds no %s", name)
+	}
 	assertNoTokenAtTheModel(t)
 }
 

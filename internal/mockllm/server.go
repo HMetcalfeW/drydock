@@ -147,7 +147,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	s.stats.recordAPIKeys(req.Model, r.Header)
 	// Only whether the header was the marker is counted, never its value.
 	if len(r.Header.Values("Authorization")) > 0 {
 		s.stats.recordAuthorization(req.Model, openRouterAuthorized(r.Header))
@@ -175,6 +174,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream, structuredSummary)
+	s.stats.recordAPIKeys(req.Model, r.Header)
 	s.recordTools(req)
 	s.stats.recordMaxTokens(req.Model, outputLimit(req.MaxTokens))
 	if req.ReasoningEffort != nil {

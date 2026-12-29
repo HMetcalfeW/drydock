@@ -430,6 +430,13 @@ func TestBuildAgentPatchRefusals(t *testing.T) {
 		}, wantCode: 2, wantStderr: outside},
 		{name: "inside the git directory", setup: func(_ *testing.T, r *patchRepo) string { return filepath.Join(r.dir, ".git") },
 			wantCode: 2, wantStderr: outside},
+		{name: "a work tree that core.worktree moved elsewhere", setup: func(t *testing.T, r *patchRepo) string {
+			t.Helper()
+			dir := filepath.Join(filepath.Dir(r.dir), "elsewhere")
+			require.NoError(t, os.Mkdir(dir, 0o750))
+			r.git(t, "config", "core.worktree", dir)
+			return changed(t, r)
+		}, wantCode: 2, wantStderr: outside},
 		// git's own test switch: it treats every repository as another user's.
 		{name: "a work tree another user owns", env: []string{"GIT_TEST_ASSUME_DIFFERENT_OWNER=1"}, setup: changed,
 			wantCode: 2, wantStderr: notOwned},
