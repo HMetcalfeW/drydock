@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -25,12 +26,15 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/drydock/internal/patch"
 )
 
 const (
@@ -63,6 +67,13 @@ func shell(result string) object {
 		"data":     object{"name": "Bash", "response": object{"result": result}},
 		"metadata": object{"kagent.dev/a2a/part-type": "function_response"},
 	}}}}
+}
+
+// failedShell is shell for a call that kagent marked as failed.
+func failedShell(result string) object {
+	item := shell(result)
+	item["artifact"].(object)["parts"].([]object)[0]["data"].(object)["response"].(object)["isError"] = true
+	return item
 }
 
 func said(text string) object { return object{"artifact": object{"parts": []object{{"text": text}}}} }
@@ -224,12 +235,8 @@ func TestFetch_WritesThePatch(t *testing.T) {
 	assert.Equal(t, fs.FileMode(0o600), info.Mode())
 
 	assert.Equal(t, "wrote '"+out+"' ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
-		"\nto apply it, run these at the top of your clone of the repository, and read the whole diff before you run anything from it:\n"+
-		"  git worktree add --detach ../patch-0123456789ab "+base+"\n"+
-		"  cd ../patch-0123456789ab\n"+
-		"  git apply --check '"+out+"'\n"+
-		"  git apply '"+out+"'\n"+
-		"\nchanged paths that can run code or steer a tool, to read first (a help for you, not a safety check):\n"+
+		applying(base, body, out)+
+		"\nchanged paths to read first, as they are binary or can run code or steer a tool (a help for you, not a safety check):\n"+
 		"  Makefile\n"+
 		"\nother changed paths:\n"+
 		"  main.go\n"+
@@ -241,6 +248,18 @@ func TestFetch_WritesThePatch(t *testing.T) {
 		return object{"session_id": "session-1", "task_id": "task-1", "from_item": from, "max_bytes": float64(1 << 20)}
 	}
 	assert.Equal(t, []object{call(0), call(2)}, g.calls)
+}
+
+// applying is the part of the report that says how to apply the patch body against commit, written to out.
+func applying(commit, body, out string) string {
+	tree := "../patch-" + commit[:12] + "-" + fmt.Sprintf("%x", sha256.Sum256([]byte(body)))[:12]
+	return "\nto apply it, paste this at the top of your clone of the repository. Its last command shows the whole change: " +
+		"read that, not the patch file, before you run anything from it:\n" +
+		"  git worktree add --detach " + tree + " " + commit + " &&\n" +
+		"    cd " + tree + " &&\n" +
+		"    git apply --check '" + out + "' &&\n" +
+		"    git apply --index '" + out + "' &&\n" +
+		"    git diff --cached --text --color=never --no-ext-diff --no-textconv | less -+r -+R\n"
 }
 
 func TestFetch_NothingSensitive(t *testing.T) {
@@ -270,7 +289,10 @@ func TestFetch_Refused(t *testing.T) {
 		name, line string
 		get        func(int) *mcp.CallToolResult
 	}{
-		{"no block", "no patch block in the task", page(answers([]object{said(frame(base, section("a", canary)))}))},
+		{"no block", "no patch block in a shell result that succeeded",
+			page(answers([]object{said(frame(base, section("a", canary)))}))},
+		{"only a call that failed", "no patch block in a shell result that succeeded",
+			page(answers([]object{failedShell(frame(base, section("a", canary)))}))},
 		{"another base", "base is " + strings.Repeat("a", 40) + ", not the commit you gave",
 			page(answers([]object{shell(frame(strings.Repeat("a", 40), section("a", canary)))}))},
 		{"still working", "the task has not finished", page(working)},
@@ -581,6 +603,8 @@ func TestUsage(t *testing.T) {
 		{"not a number", kib, with("--max-kib", "24k")},
 		{"an argument", "it takes flags only", append(flags(out), "extra")},
 		{"an unknown flag", "flag provided but not defined: -apply", append(flags(out), "--apply")},
+		{"an unknown flag with a terminal escape", `"flag provided but not defined: -\x1b[2Jx"`,
+			append(flags(out), "--\x1b[2Jx")},
 		{"help", "", []string{"-h"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -648,13 +672,17 @@ func TestSettings(t *testing.T) {
 	t.Cleanup(func() { assert.Zero(t, g.requests.Load()) })
 }
 
+// gitEnv runs git, and a shell that starts it, with none of the caller's settings.
+func gitEnv(home string) []string {
+	return []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid"}
+}
+
 func sh(t *testing.T, dir, script string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-euc", script) //nolint:gosec // a script of this test
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid"}
+	cmd.Dir, cmd.Env = dir, gitEnv(dir)
 	out, err := cmd.Output()
 	require.NoError(t, err, script)
 	return string(out)
@@ -670,32 +698,322 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
-// The commands it prints, run as printed, give the tree the patch was made from.
+// repository is a new clone holding one commit, made with message, and that commit.
+func repository(t *testing.T, message string) (clone, commit string) {
+	t.Helper()
+	clone = filepath.Join(t.TempDir(), "clone")
+	require.NoError(t, os.Mkdir(clone, 0o700))
+	commit = strings.TrimSpace(sh(t, clone, `git init -q . && printf 'a\n' > main.go && git add -A &&
+git commit -qm `+message+` --no-gpg-sign && git rev-parse HEAD`))
+	return clone, commit
+}
+
+// made is the patch of what change does in clone, as git writes it in the sandbox. The clone is left as it was.
+func made(t *testing.T, clone, change string) string {
+	t.Helper()
+	return sh(t, clone, change+"\ngit add -A\ngit diff --cached --binary --full-index\ngit reset -q --hard")
+}
+
+// commands are the lines of the report that apply the patch.
+func commands(t *testing.T, report string) string {
+	t.Helper()
+	_, rest, found := strings.Cut(report, "\n  git worktree add ")
+	require.True(t, found, report)
+	rest, _, found = strings.Cut(rest, "\n\n")
+	require.True(t, found, report)
+	return "  git worktree add " + rest + "\n"
+}
+
+// treeOf is the directory the commands make, as they name it.
+func treeOf(t *testing.T, chain string) string {
+	t.Helper()
+	fields := strings.Fields(chain)
+	require.Greater(t, len(fields), 4, chain)
+	return fields[4]
+}
+
+// paste runs the printed commands as a paste into bash does, without -e, and returns the status and output.
+func paste(t *testing.T, dir, chain string) (int, string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", chain) //nolint:gosec // what the command printed
+	cmd.Dir, cmd.Env = dir, gitEnv(dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit, chain)
+	}
+	return cmd.ProcessState.ExitCode(), string(out)
+}
+
+// fetchAgainst fetches body, a patch against commit, and returns the report.
+func fetchAgainst(t *testing.T, commit, body string) string {
+	t.Helper()
+	g := pagesGateway(t, answers([]object{shell(frame(commit, body))}))
+	out := filepath.Join(t.TempDir(), "it's a $patch") // a name the printed commands must quote
+	r := invoke(t, g.env, strings.NewReader(header), flags(out, "--commit", commit)...)
+	require.Equal(t, 0, r.status, r.stderr)
+	return r.stdout
+}
+
+// The commands it prints, pasted as printed, give the tree the patch was made from. A step that fails stops
+// the rest, so nothing is applied to the reader's clone or on top of an earlier patch.
 func TestFetch_PrintedCommandsApply(t *testing.T) {
 	t.Parallel()
-	top := t.TempDir()
-	clone := filepath.Join(top, "clone")
-	require.NoError(t, os.Mkdir(clone, 0o700))
-	commit := strings.TrimSpace(sh(t, clone, `git init -q . && printf 'a\n' > kept && git add -A && git commit -qm base --no-gpg-sign
-git rev-parse HEAD`))
-	body := sh(t, clone, `printf 'b\n' >> kept && printf '#!/bin/sh\n' > run.sh && git add -A
-git diff --cached --binary --full-index
-git rm -qf run.sh && git checkout -q HEAD -- kept`)
-	g := pagesGateway(t, answers([]object{shell(frame(commit, body))}))
-	out := filepath.Join(top, "it's a $patch")
-	r := invoke(t, g.env, strings.NewReader(header), "--session", "session-1", "--task", "task-1", "--commit", commit,
-		"--out", out)
-	require.Equal(t, 0, r.status, r.stderr)
-	var commands []string
-	for line := range strings.SplitSeq(r.stdout, "\n") {
-		if c, ok := strings.CutPrefix(line, "  "); ok && (strings.HasPrefix(c, "git ") || strings.HasPrefix(c, "cd ")) {
-			commands = append(commands, c)
-		}
+	// fetched is a clone, its commit and the commands for a patch against it.
+	fetched := func(t *testing.T) (clone, commit, chain string) {
+		t.Helper()
+		clone, commit = repository(t, "base")
+		body := made(t, clone, `printf 'b\n' >> main.go && printf '#!/bin/sh\n' > run.sh`)
+		return clone, commit, commands(t, fetchAgainst(t, commit, body))
 	}
-	require.Len(t, commands, 4)
-	sh(t, clone, strings.Join(commands, "\n"))
-	applied := filepath.Join(top, "patch-"+commit[:12])
-	assert.Equal(t, "a\nb\n", sh(t, applied, "cat kept"))
-	assert.Equal(t, "#!/bin/sh\n", sh(t, applied, "cat run.sh"))
-	assert.Equal(t, "a\n", sh(t, clone, "cat kept"), "the tree the person works in is untouched")
+	t.Run("applies", func(t *testing.T) {
+		t.Parallel()
+		clone, _, chain := fetched(t)
+		status, out := paste(t, clone, chain)
+		require.Equal(t, 0, status, out)
+		tree := filepath.Join(clone, treeOf(t, chain))
+		assert.Equal(t, "a\nb\n", sh(t, tree, "cat main.go"))
+		assert.Equal(t, "#!/bin/sh\n", sh(t, tree, "cat run.sh"))
+		assert.Contains(t, out, "\n+b\n")
+		assert.Empty(t, sh(t, clone, "git status --porcelain"), "the tree the person works in is untouched")
+	})
+	t.Run("the commit is not in the clone", func(t *testing.T) {
+		t.Parallel()
+		_, _, chain := fetched(t)
+		other, _ := repository(t, "another") // the patch would apply to its files
+		status, out := paste(t, other, chain)
+		assert.NotEqual(t, 0, status, out)
+		assert.Empty(t, sh(t, other, "git status --porcelain"))
+	})
+	t.Run("the directory is already there", func(t *testing.T) {
+		t.Parallel()
+		clone, commit, chain := fetched(t)
+		tree := treeOf(t, chain)
+		sh(t, clone, "git worktree add -q --detach "+tree+" "+commit)
+		status, out := paste(t, clone, chain)
+		assert.NotEqual(t, 0, status, out)
+		assert.Empty(t, sh(t, filepath.Join(clone, tree), "git status --porcelain"))
+		assert.Empty(t, sh(t, clone, "git status --porcelain"))
+	})
+}
+
+// The last command shows the whole change: a new file, and one the patch's own .gitattributes would hide.
+func TestFetch_PrintedCommandsShowTheWholeChange(t *testing.T) {
+	t.Parallel()
+	clone, commit := repository(t, "base")
+	// The attributes come last, or git would not write the diff of main.go as text.
+	body := sh(t, clone, `printf 'added line\n' >> main.go && printf 'new file\n' > new.txt && git add -A
+git diff --cached --binary --full-index
+printf '*.go -diff\n' > .gitattributes && git add .gitattributes
+git diff --cached --binary --full-index -- .gitattributes
+git reset -q --hard`)
+	chain := commands(t, fetchAgainst(t, commit, body))
+	status, out := paste(t, clone, chain)
+	require.Equal(t, 0, status, out)
+	assert.Contains(t, out, "\n+added line\n")
+	assert.Contains(t, out, "\n+new file\n")
+	assert.Contains(t, sh(t, filepath.Join(clone, treeOf(t, chain)), "git diff --cached"), "Binary files",
+		"a plain diff is hidden by the attributes")
+}
+
+// A patch with a binary file, a path to read first and a plain one, from a run that failed.
+func TestFetch_Report(t *testing.T) {
+	t.Parallel()
+	clone, commit := repository(t, "base")
+	body := made(t, clone, `printf 'b \033[8mc\n' >> main.go && printf 'all:\n' > Makefile && printf '\000\001\002' > logo.png`)
+	escape := strings.Count(body[:strings.IndexByte(body, '\x1b')], "\n") + 1
+	pages := answers([]object{shell(frame(commit, body))})
+	pages[0]["state"] = "TASK_STATE_FAILED"
+	out := filepath.Join(t.TempDir(), "change.patch")
+	g := pagesGateway(t, pages)
+	r := invoke(t, g.env, strings.NewReader(header), flags(out, "--commit", commit)...)
+	require.Equal(t, 0, r.status, r.stderr)
+
+	assert.Equal(t, "the run ended as failed, so its work may be unfinished\n\n"+
+		"wrote '"+out+"' ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
+		applying(commit, body, out)+
+		"\ngit can leave out a file whose binary data it cannot read, and every file after it, so check that "+
+		"git status --short names every binary path\n"+
+		"\nthe patch holds characters that can hide or reorder text on a screen, first on line "+strconv.Itoa(escape)+
+		" of the file; check those lines\n"+
+		"\nchanged paths to read first, as they are binary or can run code or steer a tool (a help for you, not a safety check):\n"+
+		"  Makefile\n"+
+		"  logo.png (binary)\n"+
+		"\nother changed paths:\n"+
+		"  main.go\n", r.stdout)
+
+	chain := commands(t, r.stdout)
+	status, shown := paste(t, clone, chain)
+	require.Equal(t, 0, status, shown)
+	assert.Equal(t, "\x00\x01\x02", sh(t, filepath.Join(clone, treeOf(t, chain)), "cat logo.png"))
+}
+
+// A run that did not complete is named at the top, in fixed words.
+func TestFetch_HowTheRunEnded(t *testing.T) {
+	t.Parallel()
+	for state, first := range map[string]string{
+		"TASK_STATE_COMPLETED": "wrote ",
+		"TASK_STATE_FAILED":    "the run ended as failed, so its work may be unfinished\n\nwrote ",
+		"TASK_STATE_CANCELED":  "the run ended as canceled, so its work may be unfinished\n\nwrote ",
+		"TASK_STATE_REJECTED":  "the run ended as rejected, so its work may be unfinished\n\nwrote ",
+	} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			pages := printed(section("a", "x"))
+			pages[0]["state"] = state
+			r := fetchFrom(t, pagesGateway(t, pages), filepath.Join(t.TempDir(), "p"))
+			require.Equal(t, 0, r.status, r.stderr)
+			assert.True(t, strings.HasPrefix(r.stdout, first), r.stdout)
+		})
+	}
+}
+
+// gatewayOf builds newGateway's client of g.
+func gatewayOf(t *testing.T, g *fake) *gateway {
+	t.Helper()
+	gw, err := newGateway(func(name string) string { return g.env[name] }, strings.NewReader(header))
+	require.NoError(t, err)
+	return gw
+}
+
+// Both are asked of the fields: a request to a loopback address never takes a proxy, and Go's client refuses
+// a version below TLS 1.2 even with no minimum set.
+func TestGateway_Transport(t *testing.T) {
+	t.Parallel()
+	transport, ok := gatewayOf(t, pagesGateway(t, nil)).transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Nil(t, transport.Proxy, "no proxy, from the environment or elsewhere")
+	assert.Equal(t, uint16(tls.VersionTLS12), transport.TLSClientConfig.MinVersion)
+}
+
+// Every request has a deadline, so a gateway that never answers does not hold the command for ever.
+func TestGateway_Timeout(t *testing.T) {
+	t.Parallel()
+	gw := gatewayOf(t, pagesGateway(t, printed(section("a", "x"))))
+	under := gw.transport
+	var requests atomic.Int32
+	gw.transport = sent(func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		deadline, set := r.Context().Deadline()
+		assert.True(t, set, "a request with no deadline")
+		assert.LessOrEqual(t, time.Until(deadline), requestTimeout)
+		return under.RoundTrip(r)
+	})
+	require.NoError(t, gw.read(t.Context(), "session-1", "task-1", patch.NewRecord("session-1", "task-1")))
+	assert.Positive(t, requests.Load())
+}
+
+// callGateway greets as toolGateway does and leaves each tool call to call.
+func callGateway(t *testing.T, call http.HandlerFunc) *fake {
+	t.Helper()
+	server := mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "1"}, nil)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	return serve(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"method":"tools/call"`)) {
+			call(w, r)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// A call whose reply breaks off is not taken up again. The reply says how, and with retries on the client
+// would ask for the rest of it.
+func TestFetch_NoRetry(t *testing.T) {
+	t.Parallel()
+	var g *fake
+	var atCall atomic.Int32
+	g = callGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+		atCall.Store(g.requests.Load())
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "id: 1\nretry: 1\ndata: \n\n")
+	})
+	out := filepath.Join(t.TempDir(), "p")
+	refused(t, fetchFrom(t, g, out), out, "could not read from the gateway")
+	require.Positive(t, atCall.Load())
+	assert.Equal(t, atCall.Load(), g.requests.Load(), "a request followed the failed call")
+}
+
+// program is this test binary run as the command itself, with env alone.
+func program(ctx context.Context, t *testing.T, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, os.Args[0], args...) //nolint:gosec // this test binary
+	// GOCOVERDIR: without it a binary built for coverage writes a warning on exit.
+	cmd.Env = []string{"DRYDOCK_PATCH_FETCH_TEST_RUN_MAIN=1", "GOCOVERDIR=" + t.TempDir()}
+	for name, value := range env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	return cmd
+}
+
+// A terminal holds no header helper's output, and reading one would wait for ever. This one is a new
+// pseudo-terminal that nothing writes to.
+func TestProgram_ATerminalIsNotRead(t *testing.T) {
+	t.Parallel()
+	// The test proves something only where a read of such a terminal waits, as it does on macOS and Linux.
+	probe, err := syscall.Open("/dev/ptmx", syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+	require.NoError(t, err)
+	_, err = syscall.Read(probe, make([]byte, 1))
+	require.NoError(t, syscall.Close(probe))
+	require.ErrorIs(t, err, syscall.EAGAIN, "a read of a new terminal does not wait, so this would prove nothing")
+	g := pagesGateway(t, printed(section("a", "x")))
+	terminal, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = terminal.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	out := filepath.Join(t.TempDir(), "p")
+	cmd := program(ctx, t, g.env, flags(out)...)
+	var stderr bytes.Buffer
+	cmd.Stdin, cmd.Stderr = terminal, &stderr
+	var exit *exec.ExitError
+	require.ErrorAs(t, cmd.Run(), &exit)
+	assert.Equal(t, 2, exit.ExitCode(), "the terminal was read until the test gave up")
+	assert.Contains(t, stderr.String(), "no bearer on standard input")
+	assert.NoFileExists(t, out)
+}
+
+// A signal ends the fetch with a message and no file.
+func TestProgram_Signals(t *testing.T) {
+	t.Parallel()
+	for _, signal := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(signal.String(), func(t *testing.T) {
+			t.Parallel()
+			arrived := make(chan struct{})
+			var once sync.Once
+			g := callGateway(t, func(_ http.ResponseWriter, r *http.Request) {
+				once.Do(func() { close(arrived) })
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			out := filepath.Join(t.TempDir(), "p")
+			cmd := program(ctx, t, g.env, flags(out)...)
+			var stderr bytes.Buffer
+			cmd.Stdin, cmd.Stderr = strings.NewReader(header), &stderr
+			require.NoError(t, cmd.Start())
+			select {
+			case <-arrived:
+			case <-ctx.Done():
+				t.Fatal("the call never arrived")
+			}
+			require.NoError(t, cmd.Process.Signal(signal))
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Wait(), &exit)
+			assert.Equal(t, 1, exit.ExitCode())
+			assert.Equal(t, "drydock-patch-fetch: interrupted\n", stderr.String())
+			assert.NoFileExists(t, out)
+		})
+	}
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv("DRYDOCK_PATCH_FETCH_TEST_RUN_MAIN") == "1" {
+		main() // ends the process
+	}
+	os.Exit(m.Run())
 }

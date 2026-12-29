@@ -399,6 +399,28 @@ func TestNewGateway_Refuses(t *testing.T) {
 	})
 }
 
+// The three inputs, as a command with a client of its own gets them.
+func TestReadGatewayInput(t *testing.T) {
+	t.Parallel()
+	ca := otherCA(t)
+	in, err := ReadGatewayInput(env("https://GATEWAY.example.invalid:18443/", ca), strings.NewReader(header))
+	require.NoError(t, err)
+	assert.Equal(t, "https://gateway.example.invalid:18443", in.Origin)
+	assert.Equal(t, "Bearer "+bearer, in.Authorization)
+	assert.Equal(t, uint16(tls.VersionTLS12), in.TLS.MinVersion)
+	assert.False(t, in.TLS.InsecureSkipVerify)
+	want := x509.NewCertPool()
+	certificate, err := os.ReadFile(ca) //nolint:gosec // written by this test
+	require.NoError(t, err)
+	require.True(t, want.AppendCertsFromPEM(certificate))
+	assert.True(t, want.Equal(in.TLS.RootCAs), "that CA and no other")
+
+	in, err = ReadGatewayInput(env("https://gateway.example.invalid", ca), strings.NewReader(""))
+	var refusal *Refusal
+	require.ErrorAs(t, err, &refusal)
+	assert.Equal(t, GatewayInput{}, in)
+}
+
 // rawGateway serves TLS and leaves each request's body to the handler, which net/http would partly read and
 // wait on for it. The connection is closed when the handler returns.
 func rawGateway(t *testing.T, handle func(conn *tls.Conn, body *bufio.Reader, req *http.Request)) *Gateway {

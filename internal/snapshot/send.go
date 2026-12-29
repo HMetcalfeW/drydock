@@ -46,32 +46,48 @@ type Gateway struct {
 	client                  *http.Client
 }
 
-// NewGateway reads DRYDOCK_GATEWAY_URL, DRYDOCK_GATEWAY_CA and, from stdin, the JSON that the header helper
-// prints. The bearer is never taken from an argument, the environment or a file.
-func NewGateway(getenv func(string) string, stdin io.Reader) (*Gateway, error) {
+// GatewayInput is what a command needs to call drydock's gateway.
+type GatewayInput struct {
+	Origin, Authorization string
+	TLS                   *tls.Config // trusts the CA in DRYDOCK_GATEWAY_CA and no other
+}
+
+// ReadGatewayInput reads DRYDOCK_GATEWAY_URL, DRYDOCK_GATEWAY_CA and, from stdin, the JSON that the header
+// helper prints. The bearer is never taken from an argument, the environment or a file.
+func ReadGatewayInput(getenv func(string) string, stdin io.Reader) (GatewayInput, error) {
+	var none GatewayInput
 	origin, ok := prreview.NormalizeGatewayOrigin(getenv("DRYDOCK_GATEWAY_URL"))
 	if !ok {
-		return nil, refuse("DRYDOCK_GATEWAY_URL must be set to the gateway's bare HTTPS origin")
+		return none, refuse("DRYDOCK_GATEWAY_URL must be set to the gateway's bare HTTPS origin")
 	}
 	ca := getenv("DRYDOCK_GATEWAY_CA")
 	if !filepath.IsAbs(ca) {
-		return nil, refuse("DRYDOCK_GATEWAY_CA must be set to the absolute path of the gateway's CA, a PEM file")
+		return none, refuse("DRYDOCK_GATEWAY_CA must be set to the absolute path of the gateway's CA, a PEM file")
 	}
 	pem, err := os.ReadFile(ca) //nolint:gosec // the operator names the gateway's CA file
 	if err != nil {
-		return nil, refuse("DRYDOCK_GATEWAY_CA is not a readable file")
+		return none, refuse("DRYDOCK_GATEWAY_CA is not a readable file")
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem) {
-		return nil, refuse("DRYDOCK_GATEWAY_CA holds no PEM certificate")
+		return none, refuse("DRYDOCK_GATEWAY_CA holds no PEM certificate")
 	}
 	authorization, err := readAuthorization(stdin)
+	if err != nil {
+		return none, err
+	}
+	return GatewayInput{origin, authorization, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}, nil
+}
+
+// NewGateway takes what ReadGatewayInput reads.
+func NewGateway(getenv func(string) string, stdin io.Reader) (*Gateway, error) {
+	in, err := ReadGatewayInput(getenv, stdin)
 	if err != nil {
 		return nil, err
 	}
 	return &Gateway{
-		endpoint:      origin + "/snapshots",
-		authorization: authorization,
+		endpoint:      in.Origin + "/snapshots",
+		authorization: in.Authorization,
 		client: &http.Client{
 			Timeout: uploadTimeout,
 			// No proxy, and no connection is reused, so the POST is never replayed.
@@ -79,7 +95,7 @@ func NewGateway(getenv func(string) string, stdin io.Reader) (*Gateway, error) {
 				DisableKeepAlives:     true,
 				ExpectContinueTimeout: continueWait,
 				DialContext:           dialQuiet,
-				TLSClientConfig:       &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+				TLSClientConfig:       in.TLS,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},

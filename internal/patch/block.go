@@ -20,7 +20,7 @@ const (
 var blockHeader = regexp.MustCompile(`^base ([0-9a-f]{40})\nbytes (0|[1-9][0-9]{0,9})\nsha256 ([0-9a-f]{64})\n\n`)
 
 var (
-	errNoBlock   = errors.New("no patch block in the task")
+	errNoBlock   = errors.New("no patch block in a shell result that succeeded")
 	errTwoBlocks = errors.New("more than one patch block in the task")
 	errNoEnd     = errors.New("the patch has no end marker")
 	errSum       = errors.New("sha256 does not match")

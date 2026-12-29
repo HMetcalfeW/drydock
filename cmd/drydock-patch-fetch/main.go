@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -159,7 +161,7 @@ func fetch(ctx context.Context, c command, gw *gateway) (string, error) {
 		}
 		return "", fmt.Errorf("could not write %s", c.out)
 	}
-	return report(c.file, c.commit, len(body), paths), nil
+	return report(c, record.Ended(), body, paths), nil
 }
 
 // writeNew creates path, which must not exist, not even as a link, for its owner alone.
@@ -182,28 +184,53 @@ func fill(f io.WriteCloser, path string, content []byte) error {
 
 // report says what was written and how to apply it. The paths come from the sandbox, so each goes through
 // Show: no control character, escape sequence or bidirectional control reaches the terminal.
-func report(file, commit string, size int, paths []patch.Path) string {
+func report(c command, ended string, body []byte, paths []patch.Path) string {
 	var b strings.Builder
-	tree, quoted := "../patch-"+commit[:12], shellQuote(file)
-	fmt.Fprintf(&b, "wrote %s (%d bytes); nothing was applied\n", quoted, size)
-	b.WriteString("\nto apply it, run these at the top of your clone of the repository, and read the whole diff before you " +
-		"run anything from it:\n")
-	fmt.Fprintf(&b, "  git worktree add --detach %s %s\n  cd %s\n  git apply --check %s\n  git apply %s\n",
-		tree, commit, tree, quoted, quoted)
+	if ended != "" {
+		fmt.Fprintf(&b, "the run ended as %s, so its work may be unfinished\n\n", ended)
+	}
+	// Named by the patch as well as the commit, so a second patch never lands on the tree of the first.
+	sum := sha256.Sum256(body)
+	tree, file := fmt.Sprintf("../patch-%s-%x", c.commit[:12], sum[:6]), shellQuote(c.file)
+	fmt.Fprintf(&b, "wrote %s (%d bytes); nothing was applied\n", file, len(body))
+	b.WriteString("\nto apply it, paste this at the top of your clone of the repository. Its last command shows the whole " +
+		"change: read that, not the patch file, before you run anything from it:\n")
+	// One chain, so that a step that fails stops the rest: with no new tree, nothing is applied to the clone.
+	// --index and --text so that the diff shows new files, and as text whatever the patch's .gitattributes says.
+	// less, with its raw modes turned off whatever LESS says, shows an escape character and does not send it.
+	fmt.Fprintf(&b, "  git worktree add --detach %[1]s %[2]s &&\n    cd %[1]s &&\n    git apply --check %[3]s &&\n"+
+		"    git apply --index %[3]s &&\n    git diff --cached --text --color=never --no-ext-diff --no-textconv | less -+r -+R\n",
+		tree, c.commit, file)
+	if slices.ContainsFunc(paths, func(p patch.Path) bool { return p.Binary }) {
+		// git stops reading the patch there and still reports success.
+		b.WriteString("\ngit can leave out a file whose binary data it cannot read, and every file after it, so check " +
+			"that git status --short names every binary path\n")
+	}
+	// A pager does not stop every one: a bidirectional control can still reorder what it shows.
+	if line := patch.ControlLine(body); line > 0 {
+		fmt.Fprintf(&b, "\nthe patch holds characters that can hide or reorder text on a screen, first on line %d of "+
+			"the file; check those lines\n", line)
+	}
 	for _, group := range []struct {
-		title     string
-		sensitive bool
+		title string
+		first bool
 	}{
-		{"changed paths that can run code or steer a tool, to read first (a help for you, not a safety check):", true},
+		{"changed paths to read first, as they are binary or can run code or steer a tool " +
+			"(a help for you, not a safety check):", true},
 		{"other changed paths:", false},
 	} {
 		fmt.Fprintf(&b, "\n%s\n", group.title)
 		var listed bool
 		for _, p := range paths {
-			if p.Sensitive == group.sensitive {
-				fmt.Fprintf(&b, "  %s\n", snapshot.Show(p.Name))
-				listed = true
+			if (p.Sensitive || p.Binary) != group.first {
+				continue
 			}
+			var mark string
+			if p.Binary {
+				mark = " (binary)"
+			}
+			fmt.Fprintf(&b, "  %s%s\n", snapshot.Show(p.Name), mark)
+			listed = true
 		}
 		if !listed {
 			b.WriteString("  none\n")

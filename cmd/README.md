@@ -5,7 +5,8 @@ The Go programs that drydock builds. Each subfolder is one `package main`. `mock
 [`internal/`](../internal), and their `main.go` sets up the process around it. `drydock-snapshot` keeps
 its work in `internal/snapshot` in the same way. `pr-review` keeps its gateway client in its own folder
 and takes only the snapshot, receipt and result code from `internal/prreview`. `drydock-patch-fetch` also
-keeps its gateway client in its own folder, and checks the patch in `internal/patch`.
+keeps its gateway client in its own folder. It checks the patch in `internal/patch`, and reads the gateway's
+settings and the bearer with `internal/snapshot`.
 
 `drydock-snapshot` and `snapshot-store` are the two ends of sending a local folder to drydock: the first
 sends it to the gateway from your computer, and the second keeps it for a run to clone.
@@ -154,21 +155,50 @@ A command that writes a patch from a task's record to a file on your computer:
 `drydock-patch-fetch --session ID --task ID --commit COMMIT --out FILE [--max-kib N]`. The task's shell
 tool must have printed one patch (identical copies count as one), between a `-----BEGIN DRYDOCK PATCH-----`
 line, with the base commit, the size and the sha256 in the lines after it, and an
-`-----END DRYDOCK PATCH-----` line. The command writes `FILE`, which must not exist, only when the task has
-finished, the base is `COMMIT`, the size and the sha256 match, the patch is no larger than `--max-kib` (24 by
-default, 1 to 512), and it reads as `git diff --binary --full-index` output that renames or copies no file,
-changes no symbolic link or submodule and names no path that leaves the work tree or enters `.git`. It never
-applies the patch and starts no process. It prints the commands that apply it and the changed paths. Those on
-a fixed list of names that often run code or steer a tool come first; the list is not complete. The exit
-status is 0 when written, 1 when refused and 2 for wrong use.
+`-----END DRYDOCK PATCH-----` line. No agent of this repository prints one yet. Only results of a tool named
+exactly `Bash` count, and not those of a call marked as failed.
 
-The patch is untrusted: code in the sandbox chose it, and a passing check does not make it safe. Read all
-of it before you run anything from it.
+The command writes `FILE`, which must not exist, only when the task has finished, the base is `COMMIT`, the
+size and the sha256 match, the patch is no larger than `--max-kib` (24 by default, 1 to 512), and it reads as
+`git diff --binary --full-index` output that renames or copies no file and changes no symbolic link or
+submodule. It refuses a path with a part that is empty, `.`, `..` or `.git` in any letter case. Other
+spellings that some file systems read as `.git` (`git~1`, `.git.`, `.git ` and the like) are refused by git
+itself when it applies the patch. A patch whose text is not UTF-8 cannot pass through the task's record,
+which changes the bytes it cannot read, so it is refused, for its size or as "sha256 does not match". The
+exit status is 0 when written, 1 when refused and 2 for wrong use.
+
+With `make orchestrator` running:
+
+```sh
+hack/orchestrator.sh header |
+  DRYDOCK_GATEWAY_URL=https://localhost:18443 \
+  DRYDOCK_GATEWAY_CA="$PWD/.kube/orchestration-ca.pem" \
+  go run ./cmd/drydock-patch-fetch --session SESSION --task TASK --commit FULL_SHA --out change.patch
+```
+
+The command never applies the patch and starts no process. It prints one chain of commands to paste at the
+top of your clone. The chain applies the patch in a new worktree and stops at the first step that fails. Its
+last command shows the change, new files included, whatever the patch's `.gitattributes` says. It goes through
+`less`, which shows an escape character as `ESC` instead of sending it to the terminal. Other characters can
+still hide or reorder text there, so when the patch holds a control character (tabs and line ends aside) or a
+bidirectional control, the output names the first line of the patch file with one. When the run failed, was
+canceled or was rejected, the first lines say so.
+
+git can leave out a file whose binary data it cannot read, and every file after it, and still report success,
+so when a path is binary, check that `git status --short` names every binary path.
+
+The command also prints the changed paths. Some come first: binary paths, paths on a fixed list of names that
+often run code or steer a tool, and paths whose mode in the patch says they can be run. The list is not
+complete. A mode in a patch is the patch's own claim: git keeps the mode the file has, so an executable file
+can be missing from the first ones.
+
+The patch is untrusted: code in the sandbox chose it, and a passing check does not make it safe. Read the
+whole change before you run anything from it.
 
 - **What is in the folder.** `main.go` parses the flags, writes the file and prints the result.
-  `gateway.go` reads the task with `get_task` over MCP, from `DRYDOCK_GATEWAY_URL` with the CA at
-  `DRYDOCK_GATEWAY_CA` and, on standard input, the JSON that a header helper prints with the bearer. The
-  search for the patch and the reading of it are in `internal/patch`.
+  `gateway.go` reads the task with `get_task` over MCP. As `drydock-snapshot` does, it takes the gateway from
+  `DRYDOCK_GATEWAY_URL`, its CA from `DRYDOCK_GATEWAY_CA` and, on standard input, the JSON that a header
+  helper prints with the bearer. The search for the patch and the reading of it are in `internal/patch`.
 - **Where it runs.** It runs on a workstation. It is not an image, and nothing in the cluster runs it.
 - **How it is built and started.** No script builds it. From a checkout, `go run
   ./cmd/drydock-patch-fetch` runs it, and `make build` compiles it with the other packages.
