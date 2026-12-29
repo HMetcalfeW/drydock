@@ -233,7 +233,7 @@ All keys are under `build` in your deployment file. Run `make profile` after a c
 
 | Limit | Key | Default | Range | Change it when |
 |---|---|---|---|---|
-| Memory of one sandbox | `memoryMiB` | 2000 | 1024 to 30720 | a build or test runs out of memory, or the repository and its modules are large |
+| Memory of one sandbox | `memoryMiB` | 2000 | 1024 to 30720 | a build or test runs out of memory |
 | CPU of one sandbox | `cpuMillicores` | 2000 | 250 to 16000 | lower it to run more at once, raise it for speed |
 | Minutes for one command | `commandMinutes` | 20 | 1 to 120 | your test suite takes longer |
 | Largest patch, in KiB | `maxPatchKiB` | 24 | 4 to 24 | you want to keep task records small. You cannot raise it above 24 |
@@ -254,10 +254,9 @@ sandbox reaches the inference gateway and the controller.
   worker, or one build sandbox and five other agents. A run that finds no room waits about 60 seconds and is then
   refused ([sizing](architecture.md#worker-and-actor-sizing)). A sandbox larger than the worker has nowhere to
   run.
-- **Files in the sandbox are memory.** The checkout, Go's module and build caches and `/tmp` all take memory of the
-  worker, so a repository with many dependencies needs a higher `memoryMiB` than its build alone. `df` shows no
-  limit on `/data`, where the first three are, so nothing in the sandbox warns the agent. With the default limit,
-  `/tmp` stops at 1000 MiB.
+- **The memory limit does not cover files under `/data`:** the checkout, Go's module and build caches and Go's
+  temporary files. They are on the worker node's disk, with no quota, so a build can fill that disk and disturb
+  everything else on the node. `/tmp` is memory and stops at half of `memoryMiB`.
 - `maxPatchKiB` bounds what `drydock-patch` prints. A program in the sandbox can override it, so it is not a
   security control. Claude Code shows an output of about 30 KB or more only as a preview, which is why the range
   stops at 24.
@@ -378,5 +377,4 @@ Not verified:
 - A second message in a session that builds on the files of the first.
 - What happens to a command that passes its time limit, to a sandbox that runs out of memory, and to a build when
   the worker is full.
-- A large build. Its files are memory (see [Limits](#limits)), and nobody has tried one that needs more than
-  `memoryMiB`.
+- A large build, and what happens when one fills the node's disk.
