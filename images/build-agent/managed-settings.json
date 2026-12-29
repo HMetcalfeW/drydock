@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "deny": [
+      "Agent",
+      "AskUserQuestion",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "DesignSync",
+      "EnterPlanMode",
+      "EnterWorktree",
+      "ExitPlanMode",
+      "ExitWorktree",
+      "ListAgents",
+      "ReportFindings",
+      "ScheduleWakeup",
+      "SendMessage",
+      "Skill",
+      "WebFetch",
+      "WebSearch",
+      "Workflow"
+    ]
+  }
+}

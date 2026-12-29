@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -559,6 +560,21 @@ func TestBuildAgentDockerfile(t *testing.T) {
 		info, err := os.Stat(filepath.Join("build-agent", "drydock-patch"))
 		require.NoError(t, err)
 		assert.NotZero(t, info.Mode()&0o111, "drydock-patch must be executable")
+	})
+	t.Run("Claude Code's policy file is root's and denies whole tools", func(t *testing.T) {
+		assert.Contains(t, instructions, "COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json")
+		var settings map[string]map[string][]string
+		require.NoError(t, json.Unmarshal([]byte(read(t, "build-agent", "managed-settings.json")), &settings))
+		require.Len(t, settings, 1)
+		require.Len(t, settings["permissions"], 1, "deny rules only: an allow rule has no effect here")
+		denied := settings["permissions"]["deny"]
+		for _, tool := range []string{"Agent", "AskUserQuestion", "SendMessage", "Skill", "WebFetch", "WebSearch", "Workflow"} {
+			assert.Contains(t, denied, tool)
+		}
+		for _, rule := range denied {
+			assert.Regexp(t, `^[A-Za-z]+$`, rule, "a rule with a specifier leaves the tool on offer")
+			assert.NotContains(t, []string{"Bash", "Edit", "NotebookEdit", "Read", "TaskStop", "Write"}, rule, "the agent needs it")
+		}
 	})
 	t.Run("ends as the non-root user", func(t *testing.T) {
 		assert.Equal(t, "USER 65532:65532", instructions[len(instructions)-1])

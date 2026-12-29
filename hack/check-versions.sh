@@ -45,7 +45,7 @@ check_dockerfiles() {
       images/build-agent/Dockerfile) needed=1 suffix="(-alpine)?" ;;
     esac
     [ -n "$froms" ] || [ -n "$needed" ] || continue
-    # The tag must end at the version: golang:1.27.4 matches, golang:1.27.40 and golang:1.27 do not.
+    # The tag must end at the version: golang:1.27.5 matches, golang:1.27.50 and golang:1.27 do not.
     if [ -z "$froms" ] || grep -Eqv "golang:$GO_VERSION$suffix([@[:space:]]|\$)" <<<"$froms"; then
       fail "$rel has no 'FROM golang:$GO_VERSION' builder stage, or one on another tag (GO_VERSION in versions.env)"
     fi

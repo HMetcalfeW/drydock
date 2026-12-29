@@ -880,6 +880,8 @@ func TestBuildHarnessProof(t *testing.T) {
 	t.Run("the sandbox from inside", func(t *testing.T) {
 		turn := p.script(t, buildTurnBudget, nil, buildEnvScript())
 		require.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State)
+		assert.Contains(t, turn.summary.Reply, " tools=Bash,Edit,NotebookEdit,Read,TaskStop,Write tools_other=0",
+			"Claude Code offers the model these tools and no other (images/build-agent/managed-settings.json)")
 		assert.Contains(t, turn.results[2].text, "head="+workspaceCommit, "the checkout is at the pinned commit")
 		keys := turn.results[4].text
 		assert.Regexp(t, `(?m)^api-key (unset|class=placeholder)$`, keys, "the sandbox holds no provider key")

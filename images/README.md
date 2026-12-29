@@ -87,6 +87,10 @@ The image is built locally and is not published.
   them on stdout as one patch against `HEAD`, framed with the base commit, the length in bytes and the
   sha256. It refuses a patch over 24 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces
   a command's output of about 30 KB or more with a short preview, so a larger patch may not arrive whole.
+- **Claude Code's tools.** `managed-settings.json` leaves six: `Bash`, `Edit`, `NotebookEdit`, `Read`, `TaskStop`
+  and `Write`. It removes web search and web fetch, subagents, skills, scheduled jobs and the tools that wait
+  for a person. This limits what the agent is offered, not what the sandbox can reach: a program in the shell
+  can still send the inference gateway any request that the gateway admits.
 - **Built by.** `make build-image` runs `hack/build-image.sh`. It builds the image for the Docker server's
   architecture, pushes it to the local registry on the kind network and prints its reference by digest.
 - **Based on.** The same Claude harness image as `claude-subscription`, with the toolchain copied from
@@ -105,7 +109,7 @@ the binary, running as user 65532.
   `hack/orchestration-kind.sh` builds it in CI. `hack/local-review-kind.py` builds it for a live review.
 - **Based on.** `golang`, pinned by digest, for the build stage, and `gcr.io/distroless/static:nonroot`,
   pinned by digest, for the final stage. A comment in the Dockerfile asks you to keep the Go tag in step
-  with `GO_VERSION` in `install/versions.env`. `make lint` checks that only for the root `Dockerfile`.
+  with `GO_VERSION` in `install/versions.env`, and `make lint` checks it.
 - **Build context.** [`Dockerfile.dockerignore`](orchestration-filter/Dockerfile.dockerignore) limits the
   context to `go.mod`, `go.sum`, `cmd/orchestration-filter` and `internal/orchestration`.
 - **Drift check.** None. The build scripts refuse to build from files that git does not track.

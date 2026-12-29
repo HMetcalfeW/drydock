@@ -35,7 +35,7 @@ This costs nothing and needs no API key: the default model is a mock inside the 
 ### Prerequisites
 
 - Docker Desktop, or Docker on Linux, running, with at least 8 GiB of memory and 6 CPUs
-- Go 1.27.4 or newer, make, curl, tar, unzip and openssl
+- Go 1.27.5 or newer, make, curl, tar, unzip and openssl
 - Apple Silicon macOS or Linux on arm64. Other machines are untested
 
 ### Start it and run a task
