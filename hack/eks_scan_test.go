@@ -473,7 +473,7 @@ func TestEKSScanRefuses(t *testing.T) {
 		{
 			name:  "a lapsed sign-in",
 			rules: []eksRule{{match: "sts *", rc: 255, err: "\nError when retrieving token from sso: Token has expired and refresh failed\n"}},
-			want:  "your AWS sign-in is missing or has expired: run `aws sso login --profile drydock`", calls: 1,
+			want:  "your AWS sign-in is missing or has expired: " + signInAgain("drydock") + ", then run this again", calls: 1,
 		},
 		{
 			name:  "a sign-in that lapses during the scan",

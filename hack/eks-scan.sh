@@ -66,7 +66,7 @@ failed() {
   local err line
   err="$(<"$ERRFILE")"
   if aws_signin_lapsed "$err"; then
-    log "error: your AWS sign-in is missing or has expired: run \`aws sso login --profile $AWS_PROFILE_NAME\`, then run this again; the scan is incomplete"
+    log "error: your AWS sign-in is missing or has expired: sign in again (aws sso login or aws login, with --profile $AWS_PROFILE_NAME), then run this again; the scan is incomplete"
     exit 2
   fi
   INCOMPLETE=1
