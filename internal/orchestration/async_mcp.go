@@ -335,6 +335,9 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 			return failed, nil, nil
 		}
 		mode = "fresh"
+		if input.Workspace == nil && h.buildAgents[resolvedAgent.Name] {
+			return buildNeedsWorkspace(), nil, nil
+		}
 		if input.Workspace != nil {
 			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace, input.Effort); failed != nil {
 				if callCtx.Err() != nil {
@@ -401,7 +404,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		if size := target.snapshot; size != nil {
 			out.Local, out.Files, out.Bytes = true, &size.files, &size.bytes
 		}
-		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit)
+		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit, h.runs.build[target.template])
 	}
 	return nil, out, nil
 }
@@ -454,6 +457,9 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 	if input.SessionID == "" {
 		if !h.allowed(*input.Agent) {
 			return toolFailure(errAgentDenied, "permission_denied"), nil, nil
+		}
+		if input.Workspace == nil && h.buildAgents[input.Agent.Name] {
+			return buildNeedsWorkspace(), nil, nil
 		}
 		scope := sessionScope("")
 		var target *workspaceTarget
@@ -831,7 +837,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	} else {
 		listed := input.Agent
 		if target != nil {
-			listed = agentRef{agentNamespace, runAgentName(liveFP, target.template, target.in.URL, target.in.Commit)}
+			listed = agentRef{agentNamespace, runAgentName(liveFP, target.template, target.in.URL, target.in.Commit, h.runs.build[target.template])}
 		}
 		candidates, err := h.listCandidateSessions(callCtx, session, listed, issuedAt)
 		if callCtx.Err() != nil {
@@ -1185,6 +1191,27 @@ func effortNeedsWorkspace() *mcp.CallToolResult {
 	return toolFailure(errors.New("effort needs a named agent and a workspace, and is never used with session_id"), "invalid_argument")
 }
 
+func buildNeedsWorkspace() *mcp.CallToolResult {
+	return toolFailure(errors.New("this agent builds a repository: pass workspace with a url and a commit"), "permission_denied")
+}
+
+// buildRefusal is non-nil when agent is a build agent and url is not a public github.com repository's: an
+// uploaded folder or a listed private repository. It asks nobody, so it goes ahead of every check that does.
+func (h *filter) buildRefusal(agent, url string) *mcp.CallToolResult {
+	var refused string
+	switch {
+	case !h.buildAgents[agent]:
+		return nil
+	case h.runs.isSnapshot(url):
+		refused = "this agent builds only a public github.com repository, not an uploaded folder"
+	case h.runs.secretFor(url) != "":
+		refused = "this agent builds only a public github.com repository, not a listed private one"
+	default:
+		return nil
+	}
+	return toolFailure(errors.New(refused), "permission_denied")
+}
+
 // workspaceDefinition returns the definition of an agent that takes a workspace: only one named in the
 // workspace agents does, and only when the filter can create Agents. A non-nil result is the tool failure to
 // return.
@@ -1219,6 +1246,9 @@ func (h *filter) workspaceFor(agent agentRef, in *workspaceInput, effort string)
 	}
 	template, failed := h.runTemplate(agent.Name, effort)
 	if failed != nil {
+		return nil, failed
+	}
+	if failed := h.buildRefusal(agent.Name, in.URL); failed != nil {
 		return nil, failed
 	}
 	if err := h.runs.validate(*in); err != nil {
@@ -1260,6 +1290,9 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	}
 	template, failed := h.runTemplate(agent.Name, effort)
 	if failed != nil {
+		return nil, "", nil, failed
+	}
+	if failed := h.buildRefusal(agent.Name, in.URL); failed != nil {
 		return nil, "", nil, failed
 	}
 	if err := h.runs.checkPrepare(*in); err != nil {

@@ -188,7 +188,7 @@ func (h *filter) ownRunAgents(ctx context.Context, fingerprint string) (map[stri
 		return nil, err
 	}
 	for _, a := range agents {
-		if definition, level, ok := ownedRun(a, h.runs.private, fingerprint); ok {
+		if definition, level, ok := ownedRun(a, h.runs.private, h.runs.build, fingerprint); ok {
 			mine[a.Name] = ownRunAgent{agentState: a, definition: definition, level: level}
 		}
 	}

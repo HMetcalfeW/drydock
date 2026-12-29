@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -508,6 +509,103 @@ func TestWorkspaceAgentsReachNew(t *testing.T) {
 			}
 			require.NoError(t, err)
 			cleanup()
+		})
+	}
+}
+
+func TestBuildAgentsEnvironment(t *testing.T) {
+	t.Parallel()
+	const (
+		definitions = `{"sample":{"model":"m","provider":"mock"},"review":{"model":"m","provider":"mock"}}`
+		notAList    = "DRYDOCK_BUILD_AGENTS is not a JSON list of agent names"
+		repeated    = "DRYDOCK_BUILD_AGENTS holds an empty or repeated name"
+		noWorkspace = "DRYDOCK_BUILD_AGENTS names an agent that takes no workspace"
+	)
+	for _, tc := range []struct{ name, workspace, raw, wantErr string }{
+		{"absent", `["sample"]`, "", ""},
+		{"an empty list", `["sample"]`, `[]`, ""},
+		{"an agent that takes a workspace", `["sample"]`, `["sample"]`, ""},
+		{"bad JSON", `["sample"]`, `["sample"`, notAList},
+		{"not a list", `["sample"]`, `{"sample":true}`, notAList},
+		{"null", `["sample"]`, `null`, notAList},
+		{"a number in the list", `["sample"]`, `[1]`, notAList},
+		{"trailing data", `["sample"]`, `["sample"] []`, notAList},
+		{"an empty name", `["sample"]`, `[""]`, repeated},
+		{"a repeated name", `["sample"]`, `["sample","sample"]`, repeated},
+		{"an agent that takes no workspace", `["sample"]`, `["review"]`, noWorkspace},
+		{"the second takes no workspace", `["sample"]`, `["sample","review"]`, noWorkspace},
+		{"no agent takes a workspace", "", `["sample"]`, noWorkspace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_AGENT_DEFINITIONS"], config["DRYDOCK_WORKSPACE_AGENTS"] = definitions, tc.workspace
+			config["DRYDOCK_BUILD_AGENTS"] = tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
+type fixtureBearer struct{}
+
+func (fixtureBearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer fixture")
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// The filter that reads the variable refuses a build agent's request that names no repository, and prepares
+// the same request of an agent that is not one.
+func TestBuildAgentsReachNew(t *testing.T) {
+	t.Parallel()
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"status":{"authenticated":true,"audiences":["kagent-invocation"],`+
+			`"user":{"username":"system:serviceaccount:kagent:fixture-a","uid":"fixture-uid"}}}`)
+	}))
+	t.Cleanup(api.Close)
+	config, mount := fixtureEnvAndMount(t)
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(api.URL, "https://"))
+	require.NoError(t, err)
+	config["KUBERNETES_SERVICE_HOST"], config["KUBERNETES_SERVICE_PORT"] = host, port
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw})
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "ca.crt"), caPEM, 0o600))
+	config["DRYDOCK_AGENT_DEFINITIONS"] = `{"sample":{"model":"m","provider":"mock"},"review":{"model":"m","provider":"mock"}}`
+	config["DRYDOCK_WORKSPACE_AGENTS"], config["DRYDOCK_BUILD_AGENTS"] = `["sample","review"]`, `["sample"]`
+	handler, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	edge := httptest.NewServer(handler)
+	t.Cleanup(edge.Close)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1.0"}, nil).Connect(t.Context(),
+		&mcp.StreamableClientTransport{
+			Endpoint: edge.URL + "/mcp", HTTPClient: &http.Client{Transport: fixtureBearer{}, Timeout: 10 * time.Second},
+			MaxRetries: -1, DisableStandaloneSSE: true,
+		}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+
+	for _, tc := range []struct{ name, agent, refusal string }{
+		{"the build agent", "sample", "this agent builds a repository: pass workspace with a url and a commit"},
+		{"another agent", "review", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "prepare_invoke", Arguments: map[string]any{
+				"agent": map[string]any{"namespace": "kagent", "name": tc.agent}, "message": "build it",
+			}})
+			require.NoError(t, err)
+			require.Equal(t, tc.refusal != "", res.IsError, "%+v", res)
+			if tc.refusal != "" {
+				require.Len(t, res.Content, 1)
+				text, ok := res.Content[0].(*mcp.TextContent)
+				require.True(t, ok)
+				assert.Equal(t, tc.refusal, text.Text)
+			}
 		})
 	}
 }

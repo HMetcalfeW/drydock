@@ -133,8 +133,8 @@ func isRunAgentName(name string) bool { return runNamePattern.MatchString(name) 
 
 // runAgentName derives the per-request Agent's name from the verified caller and the inputs, so no state
 // is kept: dd-run- plus the first 20 hex of SHA-256 over the five inputs and the harness.
-func runAgentName(fingerprint, definition, url, commit string) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{runNameDomain, fingerprint, definition, runHarness, url, commit}, "\x00")))
+func runAgentName(fingerprint, definition, url, commit string, build bool) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{runNameDomain, fingerprint, definition, harnessName(build), url, commit}, "\x00")))
 	return runNamePrefix + hex.EncodeToString(sum[:])[:20]
 }
 
@@ -185,6 +185,8 @@ type runs struct {
 	commits *commitChecker
 	// private maps the URL of a listed private repository to its credential Secret's name (see secretFor).
 	private map[string]string
+	// build names the build agents, whose runs are on buildHarness.
+	build map[string]bool
 	// snapshots is the store of folder snapshots, or nil.
 	snapshots *snapshotStore
 	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
@@ -275,7 +277,7 @@ func (r *runs) ensure(ctx context.Context, fingerprint, definition string, in wo
 	if err := r.validate(in); err != nil {
 		return "", nil, err
 	}
-	name := runAgentName(fingerprint, definition, in.URL, in.Commit)
+	name := runAgentName(fingerprint, definition, in.URL, in.Commit, r.build[definition])
 	cur, err := r.api.get(ctx, name)
 	switch {
 	case err == nil:
@@ -316,10 +318,10 @@ func (r *runs) createRun(ctx context.Context, fingerprint, name, definition stri
 		return failure, err
 	}
 	secret := r.secretFor(in.URL)
-	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit, secret); err != nil {
+	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit, secret, r.build[definition]); err != nil {
 		return nil, err
 	}
-	if err := r.api.create(ctx, name, definition, in.URL, in.Commit, secret); err != nil && !errors.Is(err, errAgentExists) {
+	if err := r.api.create(ctx, name, definition, in.URL, in.Commit, secret, r.build[definition]); err != nil && !errors.Is(err, errAgentExists) {
 		return nil, err
 	}
 	return nil, nil
@@ -340,7 +342,7 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 		case cur.Deleting:
 			// On its way out: not reused, not sent to, not deleted again. The repeat finds it gone.
 			return failPreparing, nil
-		case !cur.matches(definition, in.URL, in.Commit, r.secretFor(in.URL)):
+		case !cur.matches(definition, in.URL, in.Commit, r.secretFor(in.URL), r.build[definition]):
 			return nil, errNameConflict
 		case cur.Ready:
 			return nil, nil

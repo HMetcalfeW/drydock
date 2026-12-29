@@ -130,7 +130,7 @@ func TestSnapshotWorkspaceRun(t *testing.T) {
 	require.NotNil(t, prep.Bytes)
 	assert.Equal(t, int64(3), *prep.Files)
 	assert.Equal(t, int64(4096), *prep.Bytes)
-	run := runAgentName(e.mine, "sample", e.url, localCommit)
+	run := runAgentName(e.mine, "sample", e.url, localCommit, false)
 	assert.Equal(t, run, prep.RunAgent)
 	assert.Equal(t, []string{e.path}, e.store.requests())
 	e.assertNothingSentOrWritten()
@@ -321,8 +321,8 @@ func TestSnapshotWorkspaceWithoutStore(t *testing.T) {
 func TestSnapshotRunOutlivesSnapshot(t *testing.T) {
 	t.Parallel()
 	seed := func(e *localEnv) string {
-		run := runAgentName(e.mine, "sample", e.url, localCommit)
-		e.kube.put(run, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true, spec: thinSpec("sample", e.url, localCommit, "")})
+		run := runAgentName(e.mine, "sample", e.url, localCommit, false)
+		e.kube.put(run, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true, spec: thinSpec("sample", e.url, localCommit, "", false)})
 		return run
 	}
 
@@ -450,7 +450,7 @@ func TestSnapshotRunNeverReady(t *testing.T) {
 	e := newLocalEnv(t)
 	s := e.session(testTokenA)
 	prep := e.prepare(s, e.arg())
-	e.kube.put(prep.RunAgent, &clusterAgent{uid: "uid-old", created: e.clock.now().Add(-6 * time.Minute), spec: thinSpec("sample", e.url, localCommit, "")})
+	e.kube.put(prep.RunAgent, &clusterAgent{uid: "uid-old", created: e.clock.now().Add(-6 * time.Minute), spec: thinSpec("sample", e.url, localCommit, "", false)})
 	res := e.call(s, "invoke_agent", invokeArgs(prep, e.arg()))
 	assertFailure(t, res, "workspace_failed")
 	assert.Contains(t, resultText(t, res), "The snapshot may have expired, or the worker pool was full")

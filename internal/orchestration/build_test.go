@@ -1,0 +1,397 @@
+package orchestration
+
+import (
+	"io"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The names of testFingerprint's runs of testRepoURL at testRepoCommit, computed by hand with shasum over
+// "drydock-run-v1\0<fingerprint>\0<definition>\0<harness>\0<url>\0<commit>". triageRunName is otherDefinition's on
+// kagent-default, as it was before build agents had a Harness of their own.
+const (
+	triageRunName = "dd-run-03216294cae3e55790d5"
+	buildRunName  = "dd-run-a2b8196ae583df0191c6" // definition "build", Harness drydock-build
+)
+
+const (
+	refusedNoWorkspace = "this agent builds a repository: pass workspace with a url and a commit"
+	refusedSnapshot    = "this agent builds only a public github.com repository, not an uploaded folder"
+	refusedPrivate     = "this agent builds only a public github.com repository, not a listed private one"
+)
+
+// buildAgents declares "build", a build agent, beside the review agent "sample".
+func buildAgents(c *Config) {
+	c.Agents = []string{"build", "review", "sample"}
+	c.Definitions = map[string]Definition{
+		"build":  {Model: "claude-sonnet-5-5", Provider: "mock"},
+		"sample": {Model: "claude-sonnet-5-5", Provider: "mock"},
+	}
+	c.WorkspaceAgents = []string{"build", "sample"}
+	c.BuildAgents = []string{"build"}
+}
+
+func TestRunNameHashesTheHarness(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, definition string
+		build            bool
+		want             string
+	}{
+		{"an existing review run keeps its name", otherDefinition, false, triageRunName},
+		{"a build run is named for the build Harness", "build", true, buildRunName},
+		{"the same inputs on the review Harness", "build", false, "dd-run-60b3e468c4950ff48272"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, runAgentName(testFingerprint, tc.definition, testRepoURL, testRepoCommit, tc.build))
+		})
+	}
+}
+
+func TestAgentManifestByHarness(t *testing.T) {
+	t.Parallel()
+	head := `{"apiVersion":"api.kagent.dev/v1alpha3","kind":"Agent","metadata":{"name":"` + testRunName +
+		`","namespace":"kagent"},"spec":{"template":{"ref":{"name":`
+	workspace := `"workspace":{"repositories":[{"url":"` + testRepoURL + `","ref":"` + testRepoCommit + `"}]}`
+	for _, tc := range []struct {
+		name, definition string
+		build            bool
+		want             string
+	}{
+		{"a review Agent is byte for byte what it was", "sample", false,
+			head + `"sample"}},"harnessRef":{"name":"kagent-default"},` + workspace + `}}`},
+		{"a build Agent has the build Harness and its one EgressPolicy", "build", true,
+			head + `"build"}},"harnessRef":{"name":"drydock-build"},` + workspace + `,"egressPolicyRefs":[{"name":"drydock-build"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := agentManifest(testRunName, tc.definition, testRepoURL, testRepoCommit, "", tc.build, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(body))
+		})
+	}
+}
+
+// The canary proves admission for the object that is then created, so both carry the build shape.
+func TestAgentAPIBuildBodies(t *testing.T) {
+	t.Parallel()
+	api, rec := newKubeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "dryRun=All" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, policyDenial("found: labels"))
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
+	require.NoError(t, api.create(t.Context(), testRunName, "build", testRepoURL, testRepoCommit, "", true))
+	require.NoError(t, api.admissionEnforcing(t.Context(), testRunName, "build", testRepoURL, testRepoCommit, "", true))
+	reqs := rec.all()
+	require.Len(t, reqs, 2)
+
+	spec := `"spec":{"template":{"ref":{"name":"build"}},"harnessRef":{"name":"drydock-build"},` +
+		`"egressPolicyRefs":[{"name":"drydock-build"}],` +
+		`"workspace":{"repositories":[{"url":"` + testRepoURL + `","ref":"` + testRepoCommit + `"}]}}`
+	meta := `{"apiVersion":"api.kagent.dev/v1alpha3","kind":"Agent","metadata":{"name":"` + testRunName + `","namespace":"kagent"`
+	assert.JSONEq(t, meta+`},`+spec+`}`, reqs[0].Body)
+	assert.JSONEq(t, meta+`,"labels":{"drydock-admission-canary":"true"}},`+spec+`}`, reqs[1].Body)
+}
+
+// Thin and matches decide what the filter reuses and lists as a run of its own.
+func TestBuildAgentShape(t *testing.T) {
+	t.Parallel()
+	type object = map[string]any
+	entry := object{"name": "drydock-build"}
+	for _, tc := range []struct {
+		name, harness       string
+		refs                any // nil: no egressPolicyRefs key
+		thin, review, build bool
+	}{
+		{"a review Agent", "kagent-default", nil, true, true, false},
+		{"a build Agent", "drydock-build", []any{entry}, true, false, true},
+		{"the build Harness with no egressPolicyRefs", "drydock-build", nil, false, false, false},
+		{"the build Harness with an empty list", "drydock-build", []any{}, false, false, false},
+		{"a second entry", "drydock-build", []any{entry, object{"name": "open"}}, false, false, false},
+		{"the entry twice", "drydock-build", []any{entry, entry}, false, false, false},
+		{"another policy", "drydock-build", []any{object{"name": "open"}}, false, false, false},
+		{"a group key", "drydock-build", []any{object{"name": "drydock-build", "group": "example.test"}}, false, false, false},
+		{"a kind key", "drydock-build", []any{object{"name": "drydock-build", "kind": "EgressPolicy"}}, false, false, false},
+		{"an entry with no name", "drydock-build", []any{object{}}, false, false, false},
+		{"a review Agent with the build entry", "kagent-default", []any{entry}, false, false, false},
+		{"a review Agent with another entry", "kagent-default", []any{object{"name": "open"}}, false, false, false},
+		{"a review Agent with an empty list", "kagent-default", []any{}, false, false, false},
+		{"another Harness with the entry", "open", []any{entry}, false, false, false},
+		{"another Harness with no egressPolicyRefs", "open", nil, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := object{
+				"template": object{"ref": object{"name": "build"}}, "harnessRef": object{"name": tc.harness},
+				"workspace": object{"repositories": []any{object{"url": testRepoURL, "ref": testRepoCommit}}},
+			}
+			if tc.refs != nil {
+				spec["egressPolicyRefs"] = tc.refs
+			}
+			state, err := decodeAgent(testRunName, []byte(agentObject(testRunName, "uid-1", time.Now(), ptr(true), spec)))
+			require.NoError(t, err)
+			assert.Equal(t, tc.thin, state.Thin, "thin")
+			assert.Equal(t, tc.review, state.matches("build", testRepoURL, testRepoCommit, "", false), "as a review Agent")
+			assert.Equal(t, tc.build, state.matches("build", testRepoURL, testRepoCommit, "", true), "as a build Agent")
+		})
+	}
+}
+
+func buildArgs(ws map[string]any) map[string]any {
+	args := map[string]any{"agent": agentArg("build"), "message": wsMessage}
+	if ws != nil {
+		args["workspace"] = ws
+	}
+	return args
+}
+
+func buildInvokeArgs(prep prepareInvokeOutput, ws map[string]any) map[string]any {
+	args := invokeArgs(prep, ws)
+	args["agent"] = agentArg("build")
+	return args
+}
+
+// prepareBuild prepares a repository run of the build agent.
+func (e *wsEnv) prepareBuild(s *mcp.ClientSession) prepareInvokeOutput {
+	e.t.Helper()
+	res := e.call(s, "prepare_invoke", buildArgs(wsArg()))
+	require.False(e.t, res.IsError, "%s", toolText(res))
+	return decodeStructured[prepareInvokeOutput](e.t, res)
+}
+
+// startBuild prepares and sends a repository run of the build agent and returns its receipt.
+func (e *wsEnv) startBuild(s *mcp.ClientSession) prepareInvokeOutput {
+	e.t.Helper()
+	prep := e.prepareBuild(s)
+	res := e.call(s, "invoke_agent", buildInvokeArgs(prep, wsArg()))
+	require.False(e.t, res.IsError, "%s", toolText(res))
+	return prep
+}
+
+// assertBuildRefused requires the refusal, and that nothing was asked of anyone, created or sent.
+func (e *wsEnv) assertBuildRefused(t *testing.T, res *mcp.CallToolResult, text string) {
+	t.Helper()
+	assertFailure(t, res, "permission_denied")
+	assert.Equal(t, text, resultText(t, res))
+	assert.Nil(t, res.StructuredContent, "no receipt")
+	assert.Zero(t, e.originRequests(), "no commit or size check")
+	assert.Zero(t, e.ctrl.sends.totalRequests.Load(), "no controller request")
+	assert.Zero(t, e.ctrl.reads.totalRequests.Load(), "no controller request")
+	assert.Zero(t, e.ctrl.sends.sendCount.Load(), "nothing may be sent")
+	assert.Zero(t, e.writes(), "nothing may be created, probed or deleted")
+}
+
+// A build agent takes one public github.com repository and nothing else.
+func TestBuildAgentRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		ws          func(*localEnv) map[string]any // nil: no workspace
+		prepareOnly bool                           // invoke_agent's workspace takes no ref
+		text        string
+	}{
+		{"no workspace", nil, false, refusedNoWorkspace},
+		{"an uploaded folder", (*localEnv).arg, false, refusedSnapshot},
+		{"an uploaded folder by ref", func(e *localEnv) map[string]any {
+			return map[string]any{"url": e.url, "ref": "main"}
+		}, true, refusedSnapshot},
+		{"a listed private repository", func(*localEnv) map[string]any { return privateArg() }, false, refusedPrivate},
+		{"a listed private repository by ref", func(*localEnv) map[string]any {
+			return map[string]any{"url": testPrivateURL, "ref": "main"}
+		}, true, refusedPrivate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newLocalEnv(t, buildAgents, privateRepositories)
+			s := e.session(testTokenA)
+			// A well formed message ID, which the review agent's prepare mints with no request to anyone.
+			messageID := e.prepare(s, nil).MessageID
+			var ws map[string]any
+			if tc.ws != nil {
+				ws = tc.ws(e)
+			}
+			type call struct {
+				name, tool string
+				args       map[string]any
+			}
+			calls := []call{{"prepare_invoke", "prepare_invoke", buildArgs(ws)}}
+			if !tc.prepareOnly {
+				calls = append(calls, call{"invoke_agent", "invoke_agent", buildInvokeArgs(prepareInvokeOutput{MessageID: messageID}, ws)})
+			}
+			if ws == nil {
+				calls = append(calls, call{"invoke_agent, synchronous", "invoke_agent", buildArgs(nil)})
+			}
+			for _, c := range calls {
+				t.Run(c.name, func(t *testing.T) {
+					e.assertBuildRefused(t, e.call(s, c.tool, c.args), tc.text)
+					assert.Empty(t, e.store.requests(), "the snapshot store is not asked")
+				})
+			}
+		})
+	}
+}
+
+// The agent that routing chooses meets the same refusals as one the caller named.
+func TestBuildAgentChosenByRouting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ws   func(*wsEnv) map[string]any
+		text string
+	}{
+		{"no workspace", func(*wsEnv) map[string]any { return nil }, refusedNoWorkspace},
+		{"an uploaded folder", func(e *wsEnv) map[string]any {
+			url := snapshotURLPrefix + callerFingerprint(e, testTokenA, testSubject) + "/" + localCommit
+			return map[string]any{"url": url, "commit": localCommit}
+		}, refusedSnapshot},
+		{"a listed private repository", func(*wsEnv) map[string]any { return privateArg() }, refusedPrivate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newFakeStore(t)
+			e := newRoutingEnv(t, choiceReply("build", 0.99, ""), time.Second, buildAgents, privateRepositories,
+				func(c *Config) { c.SnapshotStore = store.url })
+			e.assertBuildRefused(t, e.route(e.session(testTokenA), wsMessage, tc.ws(e.wsEnv)), tc.text)
+			assert.Empty(t, store.requests())
+		})
+	}
+	t.Run("a public repository is prepared for the build Harness", func(t *testing.T) {
+		t.Parallel()
+		e := newRoutingEnv(t, choiceReply("build", 0.99, ""), time.Second, buildAgents)
+		res := e.route(e.session(testTokenA), wsMessage, wsArg())
+		require.False(t, res.IsError, "%s", toolText(res))
+		prep := decodeStructured[prepareInvokeOutput](t, res)
+		assert.Equal(t, "build", prep.Agent.Name)
+		assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "build", testRepoURL, testRepoCommit, true), prep.RunAgent)
+	})
+}
+
+// A build agent takes no effort, whatever levels are configured for its name: a level's template has no build
+// shape.
+func TestBuildAgentTakesNoEffort(t *testing.T) {
+	t.Parallel()
+	levels := func(c *Config) {
+		c.Efforts = map[string]AgentEfforts{
+			"build":  {Default: "high", Allowed: []string{"max"}},
+			"sample": {Allowed: []string{"max"}},
+		}
+	}
+	for _, effort := range []string{"max", "high"} {
+		t.Run(effort, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, buildAgents, levels)
+			s := e.session(testTokenA)
+			messageID := e.prepare(s, nil).MessageID
+			for tool, args := range map[string]map[string]any{
+				"prepare_invoke": buildArgs(wsArg()),
+				"invoke_agent":   buildInvokeArgs(prepareInvokeOutput{MessageID: messageID}, wsArg()),
+			} {
+				res := e.call(s, tool, atEffort(args, effort))
+				assertFailure(t, res, "invalid_argument")
+				assert.Equal(t, "this agent takes no effort; leave effort out", resultText(t, res), tool)
+			}
+			assert.Zero(t, e.originRequests())
+			e.assertNothingSentOrWritten()
+		})
+	}
+	t.Run("list_agents offers none", func(t *testing.T) {
+		t.Parallel()
+		e := newWSEnv(t, buildAgents, levels)
+		res := e.call(e.session(testTokenA), "list_agents", map[string]any{})
+		require.False(t, res.IsError)
+		assert.JSONEq(t, `{"agents":[{"namespace":"kagent","name":"build"},{"namespace":"kagent","name":"review"},
+			{"namespace":"kagent","name":"sample","allowed_efforts":["max"]}]}`, mustJSON(t, res.StructuredContent))
+	})
+}
+
+func TestBuildAgentRun(t *testing.T) {
+	t.Parallel()
+	const spec = `{"template":{"ref":{"name":"build"}},"harnessRef":{"name":"drydock-build"},` +
+		`"egressPolicyRefs":[{"name":"drydock-build"}],` +
+		`"workspace":{"repositories":[{"url":"` + testRepoURL + `","ref":"` + testRepoCommit + `"}]}}`
+
+	t.Run("creates the admitted Agent, sends to it and reuses it", func(t *testing.T) {
+		t.Parallel()
+		e := newWSEnv(t, buildAgents)
+		s := e.session(testTokenA)
+		prep := e.prepareBuild(s)
+		run := runAgentName(prep.PrincipalFingerprint, "build", testRepoURL, testRepoCommit, true)
+		assert.Equal(t, run, prep.RunAgent)
+		for range 2 {
+			res := e.call(s, "invoke_agent", buildInvokeArgs(prep, wsArg()))
+			require.False(t, res.IsError, "%s", toolText(res))
+		}
+		require.Contains(t, e.kube.agents, run)
+		assert.Len(t, e.kube.agents, 1)
+		assert.JSONEq(t, spec, mustJSON(t, e.kube.spec(run)))
+		// The policy is asked about the object that is then created.
+		require.Len(t, e.kube.canaries, 1)
+		assert.JSONEq(t, spec, mustJSON(t, e.kube.canaries[0]))
+		assert.Equal(t, 1, e.events.count("create"))
+		ids, paths := e.sent()
+		assert.Equal(t, []string{prep.MessageID, prep.MessageID}, ids)
+		assert.Equal(t, []string{agentPathPrefix + run, agentPathPrefix + run}, paths)
+	})
+	t.Run("find_invocation finds its task", func(t *testing.T) {
+		t.Parallel()
+		e := newWSEnv(t, buildAgents)
+		s := e.session(testTokenA)
+		prep := e.startBuild(s)
+		e.ctrl.reads.addSession(findTestSession{
+			id: "sess-1", ownerToken: testTokenA, agent: "kagent/" + prep.RunAgent, state: "RUNTIME_STATE_READY",
+			createdAt: wsNow.Format(time.RFC3339),
+		})
+		e.ctrl.reads.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_WORKING",
+			items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", wsMessage)}})
+		res := e.call(s, "find_invocation", map[string]any{
+			"message_id": prep.MessageID, "agent": agentArg("build"), "workspace": wsArg(),
+			"expected_principal_fingerprint": prep.PrincipalFingerprint, "expected_content_sha256": prep.ContentSHA256,
+		})
+		require.False(t, res.IsError, "%s", toolText(res))
+		assert.Equal(t, "task-1", decodeStructured[asyncTaskResult](t, res).TaskID)
+	})
+	t.Run("list_runs shows it as the build agent's", func(t *testing.T) {
+		t.Parallel()
+		e := newListRunsEnv(t, buildAgents)
+		prep := e.startBuild(e.session(testTokenA))
+		e.add(testTokenA, "sess-1", "kagent/"+prep.RunAgent, 1, "TASK_STATE_WORKING")
+		got := e.listRuns(testTokenA)
+		require.False(t, got.res.IsError, "%+v", got.res)
+		require.Len(t, got.list.Runs, 1)
+		assert.Equal(t, agentRef{Namespace: agentNamespace, Name: "build"}, got.list.Runs[0].Agent)
+		assert.Equal(t, &workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, got.list.Runs[0].Workspace)
+	})
+	t.Run("list_sessions of the build agent shows it", func(t *testing.T) {
+		t.Parallel()
+		e := newRunsEnv(t, buildAgents)
+		prep := e.startBuild(e.session(testTokenA))
+		e.addRunSession(testTokenA, prep.RunAgent, "sess-1", "RUNTIME_STATE_READY")
+		got := e.list(testTokenA, map[string]any{"agent": agentArg("build")})
+		require.False(t, got.isError, got.raw)
+		assert.Equal(t, []string{"sess-1"}, got.runIDs(t))
+	})
+	t.Run("an Agent of another shape at its name is not used", func(t *testing.T) {
+		t.Parallel()
+		e := newWSEnv(t, buildAgents)
+		s := e.session(testTokenA)
+		prep := e.prepareBuild(s)
+		// The build definition on the review Harness.
+		e.kube.put(prep.RunAgent, &clusterAgent{
+			uid: "uid-other", created: e.clock.now(), ready: true,
+			spec: thinSpec("build", testRepoURL, testRepoCommit, "", false),
+		})
+		res := e.call(s, "invoke_agent", buildInvokeArgs(prep, wsArg()))
+		assertFailure(t, res, "internal")
+		assert.Equal(t, "per-request agent name conflict; nothing was sent", resultText(t, res))
+		e.assertNothingSentOrWritten()
+	})
+}

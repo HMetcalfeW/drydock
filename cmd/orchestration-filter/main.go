@@ -263,6 +263,10 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	build, err := buildAgents(getenv("DRYDOCK_BUILD_AGENTS"), workspace)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	maxRepository, err := wholeNumber(getenv, "DRYDOCK_MAX_REPOSITORY_MIB")
 	if err != nil {
 		return nil, nil, nil, err
@@ -304,6 +308,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 		AgentDescriptions:   descriptions,
 		Definitions:         definitions,
 		WorkspaceAgents:     workspace,
+		BuildAgents:         build,
 		Efforts:             efforts,
 		Runs:                runs,
 		MaxRepositoryMiB:    maxRepository,
@@ -365,20 +370,40 @@ func agentDefinitions(raw string) (map[string]orchestration.Definition, error) {
 	return definitions, nil
 }
 
-// workspaceAgents parses the optional JSON list of the agents that take a workspace. Unset or empty means
-// none; anything but a list of distinct names is refused. orchestration.New checks that each has a definition.
+// workspaceAgents parses the optional JSON list of the agents that take a workspace. orchestration.New checks
+// that each has a definition.
 func workspaceAgents(raw string) ([]string, error) {
+	return agentNames("DRYDOCK_WORKSPACE_AGENTS", raw)
+}
+
+// buildAgents parses the optional JSON list of the build agents, each of which must take a workspace.
+func buildAgents(raw string, workspace []string) ([]string, error) {
+	names, err := agentNames("DRYDOCK_BUILD_AGENTS", raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if !slices.Contains(workspace, name) {
+			return nil, errors.New("DRYDOCK_BUILD_AGENTS names an agent that takes no workspace")
+		}
+	}
+	return names, nil
+}
+
+// agentNames parses the optional JSON list of agent names in variable. Unset or empty means none; anything
+// but a list of distinct names is refused.
+func agentNames(variable, raw string) ([]string, error) {
 	if raw == "" {
 		return nil, nil
 	}
 	var names []string
 	if err := jsonv2.Unmarshal([]byte(raw), &names); err != nil || names == nil {
-		return nil, errors.New("DRYDOCK_WORKSPACE_AGENTS is not a JSON list of agent names")
+		return nil, errors.New(variable + " is not a JSON list of agent names")
 	}
 	seen := make(map[string]bool, len(names))
 	for _, name := range names {
 		if name == "" || seen[name] {
-			return nil, errors.New("DRYDOCK_WORKSPACE_AGENTS holds an empty or repeated name")
+			return nil, errors.New(variable + " holds an empty or repeated name")
 		}
 		seen[name] = true
 	}
