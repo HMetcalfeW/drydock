@@ -429,7 +429,7 @@ func TestRoutedReceiptIsBound(t *testing.T) {
 		e, s, prep := routed(t, wsArg())
 		res := e.call(s, "invoke_agent", args(prep, "review", wsArg()))
 		require.False(t, res.IsError, "%+v", res)
-		assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "review", testRepoURL, testRepoCommit), prep.RunAgent)
+		assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "review", testRepoURL, testRepoCommit, false), prep.RunAgent)
 		assert.True(t, e.kube.has(prep.RunAgent))
 		assert.Equal(t, 1, e.gw.calls())
 	})

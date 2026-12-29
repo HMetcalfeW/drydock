@@ -100,7 +100,7 @@ func TestWorkspaceAgentRefused(t *testing.T) {
 	t.Run("find_invocation still reads a run that was started before", func(t *testing.T) {
 		e := newWSEnv(t, declareReview)
 		prep := receipt(e)
-		run := runAgentName(prep.PrincipalFingerprint, "review", testRepoURL, testRepoCommit)
+		run := runAgentName(prep.PrincipalFingerprint, "review", testRepoURL, testRepoCommit, false)
 		e.ctrl.reads.addSession(findTestSession{
 			id: "sess-1", ownerToken: testTokenA, agent: agentNamespace + "/" + run, state: "RUNTIME_STATE_READY", createdAt: wsNow.Format(time.RFC3339),
 		})

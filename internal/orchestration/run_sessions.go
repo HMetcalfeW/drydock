@@ -79,7 +79,7 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 		h.logCallError(ctx, "listRunSessions", "agent_list", err)
 		return listing, false
 	}
-	owned := ownedRuns(agents, h.runs.private, fingerprint, definition)
+	owned := ownedRuns(agents, h.runs.private, h.runs.build, fingerprint, definition)
 	if len(owned) == 0 {
 		return listing, true
 	}
@@ -94,7 +94,7 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 // was started at. Its name must recompute from the live caller's fingerprint and its own spec: that of the
 // definition's own template or of <definition>.<level>, whether or not the level is still listed, since the name
 // proves the owner. One that names a credential counts only while private gives that one for its repository.
-func ownedRun(a agentState, private map[string]string, fingerprint string) (definition, level string, ok bool) {
+func ownedRun(a agentState, private map[string]string, build map[string]bool, fingerprint string) (definition, level string, ok bool) {
 	ws := a.Spec.Workspace
 	if ws == nil || len(ws.Repositories) != 1 {
 		return "", "", false
@@ -106,17 +106,17 @@ func ownedRun(a agentState, private map[string]string, fingerprint string) (defi
 		// An Agent created without a credential stays as it was, also when its repository is listed now.
 		secret = private[repo.URL]
 	}
-	ok = (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, secret) &&
-		a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref)
+	ok = (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, secret, build[template]) &&
+		a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref, build[template])
 	return definition, level, ok
 }
 
 // ownedRuns is the per-request Agents of definition that are the caller's (ownedRun), newest first. One that is
 // being deleted or is not Ready counts: its sessions can still be read.
-func ownedRuns(agents []agentState, private map[string]string, fingerprint, definition string) []agentState {
+func ownedRuns(agents []agentState, private map[string]string, build map[string]bool, fingerprint, definition string) []agentState {
 	var owned []agentState
 	for _, a := range agents {
-		if name, _, ok := ownedRun(a, private, fingerprint); ok && name == definition {
+		if name, _, ok := ownedRun(a, private, build, fingerprint); ok && name == definition {
 			owned = append(owned, a)
 		}
 	}
