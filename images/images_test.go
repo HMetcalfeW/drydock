@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -562,7 +563,11 @@ func TestBuildAgentDockerfile(t *testing.T) {
 		assert.NotZero(t, info.Mode()&0o111, "drydock-patch must be executable")
 	})
 	t.Run("Claude Code's policy file is root's and denies whole tools", func(t *testing.T) {
-		assert.Contains(t, instructions, "COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json")
+		copied := slices.Index(instructions, "COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json")
+		made := slices.Index(instructions, "RUN install -d -m 0755 /etc/claude-code")
+		require.Positive(t, copied)
+		require.Positive(t, made)
+		assert.Less(t, made, copied, "COPY would make the directory with the file's mode, which user 65532 cannot enter")
 		var settings map[string]map[string][]string
 		require.NoError(t, json.Unmarshal([]byte(read(t, "build-agent", "managed-settings.json")), &settings))
 		require.Len(t, settings, 1)

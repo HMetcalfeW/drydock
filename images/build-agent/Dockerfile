@@ -19,6 +19,8 @@ COPY --from=go /usr/local/go /usr/local/go
 RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
 COPY --chmod=0755 drydock-patch /usr/local/bin/drydock-patch
 # Claude Code's policy file, which it reads before any other settings and which user 65532 cannot change. Its
-# deny rules hold although kagent starts Claude Code with --dangerously-skip-permissions.
+# deny rules hold although kagent starts Claude Code with --dangerously-skip-permissions. The directory is made
+# first: COPY would give it the file's mode, and then nobody but root could open the file.
+RUN install -d -m 0755 /etc/claude-code
 COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json
 USER 65532:65532
