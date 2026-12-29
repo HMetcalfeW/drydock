@@ -4,6 +4,8 @@
 {{- $limit := $config.maxRepositoryMiB | default 250 | int }}
 {{- /* A repository limit above the storage raises it: an upload near that limit could never fit otherwise. */}}
 {{- $storage := max ($config.snapshotStorageMiB | default 1024 | int) $limit }}
+{{- /* The emptyDir holds the storage and, with room over it, the one upload being checked. */}}
+{{- $volume := add $storage $limit 256 }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -76,8 +78,13 @@ spec:
             requests:
               cpu: 10m
               memory: 32Mi
+              ephemeral-storage: 64Mi
             limits:
               memory: {{ printf "%dMi" ($config.snapshotMemoryLimitMiB | default 1024 | int) }}
+{{- /* Every container here has an ephemeral-storage limit, so the emptyDir counts against their sum. The limit is
+the volume and 64 MiB more: a smaller one would evict the store for filling the volume it is allowed to fill. The
+64 MiB hold the logs, of which a kubelet keeps 50 MiB by default (5 files of 10 MiB). */}}
+              ephemeral-storage: {{ printf "%dMi" (add $volume 64) }}
           volumeMounts:
             - name: snapshots
               mountPath: /var/lib/drydock-snapshots
@@ -88,7 +95,7 @@ spec:
         # Room over the storage the store counts for the one upload it is checking.
         - name: snapshots
           emptyDir:
-            sizeLimit: {{ printf "%dMi" (add $storage $limit 256) | quote }}
+            sizeLimit: {{ printf "%dMi" $volume | quote }}
         - name: tls
           projected:
             sources:

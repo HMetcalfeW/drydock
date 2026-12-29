@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,10 +60,11 @@ func helmDryRun(t *testing.T, args ...string) string {
 }
 
 // dryRunFacts runs the script's jq program on a dry run's output and returns what it prints, by kind: the
-// names after "model ", "agent " and "secret ", whether "decisions" came out, and the provider types.
+// names after "model ", "agent " and "secret ", whether "decisions" came out, the provider types, and the values
+// keys after "tag ".
 type dryRunFacts struct {
-	models, agents, types, secrets []string
-	decisions                      bool
+	models, agents, types, secrets, tags []string
+	decisions                            bool
 }
 
 func factsOf(t *testing.T, dry string) dryRunFacts {
@@ -86,6 +88,8 @@ func factsOf(t *testing.T, dry string) dryRunFacts {
 			f.types = append(f.types, name)
 		case "secret":
 			f.secrets = append(f.secrets, name)
+		case "tag":
+			f.tags = append(f.tags, name)
 		case "decisions":
 			f.decisions = true
 		default:
@@ -94,7 +98,33 @@ func factsOf(t *testing.T, dry string) dryRunFacts {
 	}
 	slices.Sort(f.models)
 	slices.Sort(f.agents)
+	slices.Sort(f.tags)
 	return f
+}
+
+// unpinnedImages are the values keys of drydock's own images that the render runs without a sha256 digest, sorted.
+func unpinnedImages(t *testing.T, text string) []string {
+	t.Helper()
+	keys := map[string]string{
+		"mock-llm":             "mock.image",
+		"orchestration-filter": "orchestration.filterImage",
+		"drydock-snapshots":    "orchestration.snapshotImage",
+	}
+	pinned := regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
+	var out []string
+	for _, d := range parseDocs(t, text) {
+		key, ours := keys[str(d.obj, "metadata", "name")]
+		if !ours || str(d.obj, "kind") != "Deployment" {
+			continue
+		}
+		image, ok := at(t, d.obj, "spec", "template", "spec", "containers", 0, "image").(string)
+		require.True(t, ok, "%s has no image", key)
+		if !pinned.MatchString(image) {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // names are the metadata.name of every object of this kind in the rendered text, sorted.
@@ -155,6 +185,7 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 			assert.Equal(t, wantAgents, facts.agents, "the agents jq derives are the ones the chart renders")
 			// A decision model is served by the decisions listener: the golden renders it, and jq says so.
 			assert.Equal(t, strings.Contains(rendered, "name: decisions"), facts.decisions, "jq flags a decision model exactly when the render has the decisions listener")
+			assert.Equal(t, unpinnedImages(t, rendered), facts.tags, "jq flags exactly the images the render runs that no digest pins")
 		})
 	}
 }
