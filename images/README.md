@@ -12,6 +12,31 @@ describes. Each base image is pinned by digest.
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
 | [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | kagent's `golang-adk` image |
 
+## Images on another cluster
+
+Three chart keys take an image.
+
+| Chart key | Image |
+|---|---|
+| `mock.image` | the mock, `mock-llm` |
+| `orchestration.filterImage` | [`orchestration-filter`](#orchestration-filter) |
+| `orchestration.snapshotImage` | [`snapshot-store`](#snapshot-store) |
+
+With `DRYDOCK_PLATFORM=existing` or `disposable`, `make profile` refuses an image that the release would
+run unless a digest pins it. A tag can move to another image. A digest cannot. Set the keys you use in a
+[deployment file](../docs/deployment.md):
+
+```yaml
+mock:
+  image: <registry>/mock-llm@sha256:<digest>
+orchestration:
+  filterImage: <registry>/orchestration-filter@sha256:<digest>
+  snapshotImage: <registry>/drydock-snapshot-store@sha256:<digest>
+```
+
+Replace each `<registry>` and `<digest>`. Use the digest of an image that you pushed, or one from a
+[signed release](#signed-releases). On kind, leave these keys out.
+
 ## Signed releases
 
 The repository owner runs **release images** from the Actions tab on reviewed `main` after CI passes

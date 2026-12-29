@@ -237,6 +237,13 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
   write `RoleBinding` there.
+- Every Deployment the chart renders meets the restricted Pod Security Standard, turns service links off, sets
+  a memory limit and an ephemeral-storage limit, and mounts no ServiceAccount token unless it calls the
+  Kubernetes API (the filter does). `TestPodsMeetRestricted` checks every rendered Deployment, a new one
+  included.
+- Off kind (`existing`, `disposable`) `hack/profile.sh` refuses an image that is not pinned by digest:
+  `mock.image`, `orchestration.filterImage` and `orchestration.snapshotImage`. `mock.image` accepts only the
+  kind default or a digest.
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
