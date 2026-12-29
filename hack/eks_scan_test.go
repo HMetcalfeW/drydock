@@ -170,6 +170,8 @@ func eksScanBadCalls(src string) (bad, calls []string) {
 		if strings.HasPrefix(code, "#") {
 			continue
 		}
+		// The advice to sign in again names two aws commands and runs neither.
+		code = strings.ReplaceAll(code, signInAgain("$AWS_PROFILE_NAME"), "")
 		runs += strings.Count(code, `"$AWS"`)
 		if eksScanBare.MatchString(code) || eksScanUnquoted.MatchString(code) {
 			bad = append(bad, "runs aws outside aws_read: "+code)
@@ -205,6 +207,7 @@ func TestEKSScanIsReadOnly(t *testing.T) {
 		"an operation in a name":    `aws_read "$region" ec2 "$operation"`,
 		"a bare aws":                `  aws ec2 delete-nat-gateway`,
 		"aws in a substitution":     `out="$(aws ec2 describe-regions)"`,
+		"aws beside the advice":     signInAgain("$AWS_PROFILE_NAME") + `; aws ec2 delete-volume`,
 		"the path unquoted":         `$AWS ec2 delete-volume`,
 		"a second run of the path":  "\"$AWS\" \"$@\"\n\"$AWS\" ec2 delete-volume",
 	} {
