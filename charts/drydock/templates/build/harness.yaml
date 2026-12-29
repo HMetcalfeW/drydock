@@ -31,6 +31,9 @@ spec:
       value: /data/go-cache
     - name: GOMODCACHE
       value: /data/go/pkg/mod
+    # /data is on the node's disk, /tmp is memory of the sandbox.
+    - name: GOTMPDIR
+      value: /data
     - name: DRYDOCK_MAX_PATCH_KIB
       value: {{ printf "%d" (int64 .Values.build.maxPatchKiB) | quote }}
     - name: BASH_MAX_OUTPUT_LENGTH

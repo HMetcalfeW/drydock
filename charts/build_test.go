@@ -525,6 +525,7 @@ spec:
     - {name: GOPATH, value: /data/go}
     - {name: GOCACHE, value: /data/go-cache}
     - {name: GOMODCACHE, value: /data/go/pkg/mod}
+    - {name: GOTMPDIR, value: /data}
     - {name: DRYDOCK_MAX_PATCH_KIB, value: "24"}
     - {name: BASH_MAX_OUTPUT_LENGTH, value: "150000"}
     - {name: BASH_DEFAULT_TIMEOUT_MS, value: "1200000"}

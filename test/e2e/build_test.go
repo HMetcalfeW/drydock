@@ -80,6 +80,7 @@ var (
 		{"GOPATH", "/data/go"},
 		{"GOCACHE", "/data/go-cache"},
 		{"GOMODCACHE", "/data/go/pkg/mod"},
+		{"GOTMPDIR", "/data"},
 		{"DRYDOCK_MAX_PATCH_KIB", strconv.Itoa(buildPatchKiB)},
 		{"BASH_MAX_OUTPUT_LENGTH", "150000"},
 		{"BASH_DEFAULT_TIMEOUT_MS", "1200000"},
