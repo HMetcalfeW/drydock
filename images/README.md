@@ -85,7 +85,7 @@ the binary, running as user 65532.
   `hack/orchestration-kind.sh` builds it in CI. `hack/local-review-kind.py` builds it for a live review.
 - **Based on.** `golang`, pinned by digest, for the build stage, and `gcr.io/distroless/static:nonroot`,
   pinned by digest, for the final stage. A comment in the Dockerfile asks you to keep the Go tag in step
-  with `GO_VERSION` in `install/versions.env`. `make lint` checks that only for the root `Dockerfile`.
+  with `GO_VERSION` in `install/versions.env`, and `make lint` checks it.
 - **Build context.** [`Dockerfile.dockerignore`](orchestration-filter/Dockerfile.dockerignore) limits the
   context to `go.mod`, `go.sum`, `cmd/orchestration-filter` and `internal/orchestration`.
 - **Drift check.** None. The build scripts refuse to build from files that git does not track.
