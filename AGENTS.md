@@ -137,7 +137,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line; it also reports the default StorageClass, the network policy setting and the nodes labelled for worker pods, which never change the exit status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -489,7 +489,16 @@ the scripts clean what they receive only from their own start. Run `hack/profile
 Under `kind`, `kubectl` and `helm` reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
-but `https://127.0.0.1:PORT`; under `existing` (`REAL_HOME/.config/drydock/cluster-trust.json` + `DRYDOCK_KUBECONFIG`) or `disposable` (`DRYDOCK_DISPOSABLE_TRUST_FILE` + full-file `DRYDOCK_DISPOSABLE_TRUST_SHA256`), `hack/existing-admin.sh` validates trust, rejects `~/.kube/config` and forbidden kubeconfig fields (`exec`, `auth-provider`, `tokenFile`, external cert/key/CA paths, `insecure-skip-tls-verify`, `proxy-url`, `tls-server-name`), projects only the validated scalar fields into `$SCRATCH_HOME/kube/config`, and verifies the `kube-system/drydock-e2e-disposable` cluster marker before any keyring read or mutation; `.kube/config` is never used on these paths. `profile.sh`,
+but `https://127.0.0.1:PORT`; under `existing` (`REAL_HOME/.config/drydock/cluster-trust.json` + `DRYDOCK_KUBECONFIG`) or `disposable` (`DRYDOCK_DISPOSABLE_TRUST_FILE` + full-file `DRYDOCK_DISPOSABLE_TRUST_SHA256`), `hack/existing-admin.sh` validates trust, rejects `~/.kube/config` and forbidden kubeconfig fields (`exec`, `auth-provider`, `tokenFile`, external cert/key/CA paths, `insecure-skip-tls-verify`, `proxy-url`, `tls-server-name`), projects only the validated scalar fields into `$SCRATCH_HOME/kube/config`, and verifies the `kube-system/drydock-e2e-disposable` cluster marker before any keyring read or mutation; `.kube/config` is never used on these paths.
+A kubeconfig that a person supplies is refused when it names `exec`, `auth-provider`, a token or a
+token file. The one `exec` entry drydock accepts is the one it writes itself for a trust file with an
+`eks` object: the system `aws` that `use_aws` accepts (from a fixed directory, outside the repository, owned by
+you or root; it is not hash-checked) by absolute path, fixed arguments, fixed variables added to the script's
+cleaned environment, no shell. The token that command prints goes from its standard output into the memory of the
+tool that asked. drydock never reads it, stores it or passes it on. That `eks` object, with exactly the five keys
+`cluster_name`, `region`, `role_arn`, `aws_profile` and `certificate_authority_data`, takes the place of the
+supplied kubeconfig under `existing` and `disposable`, and nothing else is asked of the cluster until
+`kubectl auth whoami` has named that role. `profile.sh`,
 `subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
 (`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
