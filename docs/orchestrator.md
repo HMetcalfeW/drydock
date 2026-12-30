@@ -411,7 +411,8 @@ A caller gets fixed text, such as `orchestration backend unavailable`. The filte
 line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API,
 for each [ref lookup](#what-ref-means) or [commit check](#what-commit_check-means) that gets no usable answer
 from `github.com`, and for a [size check](#the-size-limit) that refuses or does not check. A call that is
-[refused at the limit of calls at once](#too-many-calls-at-once) writes one too:
+[refused at the limit of calls at once](#too-many-calls-at-once) writes one too, and so does a per-request Agent
+that is not what the gateway made for the caller (`class` `conflict`), for a new run or for a follow-up:
 
 ```sh
 kubectl -n kagent logs deploy/orchestration-filter
@@ -421,7 +422,7 @@ kubectl -n kagent logs deploy/orchestration-filter
 |---|---|
 | `func` | the function that saw the failure |
 | `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure`, `token_review`, `ref_lookup` or `commit_check` |
-| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict`, `calls_at_limit` (with `func` `ServeHTTP`, `op` `admit` and `status` 429), `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
+| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict` (the per-request Agent of that name differs from what the gateway makes for the caller; `op` is `agent_present` for a follow-up), `calls_at_limit` (with `func` `ServeHTTP`, `op` `admit` and `status` 429), `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
 | `status` | the HTTP status, when there is one |
 
 A `commit_check` line does not stop the run: that check fails open, so the run goes on with the commit
@@ -434,11 +435,11 @@ are not logged: a tool error with `not_found`, `permission_denied`, `invalid_arg
 not found, not yours or not a usable ID. A JSON-RPC error that the gateway relays to an A2A caller is not logged
 either, because the caller receives it. An A2A caller gets the controller's error object as it is, because the
 gateway passes that protocol's reply through. A model reads an MCP tool result, so when a call is refused or
-fails, that result holds the gateway's own text and at most an error code that the gateway knows. There are two
-exceptions, both taken from the controller's reply: the refusal of a `from_item` past the last item names the
-task's item count, and an `invoke_agent` call whose task failed, was rejected or needs authentication gives the
-session, context and task IDs with that state. A successful read returns the controller's content. The sweep's
-own lines carry the same `class` and `status`.
+fails, that result takes nothing from the controller's reply but an error code that the gateway knows. There are
+two exceptions: the refusal of a `from_item` past the last item names the task's item count, and an
+`invoke_agent` call whose task failed, was rejected or needs authentication gives the session, context and task
+IDs with that state. A successful read returns the controller's content. The sweep's own lines carry the same
+`class` and `status`.
 
 ### Run an agent on one repository (`workspace`)
 
