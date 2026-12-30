@@ -880,7 +880,8 @@ spec:
     - name: GOTOOLCHAIN
       value: local
     # The pipe makes Go try the module's own host after any error from the proxy, not only 404 and 410. The
-    # proxy redirects some module zips to storage.googleapis.com, which is not on the default list.
+    # proxy redirects some module zips to storage.googleapis.com, which is not on the default list. The cost: Go
+    # also tries the module's own host when the proxy blocks a module as malicious.
     - name: GOPROXY
       value: "https://proxy.golang.org|direct"
     - name: GOSUMDB

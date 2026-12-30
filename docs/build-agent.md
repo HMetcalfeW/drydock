@@ -133,7 +133,8 @@ agents:
   `drydock-patch`, and the prompt is what asks for that.
 - **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** The gateway
   names each repository run after the agent and its harness. After a switch, the agent's old runs are no longer
-  listed for it or continued, and an old receipt starts a second run.
+  listed for it or continued, and an old receipt starts a second run. Runs that were started at a chosen reasoning
+  level are the exception: the gateway still lists and accepts them, and they have no shell.
 
 ## Run one
 
@@ -257,9 +258,9 @@ sandbox reaches the inference gateway and the controller.
   to the list does not make Go use it.
 - **Some Go modules do not download.** The Go proxy answers some module zips with a redirect to
   `storage.googleapis.com`, which is not on the default list. Go then fetches the module with `git` from the
-  module's own host, and still checks its sum with `sum.golang.org`. That needs a host on the list, so it works
-  for a module on `github.com`. It fails for one served from another domain, such as `google.golang.org/api` or
-  `k8s.io/kubernetes`. The error names that domain:
+  module's own host. It still checks the sum, against the repository's `go.sum` or, for a module that is not in it,
+  with `sum.golang.org`. That needs a host on the list, so it works for a module on `github.com`. It fails for one
+  served from another domain, such as `google.golang.org/api` or `k8s.io/kubernetes`. The error names that domain:
 
   ```text
   unrecognized import path "google.golang.org/api": https fetch: Get "https://google.golang.org/api?go-get=1": ...
@@ -268,6 +269,10 @@ sandbox reaches the inference gateway and the controller.
   It names `storage.googleapis.com` instead where the repository sets a `GOPROXY` of its own without `direct`.
   To fetch such modules, add `https://storage.googleapis.com` to `egressOrigins`, beside the default ones. The
   cost: the sandbox can then reach every bucket there, and can send what it holds to one.
+- **Go can fetch a module that the Go proxy blocks.** The proxy refuses modules that it knows to be malicious
+  (`403 Forbidden`, "SECURITY ERROR"). Go then tries the module's own host, as it does after every error of the
+  proxy, and the sum does not stop it: `sum.golang.org` can still list such a module. Check every new or changed
+  dependency in a patch before you apply it.
 - **The memory and CPU limits are bookings on one worker.** With the defaults, two build sandboxes fill kind's
   worker, or one build sandbox and five other agents. A run that finds no room waits about 60 seconds and is then
   refused ([sizing](architecture.md#worker-and-actor-sizing)). A sandbox larger than the worker has nowhere to
