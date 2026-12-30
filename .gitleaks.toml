@@ -1,28 +1,22 @@
-# Extends the built-in rules.
+# Extends the built-in rules. make lint scans the commit history with this file, and the working tree
+# with .gitleaks-dir.toml, which extends it.
 title = "drydock gitleaks config"
 
 [extend]
 useDefault = true
 
-[[allowlists]]
-description = "gitignored local state"
-paths = [
-  '''(^|/)\.bin/''',
-  '''(^|/)\.cache/''',
-  '''(^|/)\.kube/''',
-  '''(^|/)\.terraform/''',
-  '''\.tfstate(\..*)?$''',
-]
+# Allowlists of one built-in rule sit under that rule: gitleaks drops an allowlist that names
+# targetRules when another file (.gitleaks-dir.toml) extends this one.
+[[rules]]
+id = "generic-api-key"
 
-[[allowlists]]
+[[rules.allowlists]]
 description = "public sha256 of the pinned Gateway API manifest, not a credential"
-targetRules = ["generic-api-key"]
 paths = ['''^install/versions\.env$''']
 
-[[allowlists]]
+[[rules.allowlists]]
 description = "the cost allocation tag key iamPrincipal/drydock, a public AWS tag name that the AWS module's tests assert on; not a credential"
 condition = "AND"
-targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^iamPrincipal/drydock$''']
 paths = ['''(^|/)infra/aws/bedrock/tests/[^/]+\.tftest\.hcl$''']

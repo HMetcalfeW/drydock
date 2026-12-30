@@ -363,6 +363,60 @@ bedrock_account() {
   INVOKE_SESSION_ARN="arn:aws:sts::$account:assumed-role/$BEDROCK_INVOKE_ROLE/$BEDROCK_SESSION_NAME"
 }
 
+# eks_tfvars: sets EKS_ACCOUNT, EKS_REGION and EKS_CLUSTER from aws_account_id, region and cluster_name in the
+# private tfvars of the EKS module (<your home directory>/.config/drydock/eks.tfvars, docs/eks.md), with the checks
+# of bedrock_account on the directory and the file. The file is read as data: the account and the region exactly
+# once, the cluster name at most once (default eks-drydock), each a quoted value of the form infra/aws/eks accepts.
+# Every line that assigns one of the three counts, so a cluster name that is not of that form is refused and never
+# replaced by the default. A block comment, a heredoc, an object or a byte order mark can hide such a line from this
+# reader or show it one that tofu does not read as that variable, so a file with any of them is refused; no value the
+# module accepts holds their opening marks. No message prints a value.
+EKS_ACCOUNT=""
+EKS_REGION=""
+EKS_CLUSTER=""
+eks_tfvars() {
+  local dir="$REAL_HOME/.config/drydock" file problem physical line key value
+  local account="" region="" cluster="" accounts=0 regions=0 clusters=0
+  local assigns='^[[:space:]]*(aws_account_id|region|cluster_name)[[:space:]]*=(.*)$'
+  local quoted='^[[:space:]]*"([^"]*)"[[:space:]]*(#.*|//.*)?$'
+  local account_re='^[0-9]{12}$' region_re='^[a-z]{2}(-[a-z]+)+-[0-9]$' cluster_re='^[a-z][a-z0-9-]{2,24}$'
+  file="$dir/eks.tfvars"
+  [ -f "$file" ] || refuse_bedrock "$file is missing: it holds aws_account_id, region and cluster_name of the cluster; see docs/eks.md"
+  for physical in "$dir" "$file"; do
+    if problem="$(private_path_problem "$physical")"; then
+      refuse_bedrock "$physical $problem; the private directory and the files read from it must be yours, not links, not writable by others (docs/eks.md)"
+    fi
+  done
+  physical="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse_bedrock "cannot resolve $dir; see docs/eks.md"
+  tmpdir_ok "$physical" || refuse_bedrock "$dir is not a directory you own outside the repository; the account ID must stay outside it (docs/eks.md)"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'/*'* | *'<<'* | *'{'* | $'\357\273\277'*)
+        refuse_bedrock "$file holds a /* comment, a << string, a { or a byte order mark, which this script does not read; write comments with # and values in quotes (docs/eks.md)"
+        ;;
+    esac
+    [[ "$line" =~ $assigns ]] || continue
+    key="${BASH_REMATCH[1]}"
+    value=""
+    if [[ "${BASH_REMATCH[2]}" =~ $quoted ]]; then value="${BASH_REMATCH[1]}"; fi
+    case "$key" in
+      aws_account_id) account="$value" accounts=$((accounts + 1)) ;;
+      region) region="$value" regions=$((regions + 1)) ;;
+      cluster_name) cluster="$value" clusters=$((clusters + 1)) ;;
+    esac
+  done <"$file"
+  [ "$clusters" -ne 0 ] || cluster=eks-drydock
+  { [ "$accounts" -eq 1 ] && [[ "$account" =~ $account_re ]]; } ||
+    refuse_bedrock "$file must hold exactly one line aws_account_id = \"<12 digits>\"; see docs/eks.md"
+  { [ "$regions" -eq 1 ] && [[ "$region" =~ $region_re ]]; } ||
+    refuse_bedrock "$file must hold exactly one line region = \"<a region>\"; see docs/eks.md"
+  { [ "$clusters" -le 1 ] && [[ "$cluster" =~ $cluster_re ]]; } ||
+    refuse_bedrock "$file must hold at most one line cluster_name = \"<3 to 25 lowercase letters, digits and hyphens, a letter first>\"; see docs/eks.md"
+  EKS_ACCOUNT="$account"
+  EKS_REGION="$region"
+  EKS_CLUSTER="$cluster"
+}
+
 # refuse_aws_alias COMMAND: refuses when the AWS CLI's alias file redefines COMMAND. An alias replaces the built-in
 # command, so whatever it runs would answer in its place: for sts it could print the ARN we compare, for eks it would
 # make the token. The CLI has no switch that turns aliases off. A line that sets the key COMMAND, or the section
@@ -839,13 +893,22 @@ trusted_tool() {
   printf '%s\n' "$bin"
 }
 
+# git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
+git_plain() {
+  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" --work-tree="$ROOT" "$@"
+}
+
 # check_chart_files: exits when charts/drydock holds a file git does not track, ignored or not (a
 # templates/x.private.yaml that .gitignore hides would be rendered and applied all the same). Tracked
 # files that were modified are allowed: git status shows them. git runs with no attributes file, hook
 # or filesystem monitor from configuration, ls-files runs no filter, and --work-tree outranks a
-# core.worktree in .git/config that would point the check at an empty directory.
+# core.worktree in .git/config that would point the check at an empty directory. charts and charts/drydock
+# must not be links: helm follows one, and git lists nothing below it.
 check_chart_files() {
-  local extra
+  local extra dir
+  for dir in charts charts/drydock; do
+    [ ! -L "$ROOT/$dir" ] || die "$dir is a link; helm would follow it and render files git does not track. Replace it with a directory."
+  done
   command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that charts/drydock holds only tracked files"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- charts/drydock | tr '\0' '\n')" ||

@@ -468,6 +468,22 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 				}
 			})
 		}
+		for _, dir := range []string{"charts", "charts/drydock"} {
+			t.Run(name+": a link at "+dir+" is refused before any tool runs", func(t *testing.T) {
+				t.Parallel()
+				f := build(t)
+				elsewhere := filepath.Join(f.rec, "elsewhere")
+				require.NoError(t, os.Rename(filepath.Join(f.root, dir), elsewhere))
+				require.NoError(t, os.Symlink(elsewhere, filepath.Join(f.root, dir)))
+				f.write(t, "charts/drydock/templates/new.yaml", "# untracked\n")
+				res := run(t, f)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "error: "+dir+" is a link")
+				for _, tool := range []string{"kubectl", "helm"} {
+					assert.Empty(t, f.callsTo(t, tool), tool+" never ran")
+				}
+			})
+		}
 		t.Run(name+": a clean filter and a monitor in the git configuration never run", func(t *testing.T) {
 			t.Parallel()
 			f := build(t)

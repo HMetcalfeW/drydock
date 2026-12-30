@@ -270,7 +270,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
 	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
 	writeFile(t, lib, patched, 0o700)
-	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "oci-digests.txt"} {
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "kagent-config-eks.yaml", "oci-digests.txt"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
@@ -1475,6 +1475,7 @@ func TestCheckVersions(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", tc.tf)
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			for _, s := range tc.wantStderr {
@@ -1517,6 +1518,7 @@ func TestCheckVersionsDockerfiles(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			f.write(t, tc.path, tc.content)
 			res := f.run(t, "check-versions.sh", nil)
 			if tc.want == "" {
@@ -1558,18 +1560,37 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			wantCode: 1, wantStderr: "install.substrate.version '<none>'",
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	// Each file is changed alone: the other keeps the committed version.
+	for _, rel := range []string{"install/kagent-config.yaml", "install/kagent-config-eks.yaml"} {
+		fixture := func(t *testing.T) *fixture {
+			t.Helper()
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
-			f.write(t, "install/kagent-config.yaml", tc.config)
+			f.writeEKSModule(t)
+			return f
+		}
+		for _, tc := range tests {
+			t.Run(rel+", "+tc.name, func(t *testing.T) {
+				f := fixture(t)
+				f.write(t, rel, tc.config)
+				res := f.run(t, "check-versions.sh", nil)
+				assert.Equal(t, tc.wantCode, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.wantStderr)
+				if tc.wantCode != 0 {
+					assert.Contains(t, res.stderr, rel+" has install.substrate.version", "the message names the file")
+				}
+			})
+		}
+		t.Run(rel+", missing", func(t *testing.T) {
+			f := fixture(t)
+			require.NoError(t, os.Remove(filepath.Join(f.root, rel)))
 			res := f.run(t, "check-versions.sh", nil)
-			assert.Equal(t, tc.wantCode, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, rel+" is missing")
 		})
 	}
 }
@@ -1580,13 +1601,14 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 	tests := []struct {
 		name       string
 		override   string
+		eksDefault string // the default of the EKS module's kubernetes_version; empty leaves the committed one
 		wantCode   int
 		wantStderr string
 	}{
 		{name: "match", wantStderr: "versions consistent"},
 		{
 			name:     "match with a digest-free tag",
-			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\n", wantStderr: "versions consistent",
+			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\n", eksDefault: "1.40", wantStderr: "versions consistent",
 		},
 		{
 			name:     "mismatch",
@@ -1619,6 +1641,10 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
+			if tc.eksDefault != "" {
+				f.setEKSKubernetesDefault(t, tc.eksDefault)
+			}
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
 			require.NoError(t, err)
@@ -1678,6 +1704,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		f.write(t, "infra/kind/versions.tf", versionsTFOK)
 		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 		f.writeGatewayTemplates(t)
+		f.writeEKSModule(t)
 		for tool, v := range versions {
 			f.binStub(t, tool, strings.Replace(output[tool], "%s", v, 1))
 		}
@@ -1712,7 +1739,8 @@ func TestCheckVersionsBinTools(t *testing.T) {
 			stale[tool] = "0.0.1"
 			res := setup(t, stale).run(t, "check-versions.sh", nil)
 			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, ".bin/"+tool+" is '0.0.1', need "+version[tool]+" ("+envVar[tool]+" in versions.env); run: make tools")
+			assert.Contains(t, res.stderr, ".bin/"+tool+" is '0.0.1', need "+version[tool]+" ("+envVar[tool]+" in versions.env); run: make tools; if that keeps it, update install/checksums.txt, "+
+				"run hack/tools.sh --update-binaries, then make tools again")
 			assert.Contains(t, res.stderr, "1 version mismatch")
 		})
 		t.Run(tool+" prints nothing readable", func(t *testing.T) {
@@ -1760,9 +1788,11 @@ func TestCheckVersionsMissingFiles(t *testing.T) {
 		"Dockerfile is missing",
 		"infra/kind/versions.tf is missing",
 		"infra/aws/bedrock/versions.tf is missing",
+		"infra/aws/eks/versions.tf is missing",
+		"infra/aws/eks/variables.tf is missing",
 		inferenceGatewayPath + " is missing",
 		orchestrationGatewayPath + " is missing",
-		"6 version mismatch",
+		"8 version mismatch",
 	} {
 		assert.Contains(t, res.stderr, s)
 	}
@@ -2063,6 +2093,7 @@ func TestCheckVersionsAgentgateway(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}
@@ -2110,6 +2141,7 @@ func TestCheckVersionsMetricsServer(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			if tc.key != "" {
 				path := filepath.Join(f.root, "install", "versions.env")
 				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
@@ -3086,7 +3118,7 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		"golangci-lint": "golangci-lint has version " + tf.pins["GOLANGCI_LINT_VERSION"] + " built with go1 from abc on today",
 		"shellcheck":    "version: " + tf.pins["SHELLCHECK_VERSION"],
 		"tofu":          "OpenTofu v" + tf.pins["OPENTOFU_VERSION"],
-		// A tflint plugin cannot report a version; tools.sh records one beside it.
+		// A tflint plugin cannot report a version.
 		"tflint-ruleset-aws": "This binary is a plugin",
 		"grype":              "grype " + tf.pins["GRYPE_VERSION"],
 	}
@@ -3112,6 +3144,10 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		}
 	}
 	f.write(t, "install/checksums.txt", "# fixture\n"+strings.Join(lines, "\n")+"\n")
+	// The digests tools.sh keeps a tool by are those of the fake binaries, made from the fake assets.
+	for _, tool := range allTools {
+		tf.registerBinary(t, tool, tf.binaries[plat+"/"+tool])
+	}
 	f.stub(t, "curl", `out=""; url=""
 while [ "$#" -gt 0 ]; do
   case "$1" in -o) out="$2"; shift ;; -*) ;; *) url="$1" ;; esac
@@ -3124,6 +3160,41 @@ cp "$REC/serve/$key" "$out"`)
 		f.stub(t, prereq, "exit 0")
 	}
 	return tf
+}
+
+// registerBinary is fixture.registerBinary with the third column tools.sh requires: the sha256 that the
+// fixture's install/checksums.txt pins for the asset of NAME on this platform.
+func (tf *toolsFixture) registerBinary(t *testing.T, name, digest string) {
+	t.Helper()
+	tf.fixture.registerBinary(t, name, digest)
+	data, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
+	require.NoError(t, err)
+	want := expectedAsset(tf.pins, name, tf.plat)
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == want {
+			tf.setAssetColumn(t, tf.plat+"/"+name, fields[0])
+			return
+		}
+	}
+	require.Fail(t, "no checksum for "+want)
+}
+
+// setAssetColumn replaces the third column of the line of KEY (platform/tool) in install/binaries.sha256.
+func (tf *toolsFixture) setAssetColumn(t *testing.T, key, asset string) {
+	t.Helper()
+	path := filepath.Join(tf.root, "install", "binaries.sha256")
+	data, err := os.ReadFile(path) //nolint:gosec // fixture file
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	found := 0
+	for i, line := range lines {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[1] == key {
+			lines[i] = fields[0] + "  " + key + "  " + asset
+			found++
+		}
+	}
+	require.Equal(t, 1, found, "lines for %s", key)
+	writeFile(t, path, strings.Join(lines, "\n")+"\n", 0o600)
 }
 
 func (tf *toolsFixture) urls(t *testing.T) []string {
@@ -3155,23 +3226,23 @@ func TestToolsInstall(t *testing.T) {
 	}
 	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the twelve pinned URLs for this platform")
 
-	t.Run("second run skips tools at the pinned version", func(t *testing.T) {
+	t.Run("second run skips the installed tools", func(t *testing.T) {
 		before := len(tf.urls(t))
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
 		assert.Len(t, tf.urls(t), before, "no download")
-		assert.Equal(t, len(allTools), strings.Count(again.stderr, "already at the pinned version"))
+		assert.Equal(t, len(allTools), strings.Count(again.stderr, "matches install/binaries.sha256"))
 	})
 
-	t.Run("a tool at another version is replaced", func(t *testing.T) {
+	t.Run("a tool with another digest is replaced", func(t *testing.T) {
 		writeFile(t, filepath.Join(tf.root, ".bin", "kind"), versionStub("kind v0.1.0"), 0o700)
 		before := len(tf.urls(t))
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
 		assert.Len(t, tf.urls(t), before, "the cached, verified download is reused")
-		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version")) //nolint:gosec // fixture binary
+		data, err := os.ReadFile(filepath.Join(tf.root, ".bin", "kind"))
 		require.NoError(t, err)
-		assert.Contains(t, string(out), "v"+tf.pins["KIND_VERSION"])
+		assert.Equal(t, tf.binaries[tf.plat+"/kind"], sha(string(data)))
 	})
 }
 
@@ -3207,7 +3278,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 			assert.Contains(t, tf.urls(t), expectedURL(tf.pins, tool, tf.plat))
 		})
 		if tool == "tflint-ruleset-aws" {
-			continue // reports no version; TestToolsRulesetStamp covers it
+			continue // reports no version; TestToolsRulesetByDigest covers it
 		}
 		t.Run(tool+" at another version is replaced", func(t *testing.T) {
 			writeFile(t, filepath.Join(tf.root, ".bin", tool), versionStub("0.0.1"), 0o700)
@@ -3220,50 +3291,29 @@ func TestToolsInstallsLintTools(t *testing.T) {
 	}
 }
 
-// TestToolsRulesetStamp covers the ruleset, which is a tflint plugin and cannot print its version:
-// tools.sh leaves a stamp, and a missing or different stamp means a reinstall.
-func TestToolsRulesetStamp(t *testing.T) {
+// TestToolsRulesetByDigest covers the ruleset, which is a tflint plugin and cannot print its version:
+// its digest alone decides, and no file beside it is written or read.
+func TestToolsRulesetByDigest(t *testing.T) {
 	t.Parallel()
-	stamp := func(tf *toolsFixture) string { return filepath.Join(tf.root, ".bin", ".tflint-ruleset-aws.version") }
-	rulesetURL := func(tf *toolsFixture) string { return expectedURL(tf.pins, "tflint-ruleset-aws", tf.plat) }
-	count := func(tf *toolsFixture) int {
-		n := 0
-		for _, u := range tf.urls(t) {
-			if u == rulesetURL(tf) {
-				n++
-			}
-		}
-		return n
-	}
-
+	const ruleset = "tflint-ruleset-aws"
 	tf := newToolsFixture(t)
+	bin := filepath.Join(tf.root, ".bin", ruleset)
 	require.Equal(t, 0, tf.run(t, "tools.sh", nil).code)
-	data, err := os.ReadFile(stamp(tf))
-	require.NoError(t, err)
-	assert.Equal(t, "tflint-ruleset-aws "+tf.pins["TFLINT_AWS_RULESET_VERSION"]+"\n", string(data))
-	require.Equal(t, 1, count(tf))
+	require.NoFileExists(t, filepath.Join(tf.root, ".bin", "."+ruleset+".version"))
 
-	t.Run("an unchanged stamp skips the tool", func(t *testing.T) {
+	t.Run("the tracked binary is kept", func(t *testing.T) {
 		res := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "tflint-ruleset-aws already at the pinned version")
-		assert.Equal(t, 1, count(tf), "no second download")
+		assert.Contains(t, res.stderr, ruleset+" matches install/binaries.sha256")
 	})
-	t.Run("a stamp for another version reinstalls", func(t *testing.T) {
-		writeFile(t, stamp(tf), "tflint-ruleset-aws 0.0.1\n", 0o600)
+	t.Run("another binary is replaced", func(t *testing.T) {
+		writeFile(t, bin, versionStub("another plugin"), 0o700)
 		res := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "installed tflint-ruleset-aws")
-		data, err := os.ReadFile(stamp(tf))
+		assert.Contains(t, res.stderr, "installed "+ruleset)
+		data, err := os.ReadFile(bin) //nolint:gosec // fixture file
 		require.NoError(t, err)
-		assert.Contains(t, string(data), tf.pins["TFLINT_AWS_RULESET_VERSION"])
-	})
-	t.Run("no stamp reinstalls", func(t *testing.T) {
-		require.NoError(t, os.Remove(stamp(tf)))
-		res := tf.run(t, "tools.sh", nil)
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "installed tflint-ruleset-aws")
-		assert.FileExists(t, stamp(tf))
+		assert.Equal(t, tf.binaries[tf.plat+"/"+ruleset], sha(string(data)))
 	})
 }
 
@@ -3289,6 +3339,7 @@ func TestToolsArchiveErrors(t *testing.T) {
 		asset := expectedAsset(tf.pins, "tofu", tf.plat)
 		writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "tofu", tf.plat))), content, 0o600)
 		tf.write(t, "install/checksums.txt", replaceDigest(t, tf, asset, sha(content)))
+		tf.registerBinary(t, "tofu", tf.binaries[tf.plat+"/tofu"])
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "could not extract tofu from")
@@ -3396,6 +3447,25 @@ func TestToolsErrors(t *testing.T) {
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "docker not found")
 		assert.Contains(t, res.stderr, "brew install")
+		assert.Empty(t, tf.urls(t), "nothing is downloaded")
+	})
+	t.Run("a prerequisite outside the system directories is found on PATH", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		require.NoError(t, os.Remove(filepath.Join(tf.stubs, "docker")))
+		elsewhere := filepath.Join(tf.rec, "elsewhere")
+		writeFile(t, filepath.Join(elsewhere, "docker"), "#!/bin/sh\nexit 1\n", 0o700)
+		res := tf.run(t, "tools.sh", nil, "PATH="+tf.stubs+":"+tf.sys+":"+elsewhere)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, tf.urls(t), len(allTools))
+	})
+	t.Run("a prerequisite that is only in .bin is missing", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		require.NoError(t, os.Remove(filepath.Join(tf.stubs, "docker")))
+		bin := filepath.Join(tf.root, ".bin")
+		writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\n", 0o700)
+		res := tf.run(t, "tools.sh", nil, "PATH="+bin+"/:"+tf.stubs+":"+tf.sys)
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, "docker not found")
 		assert.Empty(t, tf.urls(t), "nothing is downloaded")
 	})
 	t.Run("download failure", func(t *testing.T) {
@@ -3709,6 +3779,8 @@ func makeFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "ci-prep.sh", "cluster-check.sh", "diag.sh", "aws.sh", "make-shell.sh", "host-kubeconfig.sh")
 	copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
+	// A checkout is a git work tree, and recipes that build an image ask git about its sources.
+	f.gitInit(t)
 	return f
 }
 

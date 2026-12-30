@@ -479,6 +479,8 @@ func TestExistingAdminLibPlatformGuardsAndENOTDIR(t *testing.T) {
 		}{
 			{"task.sh", "task.sh", []string{"gateway-client.sh"}, []string{"hello"}},
 			{"pr-review.sh", "pr-review.sh", nil, []string{"1"}},
+			{"eks-scan.sh", "eks-scan.sh", nil, nil},
+			{"aws.sh eks plan", "aws.sh", nil, []string{"eks", "plan"}},
 		} {
 			for _, plat := range []string{"existing", "disposable"} {
 				t.Run(sc.name+" under "+plat, func(t *testing.T) {

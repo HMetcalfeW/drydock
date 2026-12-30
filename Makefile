@@ -16,7 +16,7 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 export DRYDOCK_SECRET_RECIPE :=
 profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
 export DRYDOCK_EXISTING_ADMIN_RECIPE :=
-cluster-check install gateway profile diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
+cluster-check install gateway profile diag eks-setup: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
 .DEFAULT_GOAL := help
 
 # Parse-time GNU Make 3.81 guards run before hack/make-shell.sh or any prerequisite.
@@ -92,7 +92,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image build-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins scan-published e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down eks-setup eks-scan lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins scan-published e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -123,6 +123,7 @@ build: ## Build all packages and cross-compile the mock for linux/amd64 and linu
 	GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/mock-llm
 
 image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's arch as :dev
+	. hack/lib.sh && check_image_sources "mock LLM image" go.mod go.sum cmd/mock-llm internal/mockllm
 	docker build --platform linux/amd64 -t $(MOCK_IMAGE):dev-amd64 .
 	docker build --platform linux/arm64 -t $(MOCK_IMAGE):dev-arm64 .
 	arch=$$(docker version --format '{{.Server.Arch}}') && \
@@ -130,6 +131,7 @@ image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's 
 	docker tag $(MOCK_IMAGE):dev-$$arch $(MOCK_IMAGE):dev
 
 image-load: ## Build the mock image for the Docker server's arch and load it into the kind cluster
+	. hack/lib.sh && check_image_sources "mock LLM image" go.mod go.sum cmd/mock-llm internal/mockllm
 	arch=$$(docker version --format '{{.Server.Arch}}') && \
 	case "$$arch" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo "image-load: unsupported Docker server arch: $$arch" >&2; exit 1 ;; esac && \
 	docker build --platform "linux/$$arch" -t $(MOCK_IMAGE):dev .
@@ -201,6 +203,24 @@ aws-plan-destroy: ## Bedrock on AWS: save a plan that destroys what aws-up made;
 aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 aws-plan-destroy printed)
 	hack/aws.sh down
 
+eks-plan: ## EKS on AWS: save a plan for infra/aws/eks (needs AWS_PROFILE; docs/eks.md)
+	hack/aws.sh eks plan
+
+eks-up: ## EKS on AWS: apply the saved plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 eks-plan printed; docs/eks.md)
+	hack/aws.sh eks up
+
+eks-plan-destroy: ## EKS on AWS: save a plan that destroys what eks-up made; prints its sha256 (needs AWS_PROFILE; docs/eks.md)
+	hack/aws.sh eks plan-destroy
+
+eks-down: ## EKS on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 eks-plan-destroy printed; docs/eks.md)
+	hack/aws.sh eks down
+
+eks-setup: ## EKS on AWS: apply the default StorageClass (DRYDOCK_PLATFORM=existing or disposable; docs/eks.md)
+	hack/eks-setup.sh
+
+eks-scan: ## EKS on AWS: list what is left in every region; deletes nothing (needs AWS_PROFILE; docs/eks.md)
+	hack/eks-scan.sh
+
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:
 	@for t in golangci-lint shellcheck tflint tofu helm gitleaks; do \
@@ -224,7 +244,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 	tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
 	hack/aws.sh lint
 	hack/lint-chart.sh
-	gitleaks dir --config .gitleaks.toml --redact --no-banner .
+	gitleaks dir --config .gitleaks-dir.toml --redact --no-banner .
 	@if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
 		echo "gitleaks git: scanning commit history"; \
 		gitleaks git --config .gitleaks.toml --redact --verbose --no-banner .; \

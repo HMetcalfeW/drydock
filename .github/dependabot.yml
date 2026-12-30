@@ -20,6 +20,7 @@ updates:
     directories:
       - /infra/kind
       - /infra/aws/bedrock
+      - /infra/aws/eks
     schedule:
       interval: weekly
     groups:

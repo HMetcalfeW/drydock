@@ -7,7 +7,8 @@ install/binaries.sha256 verifies; docker, openssl, git and go come from fixed sy
 from .bin or the caller's PATH; kubectl talks to the cluster through a kubeconfig rebuilt from the
 verified `kind get kubeconfig`; children get a scratch HOME. go builds with GOFLAGS empty, no workspace, no
 go env file and no toolchain switch, after a check that the packages it compiles hold only files git
-tracks. The temporary owner token goes to the review client on its standard input, never in an
+tracks. charts/drydock must hold only files git tracks too, checked before anything is rendered, built or
+applied. The temporary owner token goes to the review client on its standard input, never in an
 environment, an argument list or a file, and the client trusts the temporary CA through
 DRYDOCK_GATEWAY_CA only.
 """
@@ -227,6 +228,24 @@ def prepare_host(install_root, scratch, tmpdir=None):
                 docker=fixed_tool("docker", (*SYSTEM_DIRS, *DOCKER_DIRS)), openssl=fixed_tool("openssl", SYSTEM_DIRS),
                 git=fixed_tool("git", SYSTEM_DIRS), go=fixed_tool("go", GO_DIRS), env=env, go_env=go_env,
                 client_env=base)
+
+
+def check_chart_files(host):
+    """Refuses a file git does not track, ignored or not, in charts/drydock: helm would render it. Tracked
+    files that were modified are allowed. charts and charts/drydock must not be links: helm follows one, and
+    git lists nothing below it (lib.sh check_chart_files)."""
+    for name in ("charts", "charts/drydock"):
+        if (ROOT / name).is_symlink():
+            raise ReviewError(f"{name} is a link; helm would follow it and render files git does not track. "
+                              "Replace it with a directory.")
+    listed = run([str(host.git), *GIT_SAFE, "-C", str(ROOT), f"--work-tree={ROOT}", "ls-files", "-o", "-z", "--",
+                  "charts/drydock"], "list the files of charts/drydock git does not track",
+                 env=host.go_env).stdout.split("\0")
+    untracked = [name for name in listed if name]
+    if untracked:
+        extra = "\n".join(untracked[:20])
+        raise ReviewError("charts/drydock holds files git does not track (untracked or ignored); helm would render "
+                          f"them. Remove them or commit them:\n{extra}")
 
 
 def check_build_files(host, packages, extra=()):
@@ -662,6 +681,7 @@ def verify_logs(kubectl, gateway, run_id, env):
 
 def execute(args, scratch, tmpdir=None):
     host = prepare_host(args.install_root, scratch, tmpdir)
+    check_chart_files(host)
     kubectl, env = host.kubectl, host.env
     policy = get(kubectl, "networkpolicy/kagent-controller", NS, env)["spec"]
     if (policy.get("podSelector") != {"matchLabels": {"app.kubernetes.io/name": "kagent",

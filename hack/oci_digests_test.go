@@ -716,6 +716,7 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}

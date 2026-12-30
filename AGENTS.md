@@ -84,13 +84,13 @@ test results and calls these `make` targets, and every tool they need is the pin
 local run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools)
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
-make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
+make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
-make image    # docker build for amd64 and arm64
+make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
 make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
@@ -152,6 +152,14 @@ terminal the step refuses. State, tfvars and plans live in
 directory and the files read from it must be yours, not links, not writable by others), never in the repo. They run OpenTofu under `env -i` with a fixed allow-list, in a copy of the module
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
+The AWS module for the EKS cluster (`infra/aws/eks`) has four targets of its own under the same guards, never run by
+CI either: `make eks-plan`, `make eks-plan-destroy`, `make eks-up` and `make eks-down`. In the same private directory it
+keeps `eks.tfvars`, the state directory `eks/` and the saved plans `eks/eks-plan.tfplan` and `eks/eks-destroy.tfplan`,
+apart from Bedrock's `aws.tfvars`, `aws/`, `aws/plan.tfplan` and `aws/destroy.tfplan`. `hack/aws.sh eks output trust`
+and `hack/aws.sh eks output caller_trust` print those outputs of its state on standard output. Two more targets,
+never run by CI either, go with them ([`docs/eks.md`](docs/eks.md)): `make eks-setup` applies the default
+StorageClass of `install/eks/` under `DRYDOCK_PLATFORM=existing` or `disposable`, and `make eks-scan` lists what a
+cluster left behind in any enabled region and deletes nothing.
 
 After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line; it also reports the default StorageClass, the network policy setting and the nodes labelled for worker pods, which never change the exit status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
 
@@ -402,14 +410,17 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 ## Versions
 
 `install/versions.env` is the only place to bump a version. Several files restate some pins (`go.mod`,
-`infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
-(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), every Dockerfile
-that builds with golang, `install/kagent-config.yaml` for `install.substrate.version`, and
+`infra/kind/versions.tf`, `infra/aws/bedrock/versions.tf` and `infra/aws/eks/versions.tf` for `OPENTOFU_VERSION`
+and their providers (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`),
+the `kubernetes_version` default in `infra/aws/eks/variables.tf` for the minor of `KUBERNETES_VERSION`, every Dockerfile
+that builds with golang, `install/kagent-config.yaml` and `install/kagent-config-eks.yaml` for
+`install.substrate.version`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
 they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
+(run `make tools`; when that keeps the tool, finish the bump with step 2 below), when
+`KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
 `AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
@@ -422,10 +433,13 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    A chart or image that a release adds goes into `oci_references` in `hack/check-versions.sh`; `make install`
    stops on a Substrate image line that `pin_substrate_images` in `hack/install-kagent.sh` cannot pin, and on
    any image it would install by tag.
-2. If a downloaded tool changed, update `install/checksums.txt` and run
+2. If a downloaded tool changed, the bump changes `install/versions.env`, `install/checksums.txt` and then
+   `install/binaries.sha256`: update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
-   fails when it is stale), then `make tools` to install the new version into `.bin/`.
+   fails when it is stale), then `make tools` to install the new version into `.bin/`. A tool already in
+   `.bin/` is kept when its sha256 is the tracked one, and `make tools` stops when `install/checksums.txt`
+   names an asset digest the tracked line was not made from.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`. After a kagent or Substrate bump, also repeat by hand
    the checks of a private repository's token
@@ -439,7 +453,8 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `cr.agentgateway.dev/controller:v$AGENTGATEWAY_VERSION` and
    `cr.agentgateway.dev/agentgateway:v$AGENTGATEWAY_VERSION` and updating
    `AGENTGATEWAY_CONTROLLER_DIGEST`, `AGENTGATEWAY_PROXY_DIGEST`, and both gateway templates. A
-   Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together, and
+   Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together (on a new minor, the
+   `kubernetes_version` default in `infra/aws/eks/variables.tf` too), and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
    `v$KUBERNETES_VERSION` directory; then `make lint`. On an `AGENTGATEWAY_VERSION` bump, also check whether
    the pinned catalog now has a name in `$untagged` of `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`),
@@ -450,7 +465,9 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `tofu -chdir=infra/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
    or
    `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
-   (both when `OPENTOFU_VERSION` changes).
+   or
+   `tofu -chdir=infra/aws/eks providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
+   (all three when `OPENTOFU_VERSION` changes, both AWS modules when `AWS_PROVIDER_VERSION` does).
 6. If `METRICS_SERVER_VERSION` changed, set `METRICS_SERVER_SHA256` to the sha256 of that release's
    `components.yaml`, re-resolve the multi-arch OCI index digest of
    `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
@@ -488,17 +505,22 @@ variables from their environment (and strips `DRYDOCK_KUBECONFIG` and `DRYDOCK_K
 non-admin recipes).
 
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
-`gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
+`gitleaks git` over every commit in history, so a secret committed and later deleted still fails. The working
+tree scan uses `.gitleaks-dir.toml`, which extends `.gitleaks.toml` and skips the local state git ignores
+(`.bin/`, `.cache/`, `.kube/`, `.terraform/`, `*.tfstate`); the history scan uses `.gitleaks.toml`, so it scans
+such a path once git has committed it. An allowlist for one rule goes under that rule (`[[rules.allowlists]]`):
+gitleaks drops one that names `targetRules` when another file extends the config.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `static` so the scan sees the whole history.
 
 Secret paths use only hash-verified tools and a clean environment. `.bin/` is ignored by git, so anything
-can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
+can be put in it, and every script puts it first on `PATH` (`hack/tools.sh`, which fills it, then replaces `PATH` with the system directories); the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`), and also `hack/build-image.sh`, which handles no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`,
+`hack/eks-setup.sh`, `hack/eks-scan.sh`, and `hack/aws.sh`), and also `hack/build-image.sh`, which handles no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -514,12 +536,18 @@ fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unse
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
 is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
-`aws.tfvars` (`bedrock_account`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+`aws.tfvars` (`bedrock_account`), `eks.tfvars` (`eks_tfvars`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
-`hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep
-the user's real `HOME` (the profile's config and SSO cache; aws's CLI history file is in the scratch home), the
-other children get the scratch one. `hack/aws.sh` also checks its providers against the tracked lock file
+`hack/aws.sh`, the aws child of `put-aws-secret.sh` (`assume_invoke_role`), the aws of `hack/eks-scan.sh` and the aws
+of the EKS sign-in are the exceptions: tofu and aws keep the user's real `HOME` (the profile's config and SSO cache;
+aws's CLI history file is in the scratch home), the other children get the scratch one. The EKS sign-in is the `exec`
+entry that `hack/existing-admin.sh` writes (below), so there kubectl and helm start aws; it refuses an alias that
+replaces the CLI's `eks` command. `hack/eks-scan.sh` takes the account, region and cluster that it checks from
+`eks.tfvars` (`eks_tfvars`) and refuses an alias that replaces a command it runs: `sts`, `ec2`, `eks`, `logs`, `iam`,
+`resourcegroupstaggingapi` or `autoscaling` (`refuse_aws_alias`). `TestEKSScanRunsOnlyTheSystemAWS`,
+`TestEKSScanRefuses` and `TestEKSScanReadsTheClusterName` (`hack/eks_scan_test.go`) and `TestExistingAdminEKS`
+(`hack/existing_admin_eks_test.go`) cover this. `hack/aws.sh` also checks its providers against the tracked lock file
 (a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
 `hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
 not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81
@@ -541,8 +569,8 @@ tool that asked. drydock never reads it, stores it or passes it on. That `eks` o
 `cluster_name`, `region`, `role_arn`, `aws_profile` and `certificate_authority_data`, takes the place of the
 supplied kubeconfig under `existing` and `disposable`, and nothing else is asked of the cluster until
 `kubectl auth whoami` has named that role. `profile.sh`,
-`subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
-(`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
+`subscription-image.sh`, `local-gateway.sh` and `hack/local-review-kind.py` refuse a `charts/drydock` that holds a file git does not track, ignored or not
+(`check_chart_files`; tracked edits are allowed), or a `charts` or `charts/drydock` that is a link. `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
 `lint` and `test` run the working tree's module (so they gate uncommitted edits), with no credential
 reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test

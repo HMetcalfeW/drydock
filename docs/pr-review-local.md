@@ -14,6 +14,8 @@ The runner hands a credential to programs, so it follows the secret-path rules o
 - `docker`, `openssl`, `git` and `go` come from fixed system directories.
 - The runner rebuilds the kubeconfig from the verified `kind get kubeconfig`. It does not read the
   installed `.kube/config`.
+- It refuses a `charts/drydock` that holds a file git does not track, ignored or not, and a `charts`
+  or `charts/drydock` that is a link.
 - The runner reaches Docker through Docker Desktop's socket or the system socket.
 - Go builds with `GOFLAGS` empty and no workspace, and only from packages that hold files git tracks.
 
