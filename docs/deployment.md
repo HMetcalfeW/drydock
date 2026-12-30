@@ -447,6 +447,28 @@ upgrade, `make profile` keeps the older filter image. It does not know `maxCalls
 `GOMEMLIMIT` and Kubernetes the memory limit: the pod has the limit without the cap, and many large calls at
 once can get it restarted. `make orchestration` builds the new image.
 
+## Limits of the gateway proxies
+
+The proxy pod of each gateway has a memory limit and a limit on the disk it uses, under the key `gateways`.
+
+| Key | Default | Range |
+|---|---|---|
+| `gateways.inference.memoryLimitMiB` | 1024 | 128 to 16384 |
+| `gateways.inference.ephemeralStorageLimitMiB` | 256 | 64 to 4096 |
+| `gateways.orchestration.memoryLimitMiB` | 1024 | 128 to 16384 |
+| `gateways.orchestration.ephemeralStorageLimitMiB` | 256 | 64 to 4096 |
+
+```yaml
+gateways:
+  inference:
+    memoryLimitMiB: 2048
+```
+
+Kubernetes restarts a proxy that passes its memory limit, and stops a pod that uses more disk than its limit,
+its logs included. The two `orchestration` keys take effect while the orchestration gateway is on. The requests
+are fixed, 100m of CPU and 128 MiB of memory, and there is no CPU limit. `make profile` does not carry
+`gateways` over, so keep your values in your deployment file.
+
 ## Use a shipped persona
 
 `charts/drydock/personas/` holds twelve persona files. Each is a values file that adds one agent, and states its
@@ -542,6 +564,14 @@ nothing. Three of its lines describe what the cluster offers. They never make th
 found no setting or no agent that it knows.
 
 ## Upgrading from an earlier version
+
+### `drydock-inference` enforces the `restricted` Pod Security level
+
+`make gateway` and `make profile` set the label `pod-security.kubernetes.io/enforce: restricted` on the
+namespace `drydock-inference`, on a new cluster and on one that already has it. A pod of your own there that
+does not meet the level is refused the next time it is created. If another field manager has set that label to
+a different value, as can happen on an `existing` cluster, both commands stop with a server-side apply
+conflict. Remove that value with the tool that set it, and run the command again.
 
 ### Every declared agent is now callable
 

@@ -230,6 +230,14 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   (`networkpolicy-kagent.yaml`, port 8083), also rendered only while `orchestration.enabled` is on. A
   decision model is reachable only through the 8081 rule; never widen it, and never let a sandbox or
   an agent reach 8081.
+- The two cluster policies in `templates/security/admission-cluster.yaml` are static, act on the whole cluster
+  and fail closed. If one refuses what it should not, delete its binding:
+  `kubectl delete validatingadmissionpolicybinding drydock-ownerreference-names` or
+  `kubectl delete validatingadmissionpolicybinding drydock-garbage-collector-no-proxy`.
+- The chart writes NetworkPolicies into `agentgateway-system` and `kagent`, so both namespaces must exist
+  before the release installs.
+- `hack/install-gateway.sh` and `hack/profile.sh` both apply the Namespace `drydock-inference` and must carry
+  the same manifest: an apply without its Pod Security label would remove it.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
 - A limit we pick (a size, a time, a count or a threshold) is a chart value with a default, a closed
