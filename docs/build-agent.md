@@ -132,7 +132,7 @@ agents:
 - Start from the prompt in `charts/drydock/personas/build.yaml`. There is a patch only if the agent runs
   `drydock-patch`, and the prompt is what asks for that.
 - **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** The gateway
-  names each repository run after the agent and its harness. After a switch, the agent's old runs are no longer
+  names each repository run after the agent and its harness. After a switch, those old runs are no longer
   listed for it or continued, `find_invocation` does not find them, and an old receipt starts a second run. Runs
   that were started at a chosen reasoning level are the exception: the gateway still lists, finds and accepts them,
   and they have no shell.
@@ -379,6 +379,7 @@ From the gateway:
 |---|---|
 | `this agent builds a repository: pass workspace with a url and a commit` | a build agent does not run without a repository |
 | `this agent builds only a public github.com repository, not an uploaded folder` | or `not a listed private one`: use a public repository |
+| `no agent takes this request: a build agent needs a workspace …` | you named no agent and only build agents are left: pass `workspace` with a public repository and a commit |
 | `this agent takes no effort; leave effort out` | remove `effort` |
 | `permission_denied` for a build agent that is declared, after an upgrade | the gateway's image is old. Run `make orchestration` |
 | `permission_denied` when you continue a session | the build agent was [switched off or changed](#turn-it-off). Nothing was sent. Read the results with `list_tasks` and `get_task` |

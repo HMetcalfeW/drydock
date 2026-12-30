@@ -311,16 +311,23 @@ func TestRoutingRefusesBeforeAnyModelCall(t *testing.T) {
 		cfg  func(*Config)
 		args map[string]any
 		code string
+		text string // the exact text, where the case pins it
 	}{
-		{"a request over 16384 bytes", nil, map[string]any{"message": strings.Repeat("a", maxSuggestTask+1)}, "invalid_argument"},
-		{"a blank request", nil, map[string]any{"message": " \n "}, "invalid_argument"},
-		{"an agent and a session", nil, map[string]any{"message": routeMessage, "agent": agentArg("review"), "session_id": "sess-run"}, "invalid_argument"},
-		{"a workspace with a session", nil, map[string]any{"message": routeMessage, "session_id": "sess-run", "workspace": wsArg()}, "invalid_argument"},
-		{"a malformed workspace", nil, map[string]any{"message": routeMessage, "workspace": map[string]any{"url": "http://github.com/o/r", "commit": testRepoCommit}}, "invalid_argument"},
-		{"a short commit", nil, map[string]any{"message": routeMessage, "workspace": map[string]any{"url": testRepoURL, "commit": "7fd1a60"}}, "invalid_argument"},
-		{"a workspace with no Kubernetes client", func(c *Config) { c.Runs = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
-		{"a workspace with no declared agent", func(c *Config) { c.Definitions, c.WorkspaceAgents = nil, nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
-		{"a workspace with no workspace agent", func(c *Config) { c.WorkspaceAgents = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
+		{name: "a request over 16384 bytes", args: map[string]any{"message": strings.Repeat("a", maxSuggestTask+1)}, code: "invalid_argument"},
+		{name: "a blank request", args: map[string]any{"message": " \n "}, code: "invalid_argument"},
+		{name: "an agent and a session", args: map[string]any{"message": routeMessage, "agent": agentArg("review"), "session_id": "sess-run"}, code: "invalid_argument"},
+		{name: "a workspace with a session", args: map[string]any{"message": routeMessage, "session_id": "sess-run", "workspace": wsArg()}, code: "invalid_argument"},
+		{name: "a malformed workspace", args: map[string]any{"message": routeMessage, "workspace": map[string]any{"url": "http://github.com/o/r", "commit": testRepoCommit}}, code: "invalid_argument"},
+		{name: "a short commit", args: map[string]any{"message": routeMessage, "workspace": map[string]any{"url": testRepoURL, "commit": "7fd1a60"}}, code: "invalid_argument"},
+		{name: "a workspace with no Kubernetes client", cfg: func(c *Config) { c.Runs = nil }, args: map[string]any{"message": routeMessage, "workspace": wsArg()}, code: "permission_denied"},
+		{
+			name: "a workspace with no declared agent", cfg: func(c *Config) { c.Definitions, c.WorkspaceAgents = nil, nil },
+			args: map[string]any{"message": routeMessage, "workspace": wsArg()}, code: "permission_denied", text: "no agent takes a workspace",
+		},
+		{
+			name: "a workspace with no workspace agent", cfg: func(c *Config) { c.WorkspaceAgents = nil },
+			args: map[string]any{"message": routeMessage, "workspace": wsArg()}, code: "permission_denied", text: "no agent takes a workspace",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mutate []func(*Config)
@@ -328,7 +335,11 @@ func TestRoutingRefusesBeforeAnyModelCall(t *testing.T) {
 				mutate = append(mutate, tc.cfg)
 			}
 			e := newRoutingEnv(t, never, decisionsTimeout, mutate...)
-			assertFailure(t, e.call(e.session(testTokenA), "prepare_invoke", tc.args), tc.code)
+			res := e.call(e.session(testTokenA), "prepare_invoke", tc.args)
+			assertFailure(t, res, tc.code)
+			if tc.text != "" {
+				assert.Equal(t, tc.text, toolText(res))
+			}
 			assert.Zero(t, e.gw.calls())
 			e.assertNothingSentOrWritten()
 			assert.Zero(t, e.events.count("github"))

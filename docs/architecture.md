@@ -707,8 +707,8 @@ for the flow and the errors). The filter does the rest.
   run on a repository whose entry was removed or names another Secret answers `permission_denied` and sends
   nothing. See [`private-repos.md`](private-repos.md).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
-  to choose among the agents the caller may invoke and picks only at confidence 0.7 or more by default
-  (`orchestration.routingConfidence`). Otherwise it
+  to choose among the agents that take the request (a build agent only with a public `github.com` repository) and
+  picks only at confidence 0.7 or more by default (`orchestration.routingConfidence`). Otherwise it
   answers `routing_undecided`: no agent gets the message, but it was sent to the decision model. See
   [`orchestrator.md`](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 

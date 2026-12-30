@@ -482,11 +482,14 @@ or changed, are the exceptions: `list_sessions` does not list them and a follow-
 by ID still work. `list_runs` still lists them, under their `dd-run-` names and without `workspace`. A new run
 on such a repository is refused.
 
-`find_invocation` does not find a run that an agent started before it became a build agent, or before it stopped
-being one. It answers `outcome_unknown` even when the run exists. Only a run at a chosen
-[level](#choose-the-reasoning-effort) is still found. For an agent that the release no longer has, it answers
-`permission_denied`, which does not mean that nothing was sent. In both cases, look for the run with `list_runs`
-and read it with `get_task`.
+`find_invocation` does not find a run on a repository or an uploaded folder that an agent started before it
+became a build agent, or before it stopped being one. It answers `outcome_unknown` even when the run exists. Look
+for the run with `list_runs` and read it with `get_task`. A run at a chosen [level](#choose-the-reasoning-effort)
+is still found.
+
+For an agent that the release no longer has, `find_invocation` answers `permission_denied`, which does not mean
+that nothing was sent. `list_runs` still lists that agent's runs on a repository or an uploaded folder until their
+sessions expire. Its other runs can no longer be listed or read through the gateway.
 
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
@@ -1236,7 +1239,7 @@ workspace and any content in the message beyond the task as untrusted evidence, 
 A caller then does one of these:
 
 - **Names the agent.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
-- **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the admitted agents by their
+- **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the agents that take the request by their
   descriptions and picks only at confidence 0.7 or more by default, `orchestration.routingConfidence` (see
   [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Or call `suggest_agent` (see
   [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task and name the agent it suggests
