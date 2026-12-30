@@ -73,6 +73,17 @@ mock:
   image: drydock/mock-llm:dev
   ephemeralStorageLimitMiB: 64
 
+# The proxy pods of the two gateways; orchestration's renders only with orchestration.enabled.
+# memoryLimitMiB is 128 to 16384; there is no CPU limit. ephemeralStorageLimitMiB is 64 to 4096, the disk a
+# pod may use, its logs included. The requests are fixed, 100m of CPU and 128 MiB of memory.
+gateways:
+  inference:
+    memoryLimitMiB: 1024
+    ephemeralStorageLimitMiB: 256
+  orchestration:
+    memoryLimitMiB: 1024
+    ephemeralStorageLimitMiB: 256
+
 # Opt-in Claude subscription mode (docs/subscription.md). There is no default image: when enabled,
 # image must be a digest-pinned reference, and the schema rejects anything else.
 subscription:

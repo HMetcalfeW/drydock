@@ -19,6 +19,14 @@ spec:
     tag: v1.8.1
     digest: sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
     pullPolicy: IfNotPresent
+  # The requests are upstream's own defaults: with limits alone, they would rise to the limits.
+  resources:
+    limits:
+      memory: {{ printf "%dMi" (int .Values.gateways.inference.memoryLimitMiB) }}
+      ephemeral-storage: {{ printf "%dMi" (int .Values.gateways.inference.ephemeralStorageLimitMiB) }}
+    requests:
+      cpu: 100m
+      memory: 128Mi
   service:
     spec:
       type: ClusterIP

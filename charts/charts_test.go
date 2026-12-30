@@ -585,10 +585,10 @@ func cases() []renderCase {
 	mixed := map[string]string{"claude-opus-5-6": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
 		{
-			name: "mock", args: mockArgs, objects: 26, models: uniform("mock"),
+			name: "mock", args: mockArgs, objects: 32, models: uniform("mock"),
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
-		{name: "anthropic", args: anthropic, objects: 24, models: uniform("anthropic")},
+		{name: "anthropic", args: anthropic, objects: 30, models: uniform("anthropic")},
 		{
 			name: "mixed",
 			args: func() []string {
@@ -598,60 +598,60 @@ func cases() []renderCase {
 					"--set", "models.claude-haiku-5-5.provider=mock",
 				}
 			},
-			objects: 26, models: mixed,
+			objects: 32, models: mixed,
 		},
 		{
-			name: "mock-subscription", args: subscriptionArgs, objects: 29,
+			name: "mock-subscription", args: subscriptionArgs, objects: 35,
 			models: uniform("mock"), subscription: true,
 		},
 		{
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
-			objects: 28, models: uniform("anthropic"), subscription: true,
+			objects: 34, models: uniform("anthropic"), subscription: true,
 		},
-		{name: "bedrock", args: bedrock, objects: 24, models: uniform("bedrock")},
+		{name: "bedrock", args: bedrock, objects: 30, models: uniform("bedrock")},
 		{
-			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 26, bedrockURL: fixtureMockURL,
+			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 32, bedrockURL: fixtureMockURL,
 			models: map[string]string{"claude-opus-5-6": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
 		},
 		{
 			name:    "bedrock-subscription",
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
-			objects: 28, models: uniform("bedrock"), subscription: true,
+			objects: 34, models: uniform("bedrock"), subscription: true,
 		},
-		{name: "mock-review", args: reviewArgs, objects: 28, models: uniform("mock"), levels: opusHigh()},
-		{name: "mock-resilience", args: resilienceArgs, objects: 26, models: uniform("mock")},
+		{name: "mock-review", args: reviewArgs, objects: 34, models: uniform("mock"), levels: opusHigh()},
+		{name: "mock-resilience", args: resilienceArgs, objects: 32, models: uniform("mock")},
 		{
 			name:    "mock-reasoning-effort",
 			args:    func() []string { return []string{"-f", fixture("reasoning-effort")} },
-			objects: 25, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
+			objects: 31, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
 		},
 		{
-			name: "openrouter", args: openrouterArgs, objects: 43,
+			name: "openrouter", args: openrouterArgs, objects: 49,
 			models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 43,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 49,
 			models: openrouterModels(), openrouterMock: true, sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 42,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 48,
 			models: anthropicOpenrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
 			name:    "mock-security-verify",
 			args:    func() []string { return personaArgs("security-verify") },
-			objects: 28, models: uniform("mock"), levels: opusHigh(),
+			objects: 34, models: uniform("mock"), levels: opusHigh(),
 		},
 		{
 			// security-review binds to claude-opus-5-6, which every selection serves, so it installs on the
 			// defaults.
 			name:    "mock-security-review",
 			args:    func() []string { return personaArgs("security-review") },
-			objects: 28, models: uniform("mock"), levels: opusHigh(),
+			objects: 34, models: uniform("mock"), levels: opusHigh(),
 		},
 		{
 			// A later file rebinds the persona to a model the case declares (docs/security-review.md).
@@ -659,18 +659,18 @@ func cases() []renderCase {
 			args: func() []string {
 				return append(personaArgs("security-review"), "-f", fixture("security-review-rebound"))
 			},
-			objects: 29, models: reboundModels(),
+			objects: 35, models: reboundModels(),
 		},
 		{
 			// Two self-hosted endpoints beside the mock: one keyless over http, one with a key over https.
-			name: "selfhosted", args: selfHostedArgs, objects: 30,
+			name: "selfhosted", args: selfHostedArgs, objects: 36,
 			models: selfHostedModels(), sample: "local-coder", efforts: map[string]string{"local-reviewer": "high"},
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
 		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
-			objects: 51, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			objects: 57, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 			levels:         []string{"deepseek-v4-pro.xhigh", "deepseek-v4-pro.high", "deepseek-v4-pro.max"},
 		},
@@ -734,8 +734,8 @@ func TestGolden(t *testing.T) {
 	if !*update {
 		t.Parallel()
 	}
-	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40},
-		renderCase{name: "mock-orchestration-snapshots", args: decisionSnapshotArgs, objects: 44})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 46},
+		renderCase{name: "mock-orchestration-snapshots", args: decisionSnapshotArgs, objects: 50})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -1069,7 +1069,7 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 44,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 50,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
 		sample: facts.sample, efforts: exampleEfforts(), decisionModels: openrouterDecisionModels(),
 	}
@@ -1413,7 +1413,7 @@ func securityViolations(docs []rendered, ns string, filterRule bool, ownWorkspac
 		names = append(names, str(p.obj, "metadata", "name"))
 	}
 	sort.Strings(names)
-	if !slices.Equal(names, []string{"inference-gateway", "kagent-controller", "mock-llm"}) {
+	if !slices.Equal(names, []string{"agentgateway-controller", "inference-gateway", "kagent-controller", "kagent-database", "mock-llm"}) {
 		bad = append(bad, fmt.Sprintf("NetworkPolicies are %v", names))
 	}
 	want := map[string]struct{ ns, spec string }{
@@ -1769,6 +1769,39 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	return bad
 }
 
+// clusterPolicyObject reports whether d is one of the two cluster-wide admission policies or their bindings,
+// from their own template. TestClusterPolicies pins what each holds.
+func clusterPolicyObject(d rendered) bool {
+	const api = "admissionregistration.k8s.io/v1|"
+	return d.source == clusterPoliciesSource && slices.Contains([]string{
+		api + "ValidatingAdmissionPolicy||" + ownerNamesPolicy,
+		api + "ValidatingAdmissionPolicyBinding||" + ownerNamesPolicy,
+		api + "ValidatingAdmissionPolicy||" + proxyDeniedPolicy,
+		api + "ValidatingAdmissionPolicyBinding||" + proxyDeniedPolicy,
+	}, identity(d.obj))
+}
+
+// controllerIngressObject reports whether d is the NetworkPolicy of the agentgateway controller, the one
+// object the chart puts in that controller's namespace.
+func controllerIngressObject(d rendered) bool {
+	return d.source == controllerIngressSource &&
+		identity(d.obj) == platformPolicyAPIVersion+"|NetworkPolicy|agentgateway-system|"+controllerIngressPolicy
+}
+
+// releaseNamespaceViolations lists the objects that did not follow the release into namespace ns, other than
+// those that have a namespace of their own or none.
+func releaseNamespaceViolations(docs []rendered, ns string) []string {
+	var bad []string
+	for _, d := range docs {
+		namespace := str(d.obj, "metadata", "namespace")
+		if namespace != ns && namespace != "kagent" &&
+			!admissionObject(d) && !clusterPolicyObject(d) && !controllerIngressObject(d) {
+			bad = append(bad, identity(d.obj))
+		}
+	}
+	return bad
+}
+
 // scopeViolations lists Secrets, cluster-scoped objects, stray namespaces and objects that appear
 // when they should not.
 func scopeViolations(docs []rendered, c renderCase, ns string) []string {
@@ -1780,12 +1813,13 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 		if kind == "Secret" {
 			bad = append(bad, "Secret "+id)
 		}
-		// The one exception: the three admission policies and their bindings, from the security templates.
-		policy := admissionObject(d)
+		// The exceptions, from the security templates: the admission policies and their bindings are
+		// cluster-scoped, and one NetworkPolicy is in the agentgateway controller's namespace.
+		policy := admissionObject(d) || clusterPolicyObject(d)
 		if slices.Contains(clusterScoped, kind) && !policy {
 			bad = append(bad, "cluster-scoped "+id)
 		}
-		if namespace := str(d.obj, "metadata", "namespace"); namespace != ns && namespace != "kagent" && !policy {
+		if namespace := str(d.obj, "metadata", "namespace"); namespace != ns && namespace != "kagent" && !policy && !controllerIngressObject(d) {
 			bad = append(bad, "namespace "+namespace+" in "+id)
 		}
 		if strings.HasPrefix(d.source, "drydock/templates/subscription/") {
@@ -1898,6 +1932,7 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			"image":      wantGatewayImage(t),
 			"service":    object{"spec": object{"type": "ClusterIP"}},
 			"deployment": wantGatewayDeployment(),
+			"resources":  wantGatewayResources(),
 			// The text access log prints request values as they are, so a line break in one adds a line.
 			"logging": object{"format": "json"},
 		}
@@ -1907,7 +1942,7 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			}}
 		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment, the JSON access log and the model catalog overlay")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, limits, ClusterIP service, PSA restricted deployment, the JSON access log and the model catalog overlay")
 		}
 	}
 
@@ -2303,6 +2338,74 @@ func TestInvariantsDetectViolations(t *testing.T) {
 	}
 }
 
+// Each exemption is for an exact object from its own template: the same object elsewhere, under another name,
+// or another object beside it, is still reported by the scope check and by the release namespace check.
+func TestNamespaceExemptionsAreExact(t *testing.T) {
+	t.Parallel()
+	c := caseNamed(t, "mock")
+	good := parseDocs(t, renderOK(t, append(c.args(), "--namespace", "other")...))
+	require.Empty(t, scopeViolations(good, c, "other"))
+	require.Empty(t, releaseNamespaceViolations(good, "other"))
+
+	ingressPolicy := func(docs []rendered) int {
+		return slices.IndexFunc(docs, controllerIngressObject)
+	}
+	clusterPolicy := func(docs []rendered) int {
+		return slices.IndexFunc(docs, clusterPolicyObject)
+	}
+	meta := func(docs []rendered, i int) object {
+		m, ok := docs[i].obj["metadata"].(object)
+		require.True(t, ok)
+		return m
+	}
+	tests := []struct {
+		name  string
+		index func([]rendered) int
+		// mutate changes the exempted object, a copy of the render's.
+		mutate func(docs []rendered, i int)
+		// clusterScoped says the scope check reports the object as cluster-scoped, not only as out of place.
+		clusterScoped bool
+	}{
+		{"the network policy in another namespace", ingressPolicy, func(d []rendered, i int) {
+			meta(d, i)["namespace"] = "kube-system"
+		}, false},
+		{"another name in the controller's namespace", ingressPolicy, func(d []rendered, i int) {
+			meta(d, i)["name"] = "another"
+		}, false},
+		{"another kind in the controller's namespace", ingressPolicy, func(d []rendered, i int) {
+			d[i].obj["kind"] = "ConfigMap"
+		}, false},
+		{"the network policy from another template", ingressPolicy, func(d []rendered, i int) {
+			d[i].source = kagentControllerSource
+		}, false},
+		{"another cluster-wide policy from the template", clusterPolicy, func(d []rendered, i int) {
+			meta(d, i)["name"] = "another"
+		}, true},
+		{"a cluster-wide policy from another template", clusterPolicy, func(d []rendered, i int) {
+			d[i].source = kagentControllerSource
+		}, true},
+		{"another cluster-scoped kind from the template", clusterPolicy, func(d []rendered, i int) {
+			d[i].obj["kind"] = "ClusterRole"
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			docs := clone(t, good)
+			i := tt.index(docs)
+			require.GreaterOrEqual(t, i, 0)
+			tt.mutate(docs, i)
+			id := identity(docs[i].obj)
+			namespace := str(docs[i].obj, "metadata", "namespace")
+			assert.Contains(t, scopeViolations(docs, c, "other"), "namespace "+namespace+" in "+id)
+			if tt.clusterScoped {
+				assert.Contains(t, scopeViolations(docs, c, "other"), "cluster-scoped "+id)
+			}
+			assert.Equal(t, []string{id}, releaseNamespaceViolations(docs, "other"))
+		})
+	}
+}
+
 func TestReleaseNamespace(t *testing.T) {
 	t.Parallel()
 	for _, c := range cases() {
@@ -2335,11 +2438,7 @@ func TestReleaseNamespace(t *testing.T) {
 				return ids
 			}
 			assert.Equal(t, kagent(defaults), kagent(moved), "kagent objects stay in kagent")
-			for _, d := range moved {
-				if ns := str(d.obj, "metadata", "namespace"); ns != "kagent" && !admissionObject(d) {
-					assert.Equal(t, "other", ns, identity(d.obj))
-				}
-			}
+			assert.Empty(t, releaseNamespaceViolations(moved, "other"))
 		})
 	}
 }
@@ -2991,7 +3090,7 @@ func TestSchemaIsClosed(t *testing.T) {
 
 	t.Run("no property can hold a credential", func(t *testing.T) {
 		allowed := []string{
-			"providers", "models", "agents", "subscription", "mock",
+			"providers", "models", "agents", "subscription", "mock", "gateways",
 			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description",
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
 			"region", "modelIds", "baseURL", "hosts", "allowPlainHTTP",

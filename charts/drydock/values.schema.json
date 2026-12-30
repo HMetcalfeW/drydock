@@ -2,6 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "required": ["gateways"],
   "properties": {
     "providers": {
       "type": "object",
@@ -37,6 +38,15 @@
           "pattern": "^(drydock/mock-llm:dev|[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64})$"
         },
         "ephemeralStorageLimitMiB": { "type": "integer", "minimum": 16, "maximum": 1024 }
+      }
+    },
+    "gateways": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inference", "orchestration"],
+      "properties": {
+        "inference": { "$ref": "#/definitions/gatewayLimits" },
+        "orchestration": { "$ref": "#/definitions/gatewayLimits" }
       }
     },
     "subscription": {
@@ -198,6 +208,15 @@
     }
   },
   "definitions": {
+    "gatewayLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["memoryLimitMiB", "ephemeralStorageLimitMiB"],
+      "properties": {
+        "memoryLimitMiB": { "type": "integer", "minimum": 128, "maximum": 16384 },
+        "ephemeralStorageLimitMiB": { "type": "integer", "minimum": 64, "maximum": 4096 }
+      }
+    },
     "dnsLabel": {
       "type": "string",
       "maxLength": 63,

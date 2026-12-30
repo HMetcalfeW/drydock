@@ -1,6 +1,6 @@
-# Two cluster-wide admission policies. Kubernetes 1.37.4 fixes CVE-2026-126533 and CVE-2026-124275.
-# The text below is the Kubernetes project's own for CVE-2026-126533 (kubernetes/kubernetes issue
-# 144790, as corrected on 2026-12-10); only the names differ, and both bindings deny. Both fail closed.
+# Two cluster-wide admission policies: the Kubernetes project's workaround for CVE-2026-126533
+# (kubernetes/kubernetes issue 144790, as corrected on 2026-12-10), which Kubernetes 1.37.4 fixes. The
+# text below is the project's own; only the names differ, and both bindings deny. Both fail closed.
 #
 # drydock-ownerreference-names: refuses a create or update of any object, in any namespace, whose
 # ownerReferences name is not a valid object name (it holds '/' or '%', or is '.' or '..').

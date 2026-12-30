@@ -21,6 +21,7 @@ var (
 	versionsErr  error
 
 	sha256DigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	mebibytesRe    = regexp.MustCompile(`^[1-9][0-9]*Mi$`)
 )
 
 func loadVersionsEnv() (map[string]string, error) {
@@ -135,6 +136,8 @@ func gatewayHardeningViolations(t testing.TB, params object, name string) []stri
 		}
 	}
 
+	bad = append(bad, gatewayResourceViolations(params, name)...)
+
 	podSpec, ok := at2(params, "spec", "deployment", "spec", "template", "spec").(object)
 	if !ok {
 		bad = append(bad, name+" spec.deployment.spec.template.spec is missing")
@@ -177,6 +180,25 @@ func gatewayHardeningViolations(t testing.TB, params object, name string) []stri
 	return bad
 }
 
+// gatewayResourceViolations reports a proxy without its memory and ephemeral-storage limits, with a limit
+// of another resource, or with other requests than the fixed ones.
+func gatewayResourceViolations(params object, name string) []string {
+	var bad []string
+	limits, _ := at2(params, "spec", "resources", "limits").(object)
+	for _, resource := range []string{"memory", "ephemeral-storage"} {
+		if !mebibytesRe.MatchString(str(limits, resource)) {
+			bad = append(bad, name+" spec.resources.limits."+resource+" must be set in Mi")
+		}
+	}
+	if len(limits) != 2 {
+		bad = append(bad, name+" spec.resources.limits must hold memory and ephemeral-storage only")
+	}
+	if !reflect.DeepEqual(wantGatewayResources()["requests"], at2(params, "spec", "resources", "requests")) {
+		bad = append(bad, name+" spec.resources.requests differs from the fixed requests")
+	}
+	return bad
+}
+
 func TestAgentgatewayPinsFormat(t *testing.T) {
 	pins, err := loadVersionsEnv()
 	require.NoError(t, err)
@@ -211,6 +233,7 @@ func TestAgentgatewayParametersHardening(t *testing.T) {
 			assert.Equal(t, wantGatewayImage(t), at2(params, "spec", "image"))
 			assert.Equal(t, object{"spec": object{"type": "ClusterIP"}}, at2(params, "spec", "service"))
 			assert.Equal(t, wantGatewayDeployment(), at2(params, "spec", "deployment"))
+			assert.Equal(t, wantGatewayResources(), at2(params, "spec", "resources"))
 			assert.Empty(t, gatewayHardeningViolations(t, params, tc.paramName))
 		})
 	}
@@ -400,6 +423,31 @@ func TestAgentgatewayParametersHardeningDetectsViolations(t *testing.T) {
 				}
 			},
 			wantMsg: "differs from the pinned PSA restricted spec",
+		},
+		{
+			name:    "no resources",
+			mutate:  func(p object) { delete(p["spec"].(object), "resources") },
+			wantMsg: "spec.resources.limits.memory must be set in Mi",
+		},
+		{
+			name:    "no memory limit",
+			mutate:  func(p object) { delete(at2(p, "spec", "resources", "limits").(object), "memory") },
+			wantMsg: "spec.resources.limits.memory must be set in Mi",
+		},
+		{
+			name:    "no ephemeral-storage limit",
+			mutate:  func(p object) { delete(at2(p, "spec", "resources", "limits").(object), "ephemeral-storage") },
+			wantMsg: "spec.resources.limits.ephemeral-storage must be set in Mi",
+		},
+		{
+			name:    "a CPU limit",
+			mutate:  func(p object) { at2(p, "spec", "resources", "limits").(object)["cpu"] = "1" },
+			wantMsg: "spec.resources.limits must hold memory and ephemeral-storage only",
+		},
+		{
+			name:    "requests raised",
+			mutate:  func(p object) { at2(p, "spec", "resources", "requests").(object)["memory"] = "1024Mi" },
+			wantMsg: "spec.resources.requests differs from the fixed requests",
 		},
 	}
 
