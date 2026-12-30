@@ -235,12 +235,12 @@ func TestFetch_WritesThePatch(t *testing.T) {
 	assert.Equal(t, fs.FileMode(0o600), info.Mode())
 
 	assert.Equal(t, "wrote '"+out+"' ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
-		applying(base, body, out)+
 		"\nchanged paths to read first, as they are binary or can run code or steer a tool (a help for you, not a safety check):\n"+
 		"  Makefile\n"+
 		"\nother changed paths:\n"+
 		"  main.go\n"+
-		"  \"x\\x1b[2J\\u202ey\"\n", r.stdout)
+		"  \"x\\x1b[2J\\u202ey\"\n"+
+		applying(base, body, out), r.stdout)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -494,7 +494,10 @@ func TestFetch_OutFile(t *testing.T) {
 	refused(t, fetchFrom(t, g, dangling), filepath.Join(dir, "target"), dangling+" already exists")
 	refused(t, fetchFrom(t, g, dir), "", dir+" already exists")
 	missing := filepath.Join(dir, "no", "such")
-	refused(t, fetchFrom(t, g, missing), missing, "could not write "+missing)
+	refused(t, fetchFrom(t, g, missing), missing, "could not write "+missing+": no such file or directory")
+	// The temporary file can be made there and the link cannot, as on a file system without hard links.
+	long := filepath.Join(dir, strings.Repeat("n", 300))
+	refused(t, fetchFrom(t, g, long), "", "could not write "+long+": file name too long")
 	assert.Equal(t, []string{"dangling", "existing"}, listed(t, dir), "a refusal left a file behind")
 
 	// A path that is taken is named as that in a directory that takes no new file, too.
@@ -802,9 +805,8 @@ func commands(t *testing.T, report string) string {
 	t.Helper()
 	_, rest, found := strings.Cut(report, "\n  git worktree add ")
 	require.True(t, found, report)
-	rest, _, found = strings.Cut(rest, "\n\n")
-	require.True(t, found, report)
-	return "  git worktree add " + rest + "\n"
+	require.NotContains(t, rest, "\n\n", "the commands end the report")
+	return "  git worktree add " + rest
 }
 
 // treeOf is the directory the commands make, as they name it.
@@ -912,18 +914,18 @@ func TestFetch_Report(t *testing.T) {
 	r := invoke(t, g.env, strings.NewReader(header), flags(out, "--commit", commit)...)
 	require.Equal(t, 0, r.status, r.stderr)
 
-	assert.Equal(t, "the run ended as failed, so its work may be unfinished\n\n"+
-		"wrote '"+out+"' ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
-		applying(commit, body, out)+
-		"\ngit can leave out a file whose binary data it cannot read, and every file after it, so check that "+
-		"git status --short names every binary path\n"+
-		"\nthe patch holds characters that can hide or reorder text on a screen, so check each line of the file "+
-		"numbered here: "+strconv.Itoa(escape)+"\n"+
+	assert.Equal(t, "wrote '"+out+"' ("+strconv.Itoa(len(body))+" bytes); nothing was applied\n"+
 		"\nchanged paths to read first, as they are binary or can run code or steer a tool (a help for you, not a safety check):\n"+
 		"  Makefile\n"+
 		"  logo.png (binary)\n"+
 		"\nother changed paths:\n"+
-		"  main.go\n", r.stdout)
+		"  main.go\n"+
+		"\nthe run ended as failed, so its work may be unfinished\n"+
+		"\ngit can leave out a file whose binary data it cannot read, and every file after it, so check that "+
+		"git status --short names every binary path\n"+
+		"\nthe patch holds characters that can hide or reorder text on a screen, so check each line of the file "+
+		"numbered here: "+strconv.Itoa(escape)+"\n"+
+		applying(commit, body, out), r.stdout)
 
 	chain := commands(t, r.stdout)
 	status, shown := paste(t, clone, chain)
@@ -968,14 +970,14 @@ func TestFetch_ControlLines(t *testing.T) {
 	}
 }
 
-// A run that did not complete is named at the top, in fixed words.
+// A run that did not complete is named after the paths, in fixed words.
 func TestFetch_HowTheRunEnded(t *testing.T) {
 	t.Parallel()
-	for state, first := range map[string]string{
-		"TASK_STATE_COMPLETED": "wrote ",
-		"TASK_STATE_FAILED":    "the run ended as failed, so its work may be unfinished\n\nwrote ",
-		"TASK_STATE_CANCELED":  "the run ended as canceled, so its work may be unfinished\n\nwrote ",
-		"TASK_STATE_REJECTED":  "the run ended as rejected, so its work may be unfinished\n\nwrote ",
+	for state, words := range map[string]string{
+		"TASK_STATE_COMPLETED": "",
+		"TASK_STATE_FAILED":    "\nthe run ended as failed, so its work may be unfinished\n",
+		"TASK_STATE_CANCELED":  "\nthe run ended as canceled, so its work may be unfinished\n",
+		"TASK_STATE_REJECTED":  "\nthe run ended as rejected, so its work may be unfinished\n",
 	} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
@@ -983,7 +985,11 @@ func TestFetch_HowTheRunEnded(t *testing.T) {
 			pages[0]["state"] = state
 			r := fetchFrom(t, pagesGateway(t, pages), filepath.Join(t.TempDir(), "p"))
 			require.Equal(t, 0, r.status, r.stderr)
-			assert.True(t, strings.HasPrefix(r.stdout, first), r.stdout)
+			if words == "" {
+				assert.NotContains(t, r.stdout, "the run ended")
+				return
+			}
+			assert.Contains(t, r.stdout, "other changed paths:\n  a\n"+words)
 		})
 	}
 }

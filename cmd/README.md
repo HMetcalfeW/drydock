@@ -185,12 +185,13 @@ last command shows the change, new files included, whatever the patch's `.gitatt
 `less`, which shows an escape character as `ESC` instead of sending it to the terminal. Other characters can
 still hide or reorder text there, so when the patch holds a control character (tabs and line ends aside) or a
 bidirectional control, the output numbers the lines of the patch file that hold one. It lists the first ten
-and counts the rest. When the run failed, was canceled or was rejected, the first lines say so.
+and counts the rest. When the run failed, was canceled or was rejected, the output says so. These warnings and
+the commands come after the changed paths, so a long list of paths does not push them off the screen.
 
 git can leave out a file whose binary data it cannot read, and every file after it, and still report success,
 so when a path is binary, check that `git status --short` names every binary path.
 
-The command also prints the changed paths. Some come first: binary paths, paths on a fixed list of names that
+The command prints every changed path. Some come first: binary paths, paths on a fixed list of names that
 often run code or steer a tool, and paths whose mode in the patch says they can be run. The list is not
 complete. A mode in a patch is the patch's own claim: git keeps the mode the file has, so an executable file
 can be missing from the first ones.

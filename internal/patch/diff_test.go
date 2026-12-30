@@ -473,7 +473,6 @@ func TestParse_Binary(t *testing.T) {
 	}
 }
 
-// git runs with none of the caller's settings, in dir.
 func TestControlLines(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -532,6 +531,7 @@ func TestControlLines_WhatGitWrites(t *testing.T) {
 	assert.NotEmpty(t, patch.ControlLines(diff("false")), "a bidirectional control left raw in a name")
 }
 
+// git runs with none of the caller's settings, in dir.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	args = append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
