@@ -38,6 +38,13 @@ variable "kubernetes_version" {
     condition     = can(regex("^1\\.[0-9]{2}$", var.kubernetes_version))
     error_message = "kubernetes_version must be a minor version, like 1.37."
   }
+
+  # Substrate's pods take their certificates from PodCertificateRequest and ClusterTrustBundle, which
+  # Kubernetes turned on by default in 1.37. EKS has no setting for feature gates.
+  validation {
+    condition     = try(tonumber(split(".", var.kubernetes_version)[1]) >= 37, false)
+    error_message = "kubernetes_version must be 1.37 or newer: Agent Substrate does not start on an older cluster."
+  }
 }
 
 variable "availability_zones" {

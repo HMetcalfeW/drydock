@@ -352,6 +352,11 @@ func TestAWSEKSGuards(t *testing.T) {
 			t.Helper()
 			replaceWithLink(t, f.eksPath(""), filepath.Join(f.priv, "aws"))
 		}, want: "are the same state; each module keeps its own"},
+		{name: "the state directory is a link to Bedrock's, before either has a state", edit: func(t *testing.T, f *awsFixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(f.priv, "aws", "terraform.tfstate")))
+			replaceWithLink(t, f.eksPath(""), filepath.Join(f.priv, "aws"))
+		}, want: "are the same state; each module keeps its own"},
 		{name: "Bedrock's state directory is a link to this one", args: []string{"plan"}, edit: func(t *testing.T, f *awsFixture) {
 			t.Helper()
 			require.NoError(t, os.Rename(filepath.Join(f.priv, "aws"), filepath.Join(f.priv, "moved")))

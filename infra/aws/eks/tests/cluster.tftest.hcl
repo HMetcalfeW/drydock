@@ -113,14 +113,14 @@ run "the_cluster_role" {
 run "another_name_version_and_retention" {
   variables {
     cluster_name         = "drydock-test"
-    kubernetes_version   = "1.36"
+    kubernetes_version   = "1.38"
     log_retention_days   = 30
     cluster_log_types    = []
     boundary_policy_name = "OtherBoundary"
   }
 
   assert {
-    condition     = aws_eks_cluster.main.name == "drydock-test" && aws_eks_cluster.main.version == "1.36" && aws_iam_role.cluster.name == "drydock-test-cluster"
+    condition     = aws_eks_cluster.main.name == "drydock-test" && aws_eks_cluster.main.version == "1.38" && aws_iam_role.cluster.name == "drydock-test-cluster"
     error_message = "names and version follow the inputs"
   }
 

@@ -278,6 +278,16 @@ run "a_one_digit_minor_is_refused" {
   expect_failures = [var.kubernetes_version]
 }
 
+run "a_version_without_pod_certificates_is_refused" {
+  command = plan
+
+  variables {
+    kubernetes_version = "1.36"
+  }
+
+  expect_failures = [var.kubernetes_version]
+}
+
 run "a_vpc_range_that_is_not_a_16_is_refused" {
   command = plan
 

@@ -368,7 +368,9 @@ bedrock_account() {
 # of bedrock_account on the directory and the file. The file is read as data: the account and the region exactly
 # once, the cluster name at most once (default eks-drydock), each a quoted value of the form infra/aws/eks accepts.
 # Every line that assigns one of the three counts, so a cluster name that is not of that form is refused and never
-# replaced by the default. No message prints a value.
+# replaced by the default. A block comment or a heredoc can hide such a line from this reader or show it one that
+# tofu does not read, so a file with either is refused; no value the module accepts holds their opening marks. No
+# message prints a value.
 EKS_ACCOUNT=""
 EKS_REGION=""
 EKS_CLUSTER=""
@@ -388,6 +390,9 @@ eks_tfvars() {
   physical="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse_bedrock "cannot resolve $dir; see docs/eks.md"
   tmpdir_ok "$physical" || refuse_bedrock "$dir is not a directory you own outside the repository; the account ID must stay outside it (docs/eks.md)"
   while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'/*'* | *'<<'*) refuse_bedrock "$file holds a /* comment or a << string, which this script does not read; write comments with # and values in quotes (docs/eks.md)" ;;
+    esac
     [[ "$line" =~ $assigns ]] || continue
     key="${BASH_REMATCH[1]}"
     value=""

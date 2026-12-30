@@ -35,6 +35,13 @@ Checked without an AWS account:
 - `make eks-setup`, `make install`, `make gateway` and `make profile` have not run on EKS. So it is not known
   that the pods start, that volumes are made, or that the network blocks what a NetworkPolicy forbids.
 - The add-on settings, the line added to CoreDNS among them.
+- Encrypted volumes under the boundary. The volumes use the account's AWS managed EBS key, and the boundary allows no
+  `kms:` action. AWS says that every principal in the account may use that key, but not whether a boundary limits it.
+  If the volume claims stay `Pending` with an `AccessDenied` that names `kms:`, add the statement under
+  [the boundary](#the-boundary-drydockeksboundary). The cluster is billed while they wait.
+- The certificate APIs that Agent Substrate needs, `PodCertificateRequest` and `ClusterTrustBundle`. Kubernetes has
+  them on by default from 1.37, and drydock's kind cluster runs Substrate on that default. No AWS page that we found
+  says that EKS does the same.
 - Pushing the mock image to Amazon ECR, and the steps that remove everything.
 
 ## What the module makes
@@ -68,12 +75,14 @@ For both ways:
 For the module:
 
 - An AWS account, and someone with administrator rights in it for one step: making two IAM policies.
-- Room in the region for 4 vCPUs of on-demand standard instances, one Elastic IP and one VPC.
+- Room in the region for 4 vCPUs of on-demand standard instances, one Elastic IP and one VPC. An update of a node
+  group needs room for more, see [What is billed](#what-is-billed).
 - The account's default EBS encryption key should be the AWS managed one. Neither policy grants a key of yours.
 - Docker, only if you push the mock image yourself.
 
 For a cluster you already have:
 
+- Kubernetes 1.37 or newer.
 - An IAM role that your profile may assume, and an EKS access entry that gives this role administrator rights in
   the cluster. Leave the access entry's user name at its default: the scripts expect the cluster to report the
   role itself.
@@ -88,7 +97,9 @@ For a cluster you already have:
 While the cluster exists, AWS bills you for:
 
 - the EKS control plane, by the hour;
-- the EC2 nodes and their root volumes (50 GiB each by default);
+- the EC2 nodes and their root volumes (50 GiB each by default). While EKS updates a node group, for example after
+  you change `node_disk_gib`, it may run up to two more nodes in that group. They are billed until the update ends,
+  and they count against your vCPU quota;
 - the NAT gateway, by the hour and by the data through it;
 - its public IPv4 address;
 - the two EBS volumes that drydock's volume claims make;
@@ -348,6 +359,17 @@ LoadBalancer will not work.
 }
 ```
 
+If volume claims fail on encryption (see [what was not checked](#what-was-verified-and-what-was-not)), add this
+statement. Like the rest of the boundary it grants nothing by itself:
+
+```json
+{"Sid": "EncryptVolumes", "Effect": "Allow",
+ "Action": ["kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKeyWithoutPlaintext",
+            "kms:ReEncrypt*"],
+ "Resource": "arn:aws:kms:<region>:<account-id>:key/*",
+ "Condition": {"StringEquals": {"kms:ViaService": "ec2.<region>.amazonaws.com"}}}
+```
+
 ### Why some actions are on every resource
 
 | Action on `*` | Why it is not narrower |
@@ -384,7 +406,8 @@ Edit the copy and replace every value. [The example](../infra/aws/eks/eks.tfvars
   your sign-in role. For an IAM Identity Center role, give its whole ARN with its path; `*` may stand for the
   end of the name.
 - Write `aws_account_id`, `region` and, if you set it, `cluster_name` each on a line of its own. The leftover
-  scan reads them from this file.
+  scan reads them from this file. Write comments with `#`: the scan refuses a file that holds a `/*` comment or a
+  `<<` string.
 
 ## Plan and apply
 

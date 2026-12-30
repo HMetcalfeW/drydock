@@ -1,4 +1,5 @@
-# Two node groups of one node each at most, from one launch template. system runs the cluster's services;
+# Two node groups of one node each at most, from one launch template. While EKS updates a group, it may run up
+# to two more nodes in it (docs/eks.md, "What is billed"). system runs the cluster's services;
 # worker runs sandboxes, carries the label and taint Substrate selects, and can be scaled to 0.
 
 resource "aws_iam_role" "node" {
