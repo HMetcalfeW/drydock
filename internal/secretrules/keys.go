@@ -3,9 +3,7 @@ package secretrules
 import (
 	"bytes"
 	"encoding/base64"
-	"math"
 	"regexp"
-	"slices"
 )
 
 // PrivateKeyHeader is the pattern of the headers that open a private key.
@@ -30,32 +28,35 @@ func EmbeddedPrivateKey(data []byte) bool { return embeddedKey.Match(data) }
 // encodedBegin is how the base64 form of a PEM header starts, as in a Kubernetes Secret or a kubeconfig.
 const encodedBegin = "LS0tLS1CRUdJTi"
 
-// The bounds of NewEncodedKeys.
 const (
-	// MaxEncodedBytes is how much of one base64 value is decoded, counted after its first characters. A
-	// private key header further on in a longer value is not seen.
-	MaxEncodedBytes = 64 << 10
-	// MaxEncodedValues is how many values are decoded from one input. The next one is reported without
-	// being decoded, and nothing after it is read.
-	MaxEncodedValues = 4096
+	// headerSpan is the length of the longest header that PrivateKeyHeader matches: its first words, the 64
+	// characters it takes before PRIVATE KEY, and the last words and dashes.
+	headerSpan = len("-----BEGIN ") + 64 + len("PRIVATE KEY-----")
+	// step is how much text is gathered before it is judged, so that a byte is read only a few times however
+	// small the pieces written are.
+	step = 4 << 10
+	// wholeBegin is how much of encodedBegin makes whole groups of four.
+	wholeBegin = len(encodedBegin) / 4 * 4
 )
 
 // EncodedKeys finds private keys in base64 text that starts at a PEM header, whether the key's header is the
 // first one or a later one in the same value. Text is written to it in pieces of any size, and Close judges
 // what is left. Spacing and line breaks are removed first. Each value ends where the next one starts, so no
-// two overlap and a value that follows another is decoded from its own start. Beside the piece being written
-// it holds no more than one value's bound of text and one count of line breaks for each byte of it.
+// two overlap and a value that follows another is decoded from its own start. A value is decoded as it is
+// read and only the end of what was decoded is kept, so the memory held does not grow with the input or with
+// the length of a value.
 type EncodedKeys struct {
-	report              func(line int)
-	maxBytes, maxValues int
+	report func(line int)
 
-	text     []byte      // what is not yet judged, with its spacing removed
-	offset   int         // how much was dropped before text
+	text     []byte // step bytes, of which the first held are not yet judged, with their spacing removed
+	held     int
+	offset   int         // how much of the text came before them
 	breaks   []lineBreak // where lines ended, in order
-	line     int         // the line that text starts on
-	values   int
-	reported int // the last line reported: they only go up
-	full     bool
+	line     int         // the line that the held text starts on
+	start    int         // the line that the value being read starts on, or 0 between values
+	decoded  []byte      // the end of what was decoded of that value, where a header may be cut
+	found    bool        // whether that value holds a key header
+	reported int         // the last line reported: they only go up
 }
 
 // lineBreak is count line breaks with no text between them, before the byte at offset at.
@@ -65,16 +66,15 @@ type lineBreak struct{ at, count int }
 var spacing = [256]bool{' ': true, '\t': true, '\n': true, '\v': true, '\f': true, '\r': true}
 
 // NewEncodedKeys returns a scanner that calls report once for each line that a value with a private key
-// starts on, and for the value after the last of MaxEncodedValues.
+// starts on.
 func NewEncodedKeys(report func(line int)) *EncodedKeys {
-	return &EncodedKeys{report: report, maxBytes: MaxEncodedBytes, maxValues: MaxEncodedValues, line: 1}
+	return &EncodedKeys{report: report, text: make([]byte, step), line: 1}
 }
 
-// EncodedPrivateKey reports whether data holds such a value. It sets no bound: the caller bounds the size of
-// data.
+// EncodedPrivateKey reports whether data holds such a value.
 func EncodedPrivateKey(data []byte) bool {
 	found := false
-	e := &EncodedKeys{report: func(int) { found = true }, maxBytes: math.MaxInt, maxValues: math.MaxInt, line: 1}
+	e := NewEncodedKeys(func(int) { found = true })
 	_, _ = e.Write(bytes.Join(bytes.Fields(data), nil))
 	e.Close()
 	return found
@@ -82,22 +82,18 @@ func EncodedPrivateKey(data []byte) bool {
 
 // Write takes the next piece of the input. It never fails.
 func (e *EncodedKeys) Write(p []byte) (int, error) {
-	if e.full {
-		return len(p), nil
-	}
 	// Filled by index, not by append: a large file passes through here byte by byte.
-	held := len(e.text)
-	text := slices.Grow(e.text, len(p))[:held+len(p)]
 	for _, c := range p {
 		if !spacing[c] {
-			text[held] = c
-			held++
+			e.text[e.held] = c
+			e.held++
+			if e.held == step {
+				e.judge(false)
+			}
 		} else if c == '\n' {
-			e.breakLine(e.offset + held)
+			e.breakLine(e.offset + e.held)
 		}
 	}
-	e.text = text[:held]
-	e.judge(false)
 	return len(p), nil
 }
 
@@ -109,61 +105,82 @@ func (e *EncodedKeys) breakLine(at int) {
 	e.breaks = append(e.breaks, lineBreak{at: at, count: 1})
 }
 
-// Close judges the value that the input ended in.
+// Close judges the text that is still held, and the value that the input ended in.
 func (e *EncodedKeys) Close() { e.judge(true) }
 
-// judge decodes each value that has ended, or reached its bound, and drops the text that no value can start
-// in. last says that no more input follows.
+// From is the first line that a report still to come can name.
+func (e *EncodedKeys) From() int {
+	if e.start != 0 {
+		return e.start
+	}
+	return e.line
+}
+
+// judge reads the text that is held and keeps only what more input may change the meaning of: the bytes that
+// the next value's start may begin in, and a group of four that is not whole. last says that no more input
+// follows.
 func (e *EncodedKeys) judge(last bool) {
-	begin := []byte(encodedBegin)
-	for !e.full {
-		at := bytes.Index(e.text, begin)
-		if at < 0 {
-			e.drop(len(e.text) - len(begin) + 1)
-			return
+	begin, text := []byte(encodedBegin), e.text[:e.held]
+	at := 0
+	for {
+		if e.start == 0 {
+			next := bytes.Index(text[at:], begin)
+			if next < 0 {
+				// The last bytes may be the first of a start.
+				at = max(at, len(text)-len(begin)+1)
+				break
+			}
+			at += next
+			e.advance(at)
+			// The value is decoded in groups of four from its start, so the last bytes of encodedBegin go
+			// with what follows them.
+			e.start, e.found, e.decoded = e.line, false, e.decoded[:0]
+			e.decode(begin[:wholeBegin])
+			at += wholeBegin
 		}
-		e.drop(at)
-		rest := e.text[len(begin):]
-		end := min(len(rest), e.maxBytes)
+		rest := text[at:]
 		// The next value ends this one. Looked for first, so that no byte is read over and over.
-		if next := bytes.Index(rest[:min(len(rest), end+len(begin)-1)], begin); next >= 0 {
-			end = min(end, next)
+		end := bytes.Index(rest, begin)
+		ended := end >= 0
+		if !ended {
+			end = len(rest)
 		}
 		n := base64Prefix(rest[:end])
-		if !last && n == len(rest) && n < e.maxBytes {
-			return
+		if !ended && n == len(rest) && !last {
+			whole := max(n-len(begin)+1, 0) / 4 * 4
+			e.decode(rest[:whole])
+			at += whole
+			break
 		}
-		e.judgeValue(rest[:n])
-		// The next value may start inside the last bytes of this one, where the bound cut it.
-		e.drop(n + 1)
+		e.decode(rest[:n])
+		e.endValue()
+		at += n
 	}
+	e.advance(at)
+	e.offset += at
+	e.held = copy(e.text, text[at:])
 }
 
-func (e *EncodedKeys) judgeValue(rest []byte) {
-	e.values++
-	found := e.values > e.maxValues
-	if found {
-		e.full = true
-	} else {
-		// A value cut inside a group of four still decodes up to the cut.
-		decoded, _ := base64.RawStdEncoding.DecodeString(encodedBegin + string(rest))
-		found = keyHeader.Match(decoded)
-	}
-	if found && e.line != e.reported {
-		e.reported = e.line
-		e.report(e.line)
-	}
+// decode decodes the next text of the value, searches it and keeps the bytes that a header which is cut there
+// may have started in. Text that is not a whole group of four ends the value: it is decoded as far as it goes.
+func (e *EncodedKeys) decode(text []byte) {
+	e.decoded, _ = base64.RawStdEncoding.AppendDecode(e.decoded, text)
+	e.found = e.found || keyHeader.Match(e.decoded)
+	e.decoded = e.decoded[:copy(e.decoded, e.decoded[max(len(e.decoded)-headerSpan+1, 0):])]
 }
 
-// drop removes the first n bytes of the text that is held, and counts the lines that ended in them.
-func (e *EncodedKeys) drop(n int) {
-	if n <= 0 {
-		return
+func (e *EncodedKeys) endValue() {
+	if e.found && e.start != e.reported {
+		e.reported = e.start
+		e.report(e.start)
 	}
-	e.offset += n
-	e.text = e.text[n:]
+	e.start = 0
+}
+
+// advance counts the lines that ended before the byte at i of the held text.
+func (e *EncodedKeys) advance(i int) {
 	ended := 0
-	for ; ended < len(e.breaks) && e.breaks[ended].at <= e.offset; ended++ {
+	for ; ended < len(e.breaks) && e.breaks[ended].at <= e.offset+i; ended++ {
 		e.line += e.breaks[ended].count
 	}
 	e.breaks = e.breaks[ended:]

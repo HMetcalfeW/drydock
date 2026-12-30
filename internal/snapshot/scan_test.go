@@ -402,3 +402,96 @@ func TestTake_PrivateKeys(t *testing.T) {
 		assert.Equal(t, []Hit{{"private-key", "a.yaml", 1}, {"private-key", "b/c.yaml", 1}}, s.Hits)
 	})
 }
+
+// A line with a header and a key in base64 is one hit, whichever of the two is read first.
+func TestScanBlob_OnceForEachLine(t *testing.T) {
+	t.Parallel()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	certificate := "-----BEGIN " + "CERTIFICATE-----\n" + fill + "\n"
+	key := base64.StdEncoding.EncodeToString([]byte(header + "\n" + fill + "\n"))
+	token := "gh" + "p_" + fill[:36]
+	// A value of several windows, with a key at its start.
+	long := base64.StdEncoding.EncodeToString([]byte(header + "\n" + strings.Repeat(certificate, 3000)))
+	require.Greater(t, len(long), 3*scanWindow)
+	both := header + ` "` + key + `"`
+	lines := func(n int) []int {
+		var all []int
+		for i := range n {
+			all = append(all, i+1)
+		}
+		return all
+	}
+	for _, tc := range []struct {
+		name, text string
+		keys       []int
+		tokens     int
+	}{
+		{name: "a header, then base64", text: both, keys: []int{1}},
+		{name: "base64, then a header", text: key + " " + header, keys: []int{1}},
+		{name: "two of each on one line", text: both + " " + both, keys: []int{1}},
+		{name: "each on a line of its own", text: header + "\n" + key + "\n" + header, keys: []int{1, 2, 3}},
+		{name: "another rule on the line", text: both + " " + token, keys: []int{1}, tokens: 1},
+		{name: "many lines of both", text: strings.Repeat(both+"\n", 20_000), keys: lines(20_000)},
+		{name: "many lines of both, base64 first", text: strings.Repeat(key+" "+header+"\n", 20_000), keys: lines(20_000)},
+		{name: "many lines of each", text: strings.Repeat(header+"\n"+key+"\n", 10_000), keys: lines(20_000)},
+		{name: "a header in front of a value of several windows", text: header + " " + long + "\n", keys: []int{1}},
+		{name: "a header behind a value of several windows", text: long + " " + header + "\n", keys: []int{1}},
+		{name: "headers on both sides of one", text: "x\n" + header + " " + long + " " + header + "\n" + header, keys: []int{2, 3}},
+		{name: "a header before spacing of several windows", text: header + " " + key[:20] + strings.Repeat(" ", 3*scanWindow) + key[20:], keys: []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var keys []int
+			tokens := 0
+			require.NoError(t, scanBlob(strings.NewReader(tc.text), contentRules, func(rule string, line int) {
+				if rule == "private-key" {
+					keys = append(keys, line)
+				} else {
+					tokens++
+				}
+			}))
+			slices.Sort(keys)
+			assert.Equal(t, tc.keys, keys)
+			assert.Equal(t, tc.tokens, tokens)
+		})
+	}
+	t.Run("a read error is not a clean scan", func(t *testing.T) {
+		err := scanBlob(iotest.ErrReader(errors.New("broken")), contentRules, func(string, int) {})
+		assert.ErrorContains(t, err, "broken")
+	})
+}
+
+// The hits are counted and ordered as if only one of the two had found each line.
+func TestTake_PrivateKeyOfBothKinds(t *testing.T) {
+	t.Parallel()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	key := base64.StdEncoding.EncodeToString([]byte(header + "\n" + fill + "\n"))
+	content := "x\n" + header + " " + key + "\n" + key + "\n" + header + "\n" + key + " " + header + "\n"
+	s := take(t, folder(t, map[string]string{"a": content, "b": content}))
+	var want []Hit
+	for _, name := range []string{"a", "b"} {
+		for line := 2; line <= 5; line++ {
+			want = append(want, Hit{"private-key", name, line})
+		}
+	}
+	assert.Equal(t, want, s.Hits)
+	assert.Equal(t, len(want), s.HitCount)
+}
+
+func TestLinesOnce(t *testing.T) {
+	t.Parallel()
+	var once linesOnce
+	for line := 1; line <= 1000; line++ {
+		require.True(t, once.first(plainKeys, line))
+		require.False(t, once.first(encodedKeys, line))
+		once.passed(plainKeys, line+1)
+		once.passed(encodedKeys, line+1)
+		require.Empty(t, once.held[plainKeys], "what neither source can name again is not held")
+		require.Empty(t, once.held[encodedKeys])
+	}
+	require.True(t, once.first(encodedKeys, 2000))
+	require.True(t, once.first(encodedKeys, 2001))
+	once.passed(plainKeys, 2001)
+	assert.Equal(t, []int{2001}, once.held[encodedKeys], "a line that may still come from the other is held")
+	assert.False(t, once.first(plainKeys, 2001))
+}

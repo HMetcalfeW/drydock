@@ -124,7 +124,7 @@ when refused before anything left the computer and 1 otherwise.
   ([details](../docs/local-folders.md#where-the-files-are-afterwards)).
 - **What it needs.** git 2.26 or newer in `/usr/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. It does
   not take git from `PATH`, and it does not open the folder's own `.git`.
-- **What the scan misses.** It looks for a fixed list of key and token shapes and file names, within bounds,
+- **What the scan misses.** It looks for a fixed list of key and token shapes and file names,
   so a preview with no hit does not show that a folder holds no secret
   ([the secret scan](../docs/local-folders.md#the-secret-scan)).
 - **Where it runs.** It runs on a workstation. It is not an image, and nothing in the cluster runs it.

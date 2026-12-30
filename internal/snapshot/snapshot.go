@@ -228,7 +228,7 @@ func makeCopyDir(root string) (string, error) {
 	if holds(made, root) {
 		return "", refuse("refusing to pack %s: it is in %s, where drydock-snapshot keeps its copies; move it elsewhere", quote(root), quote(parent))
 	}
-	sweep(parent, time.Now().Add(-staleAge), uid)
+	sweep(parent, made, time.Now().Add(-staleAge), uid)
 	return os.MkdirTemp(parent, tmpPrefix)
 }
 
@@ -274,13 +274,18 @@ func lock(dir *os.File) error {
 }
 
 // sweep removes each direct child of dir that is named as a run names its own, is a directory and not a link,
-// belongs to uid, last changed before the given time and is not locked. Nothing of it fails or is printed.
-func sweep(dir string, before time.Time, uid int) {
+// belongs to uid, last changed before the given time and is not locked. It does nothing unless dir is still the
+// directory that was checked. Nothing of it fails or is printed.
+func sweep(dir string, checked os.FileInfo, before time.Time, uid int) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return
 	}
 	defer func() { _ = root.Close() }()
+	// The path may lead somewhere else by now, as through a link put in its place.
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(checked, opened) {
+		return
+	}
 	for _, name := range names(root) {
 		if !ownName(name) {
 			continue

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -949,7 +950,7 @@ func TestSweep(t *testing.T) {
 				require.NoError(t, os.Symlink(target, filepath.Join(tmp, link)))
 			}
 			aged(t, tmp, tc.old...)
-			sweep(tmp, tc.before, tc.uid)
+			sweep(tmp, lstat(t, tmp), tc.before, tc.uid)
 			for _, p := range tc.gone {
 				assert.NoDirExists(t, filepath.Join(tmp, p))
 			}
@@ -973,7 +974,7 @@ func TestSweep_WhatItCannotReachIsLeftAlone(t *testing.T) {
 		require.NoError(t, os.Chmod(shut, 0o500))                      //nolint:gosec // a directory nothing can be removed from
 		t.Cleanup(func() { assert.NoError(t, os.Chmod(shut, 0o700)) }) //nolint:gosec // so the test can clean up
 		aged(t, tmp, stuck, other)
-		sweep(tmp, time.Now().Add(-staleAge), os.Geteuid())
+		sweep(tmp, lstat(t, tmp), time.Now().Add(-staleAge), os.Geteuid())
 		assert.FileExists(t, filepath.Join(shut, "a"))
 		assert.NoFileExists(t, filepath.Join(tmp, stuck, "b"))
 		assert.NoDirExists(t, filepath.Join(tmp, other))
@@ -981,7 +982,7 @@ func TestSweep_WhatItCannotReachIsLeftAlone(t *testing.T) {
 	t.Run("a temporary directory that is not there", func(t *testing.T) {
 		t.Parallel()
 		tmp := filepath.Join(t.TempDir(), "absent")
-		sweep(tmp, time.Now(), os.Geteuid())
+		sweep(tmp, lstat(t, t.TempDir()), time.Now(), os.Geteuid())
 		assert.NoDirExists(t, tmp)
 	})
 }
@@ -1019,6 +1020,50 @@ func TestRemoveChecked_AnotherDirectoryUnderTheName(t *testing.T) {
 	}
 }
 
+func lstat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	return info
+}
+
+// A directory that took the path after the check is not the one that was checked, so nothing in it is removed.
+func TestSweep_AnotherDirectoryUnderThePath(t *testing.T) {
+	t.Parallel()
+	const stale = tmpPrefix + "9"
+	for _, tc := range []struct {
+		name    string
+		replace func(other, path string) error
+		removed bool
+	}{
+		{name: "nothing takes it", removed: true},
+		{name: "another directory", replace: os.Rename},
+		{name: "a link to another directory", replace: os.Symlink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dir, other := filepath.Join(tmp, "dir"), filepath.Join(tmp, "other")
+			for _, d := range []string{dir, other} {
+				write(t, d, map[string]string{stale + "/a": "x"})
+				aged(t, d, stale)
+			}
+			checked, left := lstat(t, dir), filepath.Join(dir, stale, "a")
+			if tc.replace != nil {
+				require.NoError(t, os.Rename(dir, filepath.Join(tmp, "moved")))
+				require.NoError(t, tc.replace(other, dir))
+			}
+			sweep(dir, checked, time.Now().Add(-staleAge), os.Geteuid())
+			if tc.removed {
+				assert.NoFileExists(t, left)
+				return
+			}
+			assert.FileExists(t, left)
+			assert.FileExists(t, filepath.Join(tmp, "moved", stale, "a"))
+		})
+	}
+}
+
 // A run removes what killed runs left, once it is an hour old.
 func TestTake_SweepsItsOwnDirectory(t *testing.T) {
 	tmp := privateTMPDIR(t)
@@ -1051,10 +1096,33 @@ func TestSweep_ARunningCopyStays(t *testing.T) {
 	assert.NoDirExists(t, s.tmp)
 }
 
+// Another run may take a copy's lock only once the copy is gone, so that it never removes one that is still
+// being removed.
 func TestClose_RemovesThenReleases(t *testing.T) {
 	tmp := privateTMPDIR(t)
 	s := take(t, folder(t, map[string]string{"a": "x"}))
+	// Enough files that the removal takes far longer than one try of the lock.
+	for i := range 4000 {
+		require.NoError(t, os.WriteFile(filepath.Join(s.tmp, strconv.Itoa(i)), nil, 0o600))
+	}
+	other, err := os.Open(s.tmp)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, other.Close()) })
+	require.Error(t, lock(other), "the run holds it")
+
+	trying, atRelease := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(trying)
+		for deadline := time.Now().Add(time.Minute); lock(other) != nil && time.Now().Before(deadline); {
+			runtime.Gosched()
+		}
+		_, err := os.Lstat(s.tmp)
+		atRelease <- err
+	}()
+	<-trying
 	require.NoError(t, s.Close())
+	require.ErrorIs(t, <-atRelease, os.ErrNotExist, "the copy was there when its lock came free")
+
 	requireEmpty(t, tmp)
 	info, err := os.Lstat(parentOf(tmp))
 	require.NoError(t, err, "the directory of the copies stays")
@@ -1267,9 +1335,10 @@ func TestSweep_AtTheSameTime(t *testing.T) {
 		copies = append(copies, name)
 	}
 	aged(t, tmp, copies...)
+	checked := lstat(t, tmp)
 	var all sync.WaitGroup
 	for range 4 {
-		all.Go(func() { sweep(tmp, time.Now().Add(-staleAge), os.Geteuid()) })
+		all.Go(func() { sweep(tmp, checked, time.Now().Add(-staleAge), os.Geteuid()) })
 	}
 	all.Wait()
 	left, err := os.ReadDir(tmp)

@@ -199,8 +199,7 @@ The command scans the files that would go in, and sends nothing while it finds o
   escaped newlines, or in a comment;
 - a private key in base64, as in a Kubernetes Secret or the `client-key-data` of a kubeconfig, line-wrapped or
   not. Only base64 that starts at a PEM header is decoded, so a certificate followed by a key in one value is
-  seen. At most 64 KiB of one value's base64 is decoded, and at most 4,096 values in one file: the next one is
-  reported as `private-key` without being decoded;
+  seen, however long the value;
 - the shape of an AWS access key ID, or of a GitHub, GitLab personal (`glpat-`), Anthropic, OpenRouter,
   OpenAI, Slack, Stripe or Google key, or a token in `.npmrc`;
 - a `config.json`, in any directory, with an `auths` entry that holds an `auth`, `password`, `identitytoken` or
@@ -224,11 +223,11 @@ file out with `--exclude`.
 string, a JSON Web Token (JWT), an AWS secret access key without its ID, a token of another service, or a token
 or key in UTF-16 text, inside a file name, or in a compressed file or archive. A key in base64 may not be seen when
 the encoded value does not start with a PEM header, when anything but spaces and line breaks splits the value
-(such as quotes or a written `\n`) before the key's header ends, when it is URL-safe base64 or encoded twice,
-or when it lies past the bounds above. A private key in binary (DER) form is seen only by a name above. A file
-such as `prod.env`, `*.pem` or `*.key` is not stopped for its name, and neither is a file for being in a
-directory such as `secrets`, `.ssh` or `.aws`. A clean scan does not mean that the folder holds no secret. The
-scan runs on your computer only: the gateway does not scan.
+(such as quotes or a written `\n`) before the key's header ends, or when it is URL-safe base64 or encoded
+twice. A private key in binary (DER) form is seen only by a name above. A file such as `prod.env`, `*.pem` or
+`*.key` is not stopped for its name, and neither is a file for being in a directory such as `secrets`, `.ssh` or
+`.aws`. A clean scan does not mean that the folder holds no secret. The scan runs on your computer only: the
+gateway does not scan.
 
 ## Where the files are afterwards
 

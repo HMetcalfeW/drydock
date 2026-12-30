@@ -162,8 +162,66 @@ func (l *hitList) add(h Hit) {
 	}
 }
 
+// linesOnce lets through each line once of those that two sources name, each in rising order, however their
+// calls are interleaved. A line is held only while the other source may still name it.
+type linesOnce struct{ held [2][]int }
+
+// The two sources of private key lines.
+const (
+	plainKeys = iota
+	encodedKeys
+)
+
+// first reports whether the other source has not named line.
+func (l *linesOnce) first(source, line int) bool {
+	if _, named := slices.BinarySearch(l.held[1-source], line); named {
+		return false
+	}
+	l.held[source] = append(l.held[source], line)
+	return true
+}
+
+// passed says that source names no line before from from now on.
+func (l *linesOnce) passed(source, from int) {
+	i, _ := slices.BinarySearch(l.held[1-source], from)
+	l.held[1-source] = l.held[1-source][i:]
+}
+
+// scanBlob scans a blob with the rules, and for private keys in base64, which show no header until they are
+// decoded. It reports a rule and a line once, a line with a key of each kind too.
+func scanBlob(r io.Reader, rules []rule, report func(rule string, line int)) error {
+	var once linesOnce
+	encoded := secretrules.NewEncodedKeys(func(line int) {
+		if once.first(encodedKeys, line) {
+			report(secretrules.PrivateKey, line)
+		}
+	})
+	plain := func(name string, line int) {
+		if name != secretrules.PrivateKey || once.first(plainKeys, line) {
+			report(name, line)
+		}
+	}
+	// The encoded scanner is given what the rules are about to search, and is never a step behind them, so few
+	// lines are held.
+	err := scanWindows(io.TeeReader(r, encoded), rules, plain, func(line int) {
+		once.passed(plainKeys, line)
+		once.passed(encodedKeys, encoded.From())
+	})
+	if err != nil {
+		return err
+	}
+	encoded.Close()
+	return nil
+}
+
 // scanStream calls report once for each rule and line a match starts on, holding one window in memory.
 func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) error {
+	return scanWindows(r, rules, report, func(int) {})
+}
+
+// scanWindows is scanStream that also calls passed, after each window that more follows, with a line that no
+// later report comes before.
+func scanWindows(r io.Reader, rules []rule, report func(rule string, line int), passed func(line int)) error {
 	// The last line reported for each rule. No match holds a newline, so a rule's lines only go up from one
 	// window to the next, and nothing more is kept.
 	last := make([]int, len(rules))
@@ -207,6 +265,7 @@ func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) e
 		}
 		cut := len(data) - scanOverlap
 		line += bytes.Count(data[:cut], newline)
+		passed(line)
 		kept = copy(buf, data[cut:])
 	}
 }
@@ -300,13 +359,10 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 				}
 			}
 		}
-		// A private key in base64 shows no header until it is decoded.
-		encoded := secretrules.NewEncodedKeys(func(line int) { report(secretrules.PrivateKey, line) })
-		err = scanStream(io.TeeReader(content, encoded), rules, report)
+		err = scanBlob(content, rules, report)
 		if err != nil || body.N != 0 {
 			return errors.Join(errors.New("git cat-file ended inside a blob"), err)
 		}
-		encoded.Close()
 		if config != nil {
 			if err := scanConfig(config.Bytes(), paths[oid], hits); err != nil {
 				return err
