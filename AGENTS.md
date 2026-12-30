@@ -390,7 +390,8 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 `infra/kind/versions.tf`, `infra/aws/bedrock/versions.tf` and `infra/aws/eks/versions.tf` for `OPENTOFU_VERSION`
 and their providers (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`),
 the `kubernetes_version` default in `infra/aws/eks/variables.tf` for the minor of `KUBERNETES_VERSION`, every Dockerfile
-that builds with golang, `install/kagent-config.yaml` for `install.substrate.version`, and
+that builds with golang, `install/kagent-config.yaml` and `install/kagent-config-eks.yaml` for
+`install.substrate.version`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
 they disagree. It also

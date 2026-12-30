@@ -1,5 +1,6 @@
-# The add-ons, each at the version EKS picks for the cluster's Kubernetes version. The cluster is made
-# with bootstrap_self_managed_addons off, so nothing else installs any of them.
+# The add-ons, each at the version EKS picks for the cluster's Kubernetes version when it makes the add-on. A
+# new Kubernetes version does not move them (docs/eks.md, "Upgrade Kubernetes, the nodes and the add-ons").
+# The cluster is made with bootstrap_self_managed_addons off, so nothing else installs any of them.
 
 locals {
   # EKS's default Corefile and one line more: the rewrite after ready, which is SNAPSHOT_DNS_LINE of

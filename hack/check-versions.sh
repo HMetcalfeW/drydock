@@ -66,9 +66,9 @@ check_opentofu() {
 }
 
 check_kagent_config() {
-  local file="$ROOT/install/kagent-config.yaml" got
+  local rel="$1" file="$ROOT/$1" got
   [ -f "$file" ] || {
-    fail "install/kagent-config.yaml is missing"
+    fail "$rel is missing"
     return 0
   }
   # The version: key inside the two-space-indented install.substrate block.
@@ -78,7 +78,7 @@ check_kagent_config() {
     ins && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }
   ' "$file")"
   [ "$got" = "$SUBSTRATE_VERSION" ] ||
-    fail "install/kagent-config.yaml has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
+    fail "$rel has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
 }
 
 # KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
@@ -305,7 +305,8 @@ check_dockerfiles
 check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
 check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_opentofu infra/aws/eks/versions.tf AWS "$AWS_PROVIDER_VERSION"
-check_kagent_config
+check_kagent_config install/kagent-config.yaml
+check_kagent_config install/kagent-config-eks.yaml
 check_kubernetes_version
 check_eks_kubernetes_version
 check_agentgateway_digests

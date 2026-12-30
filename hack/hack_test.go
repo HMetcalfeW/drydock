@@ -270,7 +270,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
 	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
 	writeFile(t, lib, patched, 0o700)
-	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "oci-digests.txt"} {
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "kagent-config-eks.yaml", "oci-digests.txt"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
@@ -1560,8 +1560,10 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			wantCode: 1, wantStderr: "install.substrate.version '<none>'",
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	// Each file is changed alone: the other keeps the committed version.
+	for _, rel := range []string{"install/kagent-config.yaml", "install/kagent-config-eks.yaml"} {
+		fixture := func(t *testing.T) *fixture {
+			t.Helper()
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
@@ -1569,10 +1571,26 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
-			f.write(t, "install/kagent-config.yaml", tc.config)
+			return f
+		}
+		for _, tc := range tests {
+			t.Run(rel+", "+tc.name, func(t *testing.T) {
+				f := fixture(t)
+				f.write(t, rel, tc.config)
+				res := f.run(t, "check-versions.sh", nil)
+				assert.Equal(t, tc.wantCode, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.wantStderr)
+				if tc.wantCode != 0 {
+					assert.Contains(t, res.stderr, rel+" has install.substrate.version", "the message names the file")
+				}
+			})
+		}
+		t.Run(rel+", missing", func(t *testing.T) {
+			f := fixture(t)
+			require.NoError(t, os.Remove(filepath.Join(f.root, rel)))
 			res := f.run(t, "check-versions.sh", nil)
-			assert.Equal(t, tc.wantCode, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, rel+" is missing")
 		})
 	}
 }

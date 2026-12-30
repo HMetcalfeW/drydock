@@ -44,6 +44,7 @@ Checked without an AWS account:
   them generally available and on by default from 1.37, and drydock's kind cluster runs Substrate on that default. AWS
   says that EKS [supports all generally available features](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html)
   of the Kubernetes API, but names neither of these.
+- An upgrade of Kubernetes, of the node images or of the add-ons.
 - Pushing the mock image to Amazon ECR, and the steps that remove everything.
 
 ## What the module makes
@@ -100,8 +101,8 @@ While the cluster exists, AWS bills you for:
 
 - the EKS control plane, by the hour;
 - the EC2 nodes and their root volumes (50 GiB each by default). While EKS updates a node group, for example after
-  you change `node_disk_gib`, it may run up to two more nodes in that group. That change updates both groups, so up to
-  four more nodes: 12 vCPUs in all with the default instance type. They are billed until the update ends, and they
+  you change `node_disk_gib` or `kubernetes_version`, it may run up to two more nodes in that group. Either change
+  updates both groups, so up to four more nodes: 12 vCPUs in all with the default instance type. They are billed until the update ends, and they
   count against your vCPU quota;
 - the NAT gateway, by the hour and by the data through it;
 - its public IPv4 address;
@@ -159,8 +160,8 @@ cluster's operator and caller roles.
     {"Sid": "ReadCluster", "Effect": "Allow", "Action": "eks:DescribeCluster",
      "Resource": "arn:aws:eks:*:<account-id>:cluster/<cluster-name>"},
     {"Sid": "ReadNetwork", "Effect": "Allow",
-     "Action": ["ec2:DescribeVpcs", "ec2:DescribeVpcAttribute", "ec2:DescribeSubnets",
-                "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
+     "Action": ["ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
+                "ec2:DescribeSecurityGroupRules",
                 "ec2:DescribeNetworkAcls", "ec2:DescribeRouteTables", "ec2:DescribeInternetGateways",
                 "ec2:DescribeAddresses", "ec2:DescribeAddressesAttribute", "ec2:DescribeNatGateways",
                 "ec2:DescribeVpcEndpoints", "ec2:DescribePrefixLists", "ec2:DescribeNetworkInterfaces",
@@ -176,7 +177,8 @@ cluster's operator and caller roles.
      "Condition": {"StringEquals": {"aws:RequestTag/drydock:cluster": "<cluster-name>"}}},
     {"Sid": "ChangeTagged", "Effect": "Allow",
      "Action": ["ec2:CreateSubnet", "ec2:CreateNatGateway", "ec2:CreateRouteTable",
-                "ec2:CreateVpcEndpoint", "ec2:DeleteVpc", "ec2:ModifyVpcAttribute", "ec2:DeleteSubnet",
+                "ec2:CreateVpcEndpoint", "ec2:DeleteVpc", "ec2:DescribeVpcAttribute",
+                "ec2:ModifyVpcAttribute", "ec2:DeleteSubnet",
                 "ec2:ModifySubnetAttribute", "ec2:AttachInternetGateway", "ec2:DetachInternetGateway",
                 "ec2:DeleteInternetGateway", "ec2:ReleaseAddress", "ec2:DisassociateAddress",
                 "ec2:DeleteNatGateway", "ec2:DeleteRouteTable", "ec2:AssociateRouteTable",
@@ -388,7 +390,7 @@ aws kms describe-key --key-id alias/aws/ebs --query KeyMetadata.KeyId --output t
 | `sts:GetCallerIdentity` | It takes no resource |
 | `ec2:DescribeRegions` | It takes no resource. The leftover scan needs it before it knows the regions |
 | `tag:GetResources`, `logs:DescribeLogGroups`, `autoscaling:DescribeAutoScalingGroups` | These list calls take no resource, and the scan asks every region |
-| `ec2:DescribeVpcs`, `ec2:DescribeVpcAttribute`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` | EC2's read calls take no resource. Held to one region |
+| `ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` | These read calls take no resource. Held to one region |
 | `ec2:DescribeSecurityGroups`, `ec2:DescribeSecurityGroupRules`, `ec2:DescribeNetworkAcls`, `ec2:DescribeRouteTables` | The same |
 | `ec2:DescribeInternetGateways`, `ec2:DescribeAddresses`, `ec2:DescribeAddressesAttribute`, `ec2:DescribeNatGateways` | The same |
 | `ec2:DescribeVpcEndpoints`, `ec2:DescribePrefixLists`, `ec2:DescribeInstanceTypes` | The same |
@@ -618,10 +620,26 @@ run `make eks-plan` and `make eks-up`. Set it to `1` and do the same to bring it
 Nothing checks for a run in progress: a run on that node fails. You still pay for the control plane, the system
 node, the NAT gateway and the volumes.
 
-## Add-on versions
+## Upgrade Kubernetes, the nodes and the add-ons
 
-The module pins no add-on version. EKS picks its default for the Kubernetes version when you apply, so two
-clusters made on different days can differ.
+EKS moves a cluster up one minor version at a time. Set `kubernetes_version` in `eks.tfvars` to the next one, then
+run `make eks-plan`. The plan must say that the cluster and both node groups are updated in place, not replaced. Then
+run `make eks-up`: it upgrades the control plane first and then replaces the nodes, so a run in progress fails.
+
+Two things stay as they were made until you update them. Do both as an administrator of the account, because the
+provisioner policy cannot list the versions to choose from:
+
+- **The node images.** A node group keeps its image version until it is updated, so its nodes miss the security fixes
+  of newer images. Update both node groups as AWS describes in
+  [Update a managed node group](https://docs.aws.amazon.com/eks/latest/userguide/update-managed-node-group.html), and
+  leave the launch template version as it is.
+- **The add-ons.** EKS does not update them, not even after a Kubernetes upgrade. Update all five as AWS describes in
+  [Update an Amazon EKS add-on](https://docs.aws.amazon.com/eks/latest/userguide/updating-an-add-on.html). Leave out
+  the options for configuration values and for a role: the module has set what each add-on needs, and
+  `--configuration-values '{}'`, which AWS's example has, removes it.
+
+The module pins no version of either. EKS picks one when it makes them, so two clusters made on different days can
+differ.
 
 ## When the sign-in lapses
 

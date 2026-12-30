@@ -924,6 +924,14 @@ func TestEKSPolicies(t *testing.T) {
 		assert.ElementsMatch(t, []string{"arn:aws:ec2:<region>::image/*", "arn:aws:ec2:<region>::snapshot/*"}, denied)
 	})
 
+	t.Run("reads the settings of the cluster's VPC only", func(t *testing.T) {
+		t.Parallel()
+		// Of the reads the module needs from EC2, this one alone takes a resource, so it is not on *.
+		statements := eksPolicy(t, eksProvisionerPolicy).allowing("ec2:DescribeVpcAttribute")
+		require.Len(t, statements, 1)
+		assert.Equal(t, "ChangeTagged", statements[0].Sid, "the table holds its resource and its condition")
+	})
+
 	t.Run("makes a cluster only with its tag and in its region, on a resource of *", func(t *testing.T) {
 		t.Parallel()
 		// eks:CreateCluster takes no resource, so a statement that names the cluster might never match it.

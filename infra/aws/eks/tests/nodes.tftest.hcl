@@ -67,6 +67,11 @@ run "the_node_groups" {
   }
 
   assert {
+    condition     = alltrue([for g in [aws_eks_node_group.system, aws_eks_node_group.worker] : g.version == var.kubernetes_version])
+    error_message = "both groups run the cluster's Kubernetes version"
+  }
+
+  assert {
     condition     = alltrue([for g in [aws_eks_node_group.system, aws_eks_node_group.worker] : g.subnet_ids == toset([aws_subnet.private[0].id])])
     error_message = "both groups are in the first private subnet only, where the volumes are"
   }
@@ -128,6 +133,7 @@ run "no_worker_and_other_node_inputs" {
   command = plan
 
   variables {
+    kubernetes_version   = "1.38"
     worker_nodes         = 0
     node_disk_gib        = 200
     system_instance_type = "r7g.2xlarge"
@@ -137,6 +143,11 @@ run "no_worker_and_other_node_inputs" {
   assert {
     condition     = aws_eks_node_group.worker.scaling_config[0].desired_size == 0 && aws_eks_node_group.worker.scaling_config[0].max_size == 1 && aws_eks_node_group.system.scaling_config[0].desired_size == 1
     error_message = "worker_nodes = 0 removes the worker node and keeps the system node"
+  }
+
+  assert {
+    condition     = aws_eks_cluster.main.version == "1.38" && aws_eks_node_group.system.version == "1.38" && aws_eks_node_group.worker.version == "1.38"
+    error_message = "a new Kubernetes version reaches the control plane and both groups"
   }
 
   assert {

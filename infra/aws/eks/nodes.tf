@@ -64,9 +64,11 @@ resource "aws_launch_template" "node" {
 
 # Both groups use the first private subnet only: an EBS volume lives in one zone, and a node in another
 # zone could not mount it. Each waits for its network add-ons and its route out, without which a node
-# cannot join.
+# cannot join. Each runs the cluster's Kubernetes version, so a new one reaches the control plane first and
+# then the nodes.
 resource "aws_eks_node_group" "system" {
   cluster_name    = aws_eks_cluster.main.name
+  version         = aws_eks_cluster.main.version
   node_group_name = "${var.cluster_name}-system"
   node_role_arn   = aws_iam_role.node.arn
   subnet_ids      = [aws_subnet.private[0].id]
@@ -96,6 +98,7 @@ resource "aws_eks_node_group" "system" {
 
 resource "aws_eks_node_group" "worker" {
   cluster_name    = aws_eks_cluster.main.name
+  version         = aws_eks_cluster.main.version
   node_group_name = "${var.cluster_name}-worker"
   node_role_arn   = aws_iam_role.node.arn
   subnet_ids      = [aws_subnet.private[0].id]

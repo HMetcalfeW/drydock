@@ -30,7 +30,7 @@ variable "cluster_name" {
 }
 
 variable "kubernetes_version" {
-  description = "The control plane's Kubernetes minor version. The default follows KUBERNETES_VERSION in install/versions.env (make lint checks it)."
+  description = "The Kubernetes minor version of the control plane and the nodes. The default follows KUBERNETES_VERSION in install/versions.env (make lint checks it)."
   type        = string
   default     = "1.37"
 
