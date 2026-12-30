@@ -7,7 +7,6 @@ package patch
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -25,8 +24,13 @@ var (
 	errTooLong    = errors.New("the task's record is too long to read")
 )
 
-// over lists the states in which a task prints no more.
-var over = []string{"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"}
+// over holds the states in which a task prints no more, each with the word for a run that did not complete.
+var over = map[string]string{
+	"TASK_STATE_COMPLETED": "",
+	"TASK_STATE_FAILED":    "failed",
+	"TASK_STATE_CANCELED":  "canceled",
+	"TASK_STATE_REJECTED":  "rejected",
+}
 
 type page struct {
 	SessionID string `json:"session_id"`
@@ -45,6 +49,7 @@ type page struct {
 }
 
 type entry struct {
+	Role  string `json:"role"` // of a message; an artifact has none
 	Parts []part `json:"parts"`
 }
 
@@ -60,10 +65,15 @@ type Record struct {
 	session, task string
 	from, pages   int
 	results       []string
+	ended         string
 }
 
 // NewRecord starts the record of one task.
 func NewRecord(sessionID, taskID string) *Record { return &Record{session: sessionID, task: taskID} }
+
+// Ended is how a run that did not complete ended: failed, canceled or rejected. It is empty for one that
+// completed.
+func (r *Record) Ended() string { return r.ended }
 
 // From is the from_item of the next page to ask for.
 func (r *Record) From() int { return r.from }
@@ -79,8 +89,12 @@ func (r *Record) Add(content []byte) (bool, error) {
 	if json.Unmarshal(content, &p) != nil || p.SessionID != r.session || p.TaskID != r.task || p.From != r.from {
 		return false, errAnswer
 	}
-	if !slices.Contains(over, p.State) {
+	ended, done := over[p.State]
+	if !done {
 		return false, errUnfinished
+	}
+	if ended != "" {
+		r.ended = ended
 	}
 	for i, item := range p.Items {
 		if item.Index == nil || *item.Index != r.from+i {
@@ -90,7 +104,8 @@ func (r *Record) Add(content []byte) (bool, error) {
 			return false, errOmitted
 		}
 		for _, e := range []*entry{item.Message, item.Artifact} {
-			if e == nil {
+			// What a user sends is no tool's output, whatever its parts say they are.
+			if e == nil || e.Role == "ROLE_USER" {
 				continue
 			}
 			for _, part := range e.Parts {
@@ -115,7 +130,7 @@ func (r *Record) Add(content []byte) (bool, error) {
 }
 
 // shellResult is the text that one call of the shell tool gave back. A call's arguments are the model's own
-// words, so only a result counts.
+// words, so only a result counts, and only that of a call not marked as failed.
 func shellResult(p part) (string, bool) {
 	if p.Metadata.Type != "function_response" {
 		return "", false
@@ -123,10 +138,11 @@ func shellResult(p part) (string, bool) {
 	var call struct {
 		Name     string `json:"name"`
 		Response struct {
-			Result json.RawMessage `json:"result"`
+			Result  json.RawMessage `json:"result"`
+			IsError bool            `json:"isError"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(p.Data, &call) != nil || call.Name != shellTool {
+	if json.Unmarshal(p.Data, &call) != nil || call.Name != shellTool || call.Response.IsError {
 		return "", false
 	}
 	var text string

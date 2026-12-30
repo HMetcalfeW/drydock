@@ -38,6 +38,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 - `providers` declares backends by name. Each has a `type`.
 - `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)) and `maxOutputTokens` (1024 to 128000, or `null`; the three Claude names set 32000; see [`docs/deployment.md`](../../docs/deployment.md#set-the-output-limit-of-a-model)).
 - `agents` names the kagent agents. Each sets `harness` (`kagent`, or `build` for a [build agent](#build-agents)), one entry in `models` with `use` naming a key of the top-level `models`, and `prompt.text`. `workspace: true` lets the agent take a repository; missing or `false`, it takes none. `description` is optional, and so is `reasoningEffort` on the `models` entry (see [Reasoning effort](#reasoning-effort)).
+- `mock` holds the mock's `image` (the kind default, or a reference pinned by digest; see [`images/README.md`](../../images/README.md#images-on-another-cluster)) and `ephemeralStorageLimitMiB` (64 by default, 16 to 1024).
 - `subscription`, `build`, `orchestration` and `inference` switch on the opt-in features above.
 
 | Provider `type` | Required keys |

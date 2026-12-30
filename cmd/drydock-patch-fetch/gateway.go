@@ -2,74 +2,46 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
-	"regexp"
 	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/HMetcalfeW/drydock/internal/patch"
-	"github.com/HMetcalfeW/drydock/internal/prreview"
+	"github.com/HMetcalfeW/drydock/internal/snapshot"
 )
 
 const (
-	pageBytes      = 1 << 20 // the most get_task gives in one page through the gateway
-	maxAnswer      = 8 << 20 // the gateway's own bound on one reply
-	maxBearerInput = 16 << 10
+	pageBytes      = 1 << 20         // the most get_task gives in one page through the gateway
+	maxAnswer      = 8 << 20         // the gateway's own bound on one reply
 	requestTimeout = 2 * time.Minute // over the 90 seconds the gateway gives a call
 )
-
-var validAuthorization = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/-]+=*$`)
 
 // gateway is drydock's orchestration gateway and the bearer for one fetch.
 type gateway struct {
 	endpoint, authorization string
 	transport               http.RoundTripper
+	timeout                 time.Duration // for each request, its reply included
 }
 
-// newGateway reads DRYDOCK_GATEWAY_URL, DRYDOCK_GATEWAY_CA and, from stdin, the JSON that the header helper
-// prints, by the rules of drydock-snapshot. The bearer is never taken from an argument, the environment or a
-// file.
+// newGateway reads the gateway's origin and CA and the bearer on stdin, as drydock-snapshot does.
 func newGateway(getenv func(string) string, stdin io.Reader) (*gateway, error) {
-	origin, ok := prreview.NormalizeGatewayOrigin(getenv("DRYDOCK_GATEWAY_URL"))
-	if !ok {
-		return nil, errors.New("DRYDOCK_GATEWAY_URL must be set to the gateway's bare HTTPS origin")
-	}
-	ca := getenv("DRYDOCK_GATEWAY_CA")
-	if !filepath.IsAbs(ca) {
-		return nil, errors.New("DRYDOCK_GATEWAY_CA must be set to the absolute path of the gateway's CA, a PEM file")
-	}
-	pem, err := os.ReadFile(ca) //nolint:gosec // the operator names the gateway's CA file
+	in, err := snapshot.ReadGatewayInput(getenv, stdin)
 	if err != nil {
-		return nil, errors.New("DRYDOCK_GATEWAY_CA is not a readable file")
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, errors.New("DRYDOCK_GATEWAY_CA holds no PEM certificate")
-	}
-	var input struct{ Authorization string }
-	raw, err := io.ReadAll(io.LimitReader(stdin, maxBearerInput+1))
-	// The decoder's error is not passed on: it can quote what it read.
-	if err != nil || len(raw) > maxBearerInput || json.Unmarshal(raw, &input) != nil ||
-		!validAuthorization.MatchString(input.Authorization) {
-		return nil, errors.New("no bearer on standard input; pipe the header helper, which prints " +
-			`{"Authorization":"Bearer ..."}, into this command`)
+		return nil, err
 	}
 	return &gateway{
-		endpoint:      origin + "/mcp",
-		authorization: input.Authorization,
+		endpoint:      in.Origin + "/mcp",
+		authorization: in.Authorization,
 		// No proxy.
-		transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+		transport: &http.Transport{TLSClientConfig: in.TLS},
+		timeout:   requestTimeout,
 	}, nil
 }
 
@@ -139,7 +111,7 @@ func (g *gateway) read(ctx context.Context, sessionID, taskID string, record *pa
 		Endpoint: g.endpoint,
 		HTTPClient: &http.Client{
 			Transport:     edge,
-			Timeout:       requestTimeout,
+			Timeout:       g.timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		DisableStandaloneSSE: true,

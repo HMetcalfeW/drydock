@@ -5,6 +5,8 @@
 # and pushes it to the local registry that kind's nodes pull from. The one line on stdout is the image's
 # reference by digest, at the registry's address on the kind network, the only one a pod can reach.
 # Messages go to stderr. kind only: it makes no cluster call, runs no helm and reads no secret.
+# images/build-agent must hold only tracked files (check_image_sources); a tracked file that was modified is
+# built as it is.
 #
 # Environment: DRYDOCK_PLATFORM (kind only), DRYDOCK_REGISTRY_PORT (the registry's port on this host,
 # default 5001).
@@ -32,6 +34,8 @@ valid_port "$REGISTRY_PORT" || {
   log "error: DRYDOCK_REGISTRY_PORT must be a port from 1024 to 65535, not '$REGISTRY_PORT'"
   exit 2
 }
+# The build context: tracked files only, so that no planted .dockerignore steers the build.
+check_image_sources "build agent image" images/build-agent
 require_cmd docker "install Docker"
 use_docker_host
 use_docker_buildx

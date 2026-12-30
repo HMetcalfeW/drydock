@@ -143,11 +143,11 @@ func TestPatch_Refused(t *testing.T) {
 		results []any
 		want    string
 	}{
-		{"no result", nil, "no patch block in the task"},
-		{"no marker", []any{"ok\n"}, "no patch block in the task"},
-		{"a header cut short", []any{block[:60]}, "no patch block in the task"},
-		{"a base that is not a commit", []any{strings.Replace(block, base, "\x1b[2Jx", 1)}, "no patch block in the task"},
-		{"a result that is not text", []any{object{"stdout": block}}, "no patch block in the task"},
+		{"no result", nil, "no patch block in a shell result that succeeded"},
+		{"no marker", []any{"ok\n"}, "no patch block in a shell result that succeeded"},
+		{"a header cut short", []any{block[:60]}, "no patch block in a shell result that succeeded"},
+		{"a base that is not a commit", []any{strings.Replace(block, base, "\x1b[2Jx", 1)}, "no patch block in a shell result that succeeded"},
+		{"a result that is not text", []any{object{"stdout": block}}, "no patch block in a shell result that succeeded"},
 		{"two patches in one result", []any{block + frame(base, diff+"x\n")},
 			"more than one patch block in the task"},
 		{"two patches in two results", []any{block, frame(base, diff+"x\n")}, "more than one patch block in the task"},
@@ -212,8 +212,10 @@ func TestPatch_OnlyTheShellToolsResults(t *testing.T) {
 		{"another tool", artifact(ran("Read", second))},
 		{"an MCP tool named like the shell", artifact(ran("mcp__x__Bash", second))},
 		{"a part of no type", artifact(object{"data": object{"name": "Bash", "response": object{"result": second}}})},
+		{"a block of a result that is not text", artifact(bash([]object{{"type": "thinking", "text": second}}))},
 		{"data that is not a call", artifact(part("function_response", second))},
 		{"the user's message", message("ROLE_USER", object{"text": second})},
+		{"a shell result in the user's message", message("ROLE_USER", bash(second))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -228,6 +230,55 @@ func TestPatch_OnlyTheShellToolsResults(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, diff, string(got))
 	})
+	t.Run("only the user's message holds a shell result", func(t *testing.T) {
+		t.Parallel()
+		got, err := read(t, answer(0, false, message("ROLE_USER", bash(block))))
+		require.EqualError(t, err, "no patch block in a shell result that succeeded")
+		assert.Nil(t, got)
+	})
+}
+
+// A call that failed printed nothing that counts.
+func TestPatch_FailedCalls(t *testing.T) {
+	t.Parallel()
+	block, second := frame(base, diff), frame(base, diff+"x\n")
+	call := func(result string, failed bool) object {
+		return artifact(part("function_response", object{"name": "Bash",
+			"response": object{"result": result, "isError": failed}}))
+	}
+	for _, tc := range []struct {
+		name  string
+		items []object
+		found bool
+	}{
+		{"a failed call alone", []object{call(block, true)}, false},
+		{"a failed call, then a good one", []object{call(second, true), artifact(bash(block))}, true},
+		{"a good call, then a failed one", []object{artifact(bash(block)), call(second, true)}, true},
+		{"a call marked as not failed", []object{call(block, false)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := read(t, answer(0, false, tc.items...))
+			if !tc.found {
+				require.EqualError(t, err, "no patch block in a shell result that succeeded")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, diff, string(got))
+		})
+	}
+}
+
+// The record is JSON, so a byte that is not UTF-8 arrives as the replacement character: the patch that is read
+// is not the patch that was printed.
+func TestPatch_NotUTF8(t *testing.T) {
+	t.Parallel()
+	printed := strings.Replace(diff, "+b\n", "+\xff\n", 1)
+	got, err := outputs(t, frame(base, printed))
+	require.EqualError(t, err, fmt.Sprintf("the patch is %d bytes, not the %d its header says",
+		len(printed)+2, len(printed)))
+	assert.Nil(t, got)
 }
 
 func TestRecord_Pages(t *testing.T) {
@@ -270,32 +321,49 @@ func TestRecord_Pages(t *testing.T) {
 	t.Run("a task with no items", func(t *testing.T) {
 		t.Parallel()
 		_, err := read(t, answer(0, false))
-		require.EqualError(t, err, "no patch block in the task")
+		require.EqualError(t, err, "no patch block in a shell result that succeeded")
 	})
 }
 
 func TestRecord_States(t *testing.T) {
 	t.Parallel()
-	for state, over := range map[string]bool{
-		"TASK_STATE_COMPLETED": true, "TASK_STATE_FAILED": true, "TASK_STATE_CANCELED": true,
-		"TASK_STATE_REJECTED": true, "TASK_STATE_SUBMITTED": false, "TASK_STATE_WORKING": false,
-		"TASK_STATE_INPUT_REQUIRED": false, "TASK_STATE_AUTH_REQUIRED": false, "TASK_STATE_UNSPECIFIED": false,
-		"": false, "completed": false,
+	ended := map[string]string{
+		"TASK_STATE_COMPLETED": "", "TASK_STATE_FAILED": "failed", "TASK_STATE_CANCELED": "canceled",
+		"TASK_STATE_REJECTED": "rejected",
+	}
+	for _, state := range []string{
+		"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
+		"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED",
+		"TASK_STATE_UNSPECIFIED", "", "completed",
 	} {
 		t.Run("state "+state, func(t *testing.T) {
 			t.Parallel()
 			p := answer(0, false, artifact(bash(frame(base, diff))))
 			p["state"] = state
-			got, err := read(t, p)
-			if over {
-				require.NoError(t, err)
-				assert.Equal(t, diff, string(got))
+			rec := patch.NewRecord(session, task)
+			done, err := rec.Add(encode(t, p))
+			want, over := ended[state]
+			assert.Equal(t, want, rec.Ended())
+			if !over {
+				require.EqualError(t, err, "the task has not finished")
+				assert.False(t, done)
 				return
 			}
-			require.EqualError(t, err, "the task has not finished")
-			assert.Nil(t, got)
+			require.NoError(t, err)
+			assert.True(t, done)
 		})
 	}
+	t.Run("a failed run stays failed", func(t *testing.T) {
+		t.Parallel()
+		first := answer(0, true, artifact(object{"text": "x"}))
+		first["state"] = "TASK_STATE_FAILED"
+		rec := patch.NewRecord(session, task)
+		for _, p := range []object{first, answer(1, false)} {
+			_, err := rec.Add(encode(t, p))
+			require.NoError(t, err)
+		}
+		assert.Equal(t, "failed", rec.Ended())
+	})
 }
 
 func TestRecord_RefusedPages(t *testing.T) {

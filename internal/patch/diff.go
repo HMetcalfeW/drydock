@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // The parser reads all of a patch against the grammar of git diff --binary --full-index --no-renames, and
@@ -39,8 +40,8 @@ var (
 
 // fileDiff is what one "diff --git" section does.
 type fileDiff struct {
-	name       string
-	executable bool
+	name               string
+	executable, binary bool
 }
 
 // lines is a patch and how far it has been read.
@@ -78,10 +79,33 @@ func (l *lines) take(prefix string) (string, bool) {
 type Path struct {
 	Name      string // as the patch names it, and so not safe to print as it is
 	Sensitive bool
+	Binary    bool // its change is written as data, which cannot be read in the patch
+}
+
+// ControlLines are the numbers of the lines of body that hold a character which can hide or reorder text on a
+// screen: a control character other than tab, newline and carriage return, or a bidirectional control.
+// git writes such a character in a file's name as an escape, and binary data as printable ASCII.
+func ControlLines(body []byte) []int {
+	var found []int
+	line := 1
+	for _, r := range string(body) {
+		switch {
+		case r == '\n':
+			line++
+		case r == '\t' || r == '\r':
+		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r):
+			if len(found) == 0 || found[len(found)-1] != line {
+				found = append(found, line)
+			}
+		}
+	}
+	return found
 }
 
 // Parse reads every line of a patch and returns the paths it changes, the sensitive ones first. It refuses a
-// symbolic link, a submodule, and a path that is absolute, goes up or enters .git.
+// symbolic link, a submodule, and a path that is absolute, goes up or enters .git. A file's mode is the patch's
+// own claim: for a file that has another mode git only warns and keeps it, so an executable file can pass for
+// one that is not.
 func Parse(patch []byte) ([]Path, error) {
 	if len(patch) == 0 {
 		return nil, errEmpty
@@ -104,6 +128,7 @@ func Parse(patch []byte) ([]Path, error) {
 			at[f.name], paths = i, append(paths, Path{Name: f.name})
 		}
 		paths[i].Sensitive = paths[i].Sensitive || f.executable || sensitive(f.name)
+		paths[i].Binary = paths[i].Binary || f.binary
 	}
 	slices.SortStableFunc(paths, func(x, y Path) int {
 		switch {
@@ -191,6 +216,7 @@ func (l *lines) file() (fileDiff, error) {
 
 	switch next := l.peek(); {
 	case next == binaryStart && indexed:
+		f.binary = true
 		return f, l.binary()
 	case strings.HasPrefix(next, "--- ") && indexed:
 		return f, l.text(f.name, added, deleted)

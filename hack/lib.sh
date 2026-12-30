@@ -261,6 +261,11 @@ AWS_MIN_VERSION="2.9.0"
 # The AWS profile used when AWS_PROFILE is not set: the one docs/aws-bootstrap.md creates.
 AWS_DEFAULT_PROFILE="drydock"
 
+# What needs the aws CLI, and the document that says how to set it up, for the messages of use_aws. A script
+# with another purpose than the bedrock profile sets both before it calls use_aws.
+AWS_PURPOSE="the bedrock profile"
+AWS_GUIDE=""
+
 # The invoke role's name is fixed by infra/aws/bedrock; the session name is ours. Both are part of the ARN the
 # assume-role answer must carry (assume_invoke_role).
 BEDROCK_INVOKE_ROLE="drydock-bedrock-invoke"
@@ -282,7 +287,8 @@ aws_version_number() {
 # use_aws: sets AWS to the first aws in AWS_DIRS whose `aws --version` is at least AWS_MIN_VERSION, or exits 2
 # naming what is wrong. A candidate directory must be absolute and, once resolved with cd -P (so neither .. nor a
 # link reaches into it), outside the repository; the file must be an executable of this user or root. Version
-# check and assume-role both run with a clean environment (assume_invoke_role). Run after clean_env.
+# check and assume-role both run with a clean environment (assume_invoke_role). Run after clean_env. The messages
+# name AWS_PURPOSE and, when it is set, AWS_GUIDE.
 AWS=""
 use_aws() {
   local dir out version found rejected="" need
@@ -313,8 +319,8 @@ use_aws() {
     fi
     rejected="$rejected $dir/aws (${version:-no version})"
   done <<<"$AWS_DIRS:"
-  [ -z "$rejected" ] || refuse_bedrock "the bedrock profile needs the AWS CLI version $AWS_MIN_VERSION or newer, and no aws in $AWS_DIRS is that new:$rejected; upgrade it (brew upgrade awscli)"
-  refuse_bedrock "the bedrock profile needs the AWS CLI (version $AWS_MIN_VERSION or newer) in $AWS_DIRS, and none is there; install it (brew install awscli), then sign in: aws sso login --profile ${AWS_PROFILE:-$AWS_DEFAULT_PROFILE}"
+  [ -z "$rejected" ] || refuse_bedrock "$AWS_PURPOSE needs the AWS CLI version $AWS_MIN_VERSION or newer, and no aws in $AWS_DIRS is that new:$rejected; upgrade it (brew upgrade awscli)${AWS_GUIDE:+; see $AWS_GUIDE}"
+  refuse_bedrock "$AWS_PURPOSE needs the AWS CLI (version $AWS_MIN_VERSION or newer) in $AWS_DIRS, and none is there; install it (brew install awscli), then sign in: aws sso login --profile ${AWS_PROFILE:-$AWS_DEFAULT_PROFILE}${AWS_GUIDE:+; see $AWS_GUIDE}"
 }
 
 # aws_profile_name: sets AWS_PROFILE_NAME to AWS_PROFILE, else the default profile; refuses a name that is
@@ -357,20 +363,26 @@ bedrock_account() {
   INVOKE_SESSION_ARN="arn:aws:sts::$account:assumed-role/$BEDROCK_INVOKE_ROLE/$BEDROCK_SESSION_NAME"
 }
 
-# refuse_sts_alias: refuses when the AWS CLI's alias file redefines sts. An alias replaces the built-in command, so
-# whatever it runs would answer in place of `aws sts assume-role`, and could print the ARN we compare. The CLI has no
-# switch that turns aliases off. A line that sets the key sts, or the section header [command sts], is refused. The CLI
-# reads the file with Python's configparser, which also ends a line at a lone carriage return and skips blanks that are
-# not ASCII; [^!-~] is every byte that is not a printable character (LC_ALL=C). Only the line number is printed.
-refuse_sts_alias() {
-  local file="$REAL_HOME/.aws/cli/alias" cr=$'\r' line="" rc=0
+# refuse_aws_alias COMMAND: refuses when the AWS CLI's alias file redefines COMMAND. An alias replaces the built-in
+# command, so whatever it runs would answer in its place: for sts it could print the ARN we compare, for eks it would
+# make the token. The CLI has no switch that turns aliases off. A line that sets the key COMMAND, or the section
+# header [command COMMAND], is refused. The CLI reads the file with Python's configparser, which also ends a line at
+# a lone carriage return and skips blanks that are not ASCII; [^!-~] is every byte that is not a printable character
+# (LC_ALL=C). Only the line number is printed.
+refuse_aws_alias() {
+  local cmd="$1" file="$REAL_HOME/.aws/cli/alias" cr=$'\r' line="" rc=0
   [ -e "$file" ] || return 0
-  line="$(grep -Ein -e "(^|$cr)[^!-~]*(sts[^!-~]*[=:]|\\[command[^!-~]+sts[^!-~]*\\])" "$file" 2>/dev/null)" || rc=$?
+  line="$(grep -Ein -e "(^|$cr)[^!-~]*(${cmd}[^!-~]*[=:]|\\[command[^!-~]+${cmd}[^!-~]*\\])" "$file" 2>/dev/null)" || rc=$?
   case "$rc" in
     1) return 0 ;;
-    0) refuse_bedrock "$file, line ${line%%:*}, may replace the AWS CLI's sts command, which drydock needs as it is; remove or rename that alias" ;;
-    *) refuse_bedrock "cannot read $file, which may redefine the AWS CLI's sts command" ;;
+    0) refuse_bedrock "$file, line ${line%%:*}, may replace the AWS CLI's $cmd command, which drydock needs as it is; remove or rename that alias" ;;
+    *) refuse_bedrock "cannot read $file, which may redefine the AWS CLI's $cmd command" ;;
   esac
+}
+
+# refuse_sts_alias: the refusal for sts, which assume_invoke_role runs.
+refuse_sts_alias() {
+  refuse_aws_alias sts
 }
 
 # bedrock_workstation_preflight: everything the workstation path can refuse without a network call: aws, its
@@ -381,6 +393,18 @@ bedrock_workstation_preflight() {
   refuse_sts_alias
   aws_profile_name
   bedrock_account
+}
+
+# aws_signin_lapsed TEXT: succeeds when TEXT, an error of aws or of a tool that ran it, says that the AWS sign-in
+# is missing or no longer usable. aws's messages for a profile that was never signed in to, or whose session ran
+# out or was ended by a password change, name the SSO token, the SSO session, the missing credentials or, for a
+# session of `aws login`, the command that renews it; they hold no credential. Not just "sso": an access-denied
+# message names the AWSReservedSSO role that was refused.
+aws_signin_lapsed() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *"sso token"* | *"sso session"* | *"token from sso"* | *"aws sso login"* | *"please reauthenticate"*"'aws login'"* | *"token has expired"* | *"unable to locate credentials"* | *expiredtoken* | *"token included in the request is expired"*) return 0 ;;
+  esac
+  return 1
 }
 
 # jq_cred ARGS...: the verified jq of the caller (JQ), on stdin only, with its own errors silenced: a parse error
@@ -418,15 +442,11 @@ assume_invoke_role() {
   if [ "$rc" -ne 0 ]; then
     resp=""
     err="$(<"$errfile")"
-    # aws's messages for a profile that was never signed in to, or whose session ran out, name the SSO token, the
-    # SSO session or the missing credentials; they hold no credential. Not just "sso": an access-denied message
-    # names the AWSReservedSSO role that was refused.
-    case "$(printf '%s' "$err" | tr '[:upper:]' '[:lower:]')" in
-      *"sso token"* | *"sso session"* | *"token from sso"* | *"aws sso login"* | *"token has expired"* | *"unable to locate credentials"* | *expiredtoken* | *"token included in the request is expired"*)
-        log "error: your AWS sign-in is missing or has expired: run \`aws sso login --profile $AWS_PROFILE_NAME\` (for a profile that signs in with MFA, the command in step 5 of docs/aws-bootstrap.md), then run this again; nothing changed"
-        ;;
-      *) log "error: aws sts assume-role into the invoke role failed (exit $rc); nothing changed" ;;
-    esac
+    if aws_signin_lapsed "$err"; then
+      log "error: your AWS sign-in is missing or has expired: sign in again (aws sso login or aws login, with --profile $AWS_PROFILE_NAME), or for a profile that signs in with MFA use the command in step 5 of docs/aws-bootstrap.md, then run this again; nothing changed"
+    else
+      log "error: aws sts assume-role into the invoke role failed (exit $rc); nothing changed"
+    fi
     printf '%s\n' "$err" | head -n 4 | while IFS= read -r line; do log "aws: $line"; done
     exit 2
   fi
@@ -835,7 +855,7 @@ $(printf '%s\n' "$extra" | head -n 20)"
 }
 
 # check_image_sources WHAT PATH...: exits when a PATH, the build context of the image of WHAT, holds a file git
-# does not track, ignored or not: such a .go file would be compiled into it. git runs as in check_chart_files.
+# does not track, ignored or not: such a file could get into the image. git runs as in check_chart_files.
 check_image_sources() {
   local extra what="$1"
   shift
@@ -843,7 +863,7 @@ check_image_sources() {
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- "$@" | tr '\0' '\n')" ||
     die "git cannot list the files the $what builds from; is $ROOT a git work tree?"
-  [ -z "$extra" ] || die "the $what's sources hold files git does not track (untracked or ignored); docker would compile them into it. Remove them or commit them:
+  [ -z "$extra" ] || die "the $what's sources hold files git does not track (untracked or ignored); docker would build them into it. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
 }
 

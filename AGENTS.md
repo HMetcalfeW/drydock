@@ -84,20 +84,24 @@ test results and calls these `make` targets, and every tool they need is the pin
 local run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (eleven tools)
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools)
 make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
-The scheduled nightly (cron) runs `static`, `unit`, `hack` and `check`: never `e2e`, never a live profile. When
-one of the first three fails (a run in which one was cancelled and none failed leaves the issue alone), job
-`nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
-comments on it and closes it. The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
+The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
+profile. When `static`, `unit`, `hack` or `image-scan` fails (a run in which one was cancelled and none failed
+leaves the issue alone), job `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and
+the next green nightly comments on it and closes it. The nightly also scans the published images (job
+`image-scan`, `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
+`install/accepted-vulnerabilities.json` does not accept, or an expired acceptance, fails it into the same issue,
+and pull requests, pushes and manual runs never run it.
+The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
 images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
 highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential; git runs with only `PATH` of
@@ -109,8 +113,8 @@ up to date) and 3 when the script could not start (a bad `DRYDOCK_PIN_FETCH_TIME
 lands; each comment names the failing job and step, so a new lint, test or drift failure stays visible there (and
 a failure earlier in `static` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
 a stale pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want
-the answer. A manual `workflow_dispatch` run executes every job, `e2e` included, and never touches the
-issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
+the answer. A manual `workflow_dispatch` run executes every job but `image-scan`, `e2e` included, and never touches
+the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
 days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
 workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
 (or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
@@ -149,7 +153,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line; it also reports the default StorageClass, the network policy setting and the nodes labelled for worker pods, which never change the exit status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -410,7 +414,8 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the files that restate it). If `KAGENT_VERSION`,
+1. Edit `install/versions.env` (and the files that restate it). `BUILDKIT_IMAGE` and `SBOM_SCANNER_IMAGE`
+   each take a new tag and that tag's multi-arch index digest together. If `KAGENT_VERSION`,
    `SUBSTRATE_VERSION` or `AGENTGATEWAY_VERSION` changed, run `hack/drift.sh --update-digests`, which rewrites
    `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), and review its
    diff. A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
@@ -451,8 +456,9 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
    run `make metrics-server` against a cluster. The script stops with "unexpected shape" if the manifest changed
    where it is edited.
-7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
-   version comment.
+7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` and `release-images.yml` stay pinned by full commit
+   SHA with a version comment. `hack/release_images_test.go` repeats the pins of `release-images.yml`, whose actions
+   run with the right to publish and sign: check that the new SHA is the tag's, then change it there too.
 
 ## No secrets
 
@@ -525,7 +531,16 @@ the scripts clean what they receive only from their own start. Run `hack/profile
 Under `kind`, `kubectl` and `helm` reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
-but `https://127.0.0.1:PORT`; under `existing` (`REAL_HOME/.config/drydock/cluster-trust.json` + `DRYDOCK_KUBECONFIG`) or `disposable` (`DRYDOCK_DISPOSABLE_TRUST_FILE` + full-file `DRYDOCK_DISPOSABLE_TRUST_SHA256`), `hack/existing-admin.sh` validates trust, rejects `~/.kube/config` and forbidden kubeconfig fields (`exec`, `auth-provider`, `tokenFile`, external cert/key/CA paths, `insecure-skip-tls-verify`, `proxy-url`, `tls-server-name`), projects only the validated scalar fields into `$SCRATCH_HOME/kube/config`, and verifies the `kube-system/drydock-e2e-disposable` cluster marker before any keyring read or mutation; `.kube/config` is never used on these paths. `profile.sh`,
+but `https://127.0.0.1:PORT`; under `existing` (`REAL_HOME/.config/drydock/cluster-trust.json` + `DRYDOCK_KUBECONFIG`) or `disposable` (`DRYDOCK_DISPOSABLE_TRUST_FILE` + full-file `DRYDOCK_DISPOSABLE_TRUST_SHA256`), `hack/existing-admin.sh` validates trust, rejects `~/.kube/config` and forbidden kubeconfig fields (`exec`, `auth-provider`, `tokenFile`, external cert/key/CA paths, `insecure-skip-tls-verify`, `proxy-url`, `tls-server-name`), projects only the validated scalar fields into `$SCRATCH_HOME/kube/config`, and verifies the `kube-system/drydock-e2e-disposable` cluster marker before any keyring read or mutation; `.kube/config` is never used on these paths.
+A kubeconfig that a person supplies is refused when it names `exec`, `auth-provider`, a token or a
+token file. The one `exec` entry drydock accepts is the one it writes itself for a trust file with an
+`eks` object: the system `aws` that `use_aws` accepts (from a fixed directory, outside the repository, owned by
+you or root; it is not hash-checked) by absolute path, fixed arguments, fixed variables added to the script's
+cleaned environment, no shell. The token that command prints goes from its standard output into the memory of the
+tool that asked. drydock never reads it, stores it or passes it on. That `eks` object, with exactly the five keys
+`cluster_name`, `region`, `role_arn`, `aws_profile` and `certificate_authority_data`, takes the place of the
+supplied kubeconfig under `existing` and `disposable`, and nothing else is asked of the cluster until
+`kubectl auth whoami` has named that role. `profile.sh`,
 `subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
 (`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
@@ -555,7 +570,8 @@ certificate, whatever the Secret held.
 The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
 `go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`), and the snapshot store
 image only from tracked files in `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`
-(`check_snapshot_files`). A script that
+(`check_snapshot_files`). The build agent image builds only from tracked files in `images/build-agent`
+(`check_image_sources` in `hack/build-image.sh`). A script that
 builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
 (`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
 version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it

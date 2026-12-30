@@ -427,7 +427,8 @@ func TestParse_SensitiveFirst(t *testing.T) {
 	assert.Equal(t, want, paths)
 }
 
-// A file that can be run, or could before the patch, is read first whatever its name.
+// A path whose patch says it can be run, or could before, is listed first whatever its name. The mode is the
+// patch's own claim: a patch can give a false one, and git keeps the file's.
 func TestParse_Executables(t *testing.T) {
 	t.Parallel()
 	for name, diffs := range map[string]string{
@@ -446,6 +447,88 @@ func TestParse_Executables(t *testing.T) {
 			assert.Equal(t, []patch.Path{{Name: "tool", Sensitive: true}, {Name: "z"}}, paths)
 		})
 	}
+}
+
+// A binary section cannot be read in the patch, so its path says so.
+func TestParse_Binary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, patch string
+		want        []patch.Path
+	}{
+		{"a binary change", binary("blob"), []patch.Path{{Name: "blob", Binary: true}}},
+		{"a text change", modified("a"), []patch.Path{{Name: "a"}}},
+		{"one of each", modified("a") + binary("blob"), []patch.Path{{Name: "a"}, {Name: "blob", Binary: true}}},
+		{"a binary file that can run code", binary("x.sh"),
+			[]patch.Path{{Name: "x.sh", Sensitive: true, Binary: true}}},
+		{"a path listed twice", modified("a") + binary("a"), []patch.Path{{Name: "a", Binary: true}}},
+		{"a path listed twice, binary first", binary("a") + modified("a"), []patch.Path{{Name: "a", Binary: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			paths, err := patch.Parse([]byte(tc.patch))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, paths)
+		})
+	}
+}
+
+func TestControlLines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, patch string
+		want        []int
+	}{
+		{"nothing", "", nil},
+		{"plain text", "+a\n+\u00e9 \u2192 \u8a9e\n", nil},
+		{"tabs and CRLF", "+\ta\r\n+b\r\n", nil},
+		{"the neighbours of the ranges", "\u00a0\u061b\u061d\u200d\u2010\u2029\u202f\u2065\u206a", nil},
+		{"an escape", "a\nb\n+\x1b[8m\n", []int{3}},
+		{"a backspace", "a\n+b\b\n", []int{2}},
+		{"a NUL", "\x00", []int{1}},
+		{"a DEL", "\n\x7f", []int{2}},
+		{"a C1 control in UTF-8", "a\n\u009b\n", []int{2}},
+		{"the Arabic letter mark", "a\n\u061c", []int{2}},
+		{"the left-to-right mark", "a\n\u200e", []int{2}},
+		{"the right-to-left mark", "a\n\u200f", []int{2}},
+		{"the first embedding", "a\n\u202a", []int{2}},
+		{"the last override", "a\n\u202e", []int{2}},
+		{"the first isolate", "a\n\u2066", []int{2}},
+		{"the last isolate", "a\n\u2069", []int{2}},
+		{"every such line", "a\n\x1b\nb\n\u202e\n+\b\n", []int{2, 4, 5}},
+		{"a line with several is listed once", "\x1b\x1b\u202e\n\x1b", []int{1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, patch.ControlLines([]byte(tc.patch)))
+		})
+	}
+}
+
+// git writes a control character in a file's name as an escape and binary data as printable ASCII, so
+// neither counts. A patch with such a name left raw does.
+func TestControlLines_WhatGitWrites(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	every := make([]byte, 256)
+	for i := range every {
+		every[i] = byte(i)
+	}
+	for name, content := range map[string]string{"a\x1bb": "x\n", "c\u202ed": "x\n", "e.bin": string(every)} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	git(t, dir, "add", "-A")
+	diff := func(quotePath string) []byte {
+		return []byte(git(t, dir, "-c", "core.quotePath="+quotePath, "diff", "--cached", "--binary", "--full-index"))
+	}
+
+	quoted := diff("true")
+	require.Contains(t, string(quoted), `a\033b`)
+	require.Contains(t, string(quoted), `c\342\200\256d`)
+	require.Contains(t, string(quoted), "GIT binary patch")
+	assert.Empty(t, patch.ControlLines(quoted), string(quoted))
+	assert.NotEmpty(t, patch.ControlLines(diff("false")), "a bidirectional control left raw in a name")
 }
 
 // git runs with none of the caller's settings, in dir.
@@ -523,6 +606,9 @@ func TestParse_WhatGitWrites(t *testing.T) {
 			require.NoError(t, err, out)
 			assert.ElementsMatch(t, want, names(paths))
 			assert.Equal(t, patch.Path{Name: "run", Sensitive: true}, paths[0])
+			for _, p := range paths {
+				assert.Equal(t, strings.HasSuffix(p.Name, ".bin"), p.Binary, p.Name)
+			}
 		})
 	}
 }

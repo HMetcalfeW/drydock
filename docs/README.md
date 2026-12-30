@@ -50,6 +50,8 @@ The root README has a [table of the profiles](../README.md#profiles-and-models) 
   not run against AWS yet ([status](bedrock.md#status)).
 - [`aws-bootstrap.md`](aws-bootstrap.md): create the invoke role, the monthly budget and its stop in
   your own AWS account with `make aws-plan` and `make aws-up`.
+- [`eks.md`](eks.md): point the scripts at an Amazon EKS cluster that you have, signed in with your own AWS
+  profile. It has not run against EKS yet.
 - [`subscription.md`](subscription.md): the opt-in mode that runs an agent on your own Claude plan,
   with setup, token handling, rotation and limits.
 

@@ -99,7 +99,9 @@ func label(s, want string, absent bool) bool {
 	return ok && name == want
 }
 
-// inTree reports a path that stays in the work tree and out of .git, in any letter case: macOS ignores case.
+// inTree refuses a path with a part that is empty, ".", ".." or ".git" in any letter case, as macOS ignores
+// case. Other spellings that some file systems read as .git ("git~1", ".git.", ".git " and the like) pass here:
+// git itself refuses them when it applies the patch.
 func inTree(name string) bool {
 	return !slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool {
 		return part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git")

@@ -46,7 +46,7 @@ const recorderLib = `record() {
 }
 `
 
-var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws"}
+var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws", "grype"}
 
 var allPlatforms = []string{"darwin-arm64", "linux-amd64", "linux-arm64"}
 
@@ -73,7 +73,7 @@ type fixture struct {
 var hostTools = map[string]bool{
 	"kubectl": true, "helm": true, "kind": true, "kagent": true, "jq": true, "gitleaks": true,
 	"terraform": true, "tflint": true, "docker": true, "shellcheck": true, "golangci-lint": true,
-	"kubeconform": true, "tofu": true, "tflint-ruleset-aws": true,
+	"kubeconform": true, "tofu": true, "tflint-ruleset-aws": true, "grype": true,
 }
 
 var (
@@ -2418,6 +2418,77 @@ func TestDiagOrchestrationFilter(t *testing.T) {
 	}
 }
 
+// The report is made to be pasted: the account ID of an ARN and of an ECR registry host is left out of what a
+// tool wrote to either stream. Other numbers of twelve digits stay.
+func TestDiagRedactsAWSAccounts(t *testing.T) {
+	t.Parallel()
+	const left = "[REDACTED:AWS_ACCOUNT_ID]"
+	type line struct{ name, in, want string }
+	var lines []line
+	// account adds a line that holds account where format has %[1]s; kept adds one that stays as it is.
+	account := func(name, format, account string) {
+		lines = append(lines, line{name, fmt.Sprintf(format, account), fmt.Sprintf(format, left)})
+	}
+	kept := func(name, text string) { lines = append(lines, line{name, text, text}) }
+	account("a role ARN", "User: arn:aws:iam::%[1]s:role/drydock-admin is not authorized", wsAccount)
+	account("a session ARN", "arn:aws:sts::%[1]s:assumed-role/drydock-admin/EKSGetTokenAuth", wsOtherAccount)
+	account("an ARN with a region", "cluster arn:aws:eks:us-east-1:%[1]s:cluster/drydock-test", wsAccount)
+	account("an ARN of another partition and any region", "arn:aws-us-gov:bedrock:*:%[1]s:inference-profile/synthetic", wsAccount)
+	account("an ARN cut after its account", "resource arn:aws:iam::%[1]s", wsAccount)
+	account("two ARNs", "arn:aws:iam::%[1]s:role/a and arn:aws:iam::%[1]s:role/b", wsAccount)
+	account("an ARN in JSON", `{"roleArn":"arn:aws:iam::%[1]s:role/drydock-admin"}`, wsOtherAccount)
+	account("an ECR host", `Failed to pull image "%[1]s.dkr.ecr.us-east-1.amazonaws.com/drydock:v1"`, wsAccount)
+	account("a dual-stack ECR host", "image: %[1]s.dkr-ecr.us-east-1.on.aws/drydock:v1", wsOtherAccount)
+	account("a FIPS ECR host", "image: %[1]s.dkr.ecr-fips.us-gov-west-1.amazonaws.com/drydock:v1", wsAccount)
+	account("a FIPS dual-stack ECR host", "image: %[1]s.dkr-ecr-fips.us-gov-west-1.on.aws/drydock:v1", wsAccount)
+	kept("a counter", `resourceVersion: "`+wsOtherAccount+`"`)
+	kept("a timestamp", "started=202612290000 bytes="+wsAccount)
+	kept("a number before a dot", "took "+wsAccount+".5s at "+wsOtherAccount+".example.test")
+	kept("an ARN with no account", "arn:aws:s3:::drydock-bucket/"+wsAccount)
+	kept("an ARN of an AWS policy", "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy")
+	kept("thirteen digits", "arn:aws:iam::"+wsAccount+"0:role/a and 1"+wsOtherAccount+".dkr.ecr.us-east-1.amazonaws.com")
+
+	var all strings.Builder
+	for _, l := range lines {
+		all.WriteString(l.in + "\n")
+	}
+	f := newFixture(t, "diag.sh")
+	writeFile(t, filepath.Join(f.rec, "aws-lines"), all.String(), 0o600)
+	f.trusted(t, "kubectl", `case "$*" in
+  "get pods -A -o wide") cat "$REC/aws-lines" ;;
+  "get events "*) cat "$REC/aws-lines" >&2; exit 1 ;;
+  "describe nodes") echo 'Allocated resources:'; cat "$REC/aws-lines" >&2; echo 'Events:' ;;
+  "get agents.api.kagent.dev "*) cat "$REC/aws-lines" >&2; exit 1 ;;
+  *deploy/inference-gateway*) cat "$REC/aws-lines" >&2; exit 1 ;;
+  *deploy/mock-llm*) cat "$REC/aws-lines" ;;
+esac`)
+	res := f.run(t, "diag.sh", nil)
+	require.Equal(t, 0, res.code, res.stderr)
+
+	for _, source := range []struct{ name, header string }{
+		{"stdout, from the head", "pods (all namespaces)"},
+		{"stderr, from the tail", "events (all namespaces)"},
+		{"stderr, of the node description", "node allocated resources"},
+		{"stderr, from the head", "agents.api.kagent.dev"},
+		{"stdout of a log", "logs mock-llm (last 200 lines)"},
+		{"stderr of the gateway's log", "logs inference-gateway (last 200 lines)"},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			t.Parallel()
+			_, section, found := strings.Cut(res.stdout, "===== "+source.header+" =====\n")
+			require.True(t, found, res.stdout)
+			section, _, _ = strings.Cut(section, "\n===== ")
+			got := strings.Split(section, "\n")
+			for _, l := range lines {
+				t.Run(l.name, func(t *testing.T) {
+					t.Parallel()
+					assert.Contains(t, got, l.want)
+				})
+			}
+		})
+	}
+}
+
 // From the inference gateway's log only allow-listed values are printed; the other logs stay as they were.
 func TestDiagInferenceGatewayLog(t *testing.T) {
 	t.Parallel()
@@ -2833,6 +2904,8 @@ func expectedAsset(v map[string]string, tool, plat string) string {
 		return "tofu_" + v["OPENTOFU_VERSION"] + "_" + os + "_" + arch + ".zip"
 	case "tflint-ruleset-aws":
 		return "tflint-ruleset-aws_" + os + "_" + arch + ".zip"
+	case "grype":
+		return "grype_" + v["GRYPE_VERSION"] + "_" + os + "_" + arch + ".tar.gz"
 	case "golangci-lint":
 		return "golangci-lint-" + v["GOLANGCI_LINT_VERSION"] + "-" + plat + ".tar.gz"
 	case "shellcheck":
@@ -2853,7 +2926,7 @@ func expectedMember(v map[string]string, tool, plat string) string {
 		return plat + "/helm"
 	case "gitleaks":
 		return "gitleaks"
-	case "tflint", "tofu", "tflint-ruleset-aws":
+	case "tflint", "tofu", "tflint-ruleset-aws", "grype":
 		return tool
 	case "golangci-lint":
 		return "golangci-lint-" + v["GOLANGCI_LINT_VERSION"] + "-" + plat + "/golangci-lint"
@@ -2883,6 +2956,8 @@ func expectedURL(v map[string]string, tool, plat string) string {
 		return "https://github.com/opentofu/opentofu/releases/download/v" + v["OPENTOFU_VERSION"] + "/" + asset
 	case "tflint-ruleset-aws":
 		return "https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v" + v["TFLINT_AWS_RULESET_VERSION"] + "/" + asset
+	case "grype":
+		return "https://github.com/anchore/grype/releases/download/v" + v["GRYPE_VERSION"] + "/" + asset
 	case "golangci-lint":
 		return "https://github.com/golangci/golangci-lint/releases/download/v" + v["GOLANGCI_LINT_VERSION"] + "/" + asset
 	case "shellcheck":
@@ -2925,7 +3000,7 @@ func TestChecksumsFile(t *testing.T) {
 	}
 	sort.Strings(want)
 	sort.Strings(got)
-	assert.Equal(t, want, got, "exactly the 33 assets for eleven tools on three platforms")
+	assert.Equal(t, want, got, "exactly the 36 assets for twelve tools on three platforms")
 	assert.Equal(t, pinnedKagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the digest verified for KAGENT_VERSION")
 }
 
@@ -3013,6 +3088,7 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		"tofu":          "OpenTofu v" + tf.pins["OPENTOFU_VERSION"],
 		// A tflint plugin cannot report a version; tools.sh records one beside it.
 		"tflint-ruleset-aws": "This binary is a plugin",
+		"grype":              "grype " + tf.pins["GRYPE_VERSION"],
 	}
 	var lines []string
 	for _, p := range allPlatforms {
@@ -3077,7 +3153,7 @@ func TestToolsInstall(t *testing.T) {
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
-	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the eleven pinned URLs for this platform")
+	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the twelve pinned URLs for this platform")
 
 	t.Run("second run skips tools at the pinned version", func(t *testing.T) {
 		before := len(tf.urls(t))
@@ -3103,6 +3179,8 @@ var newLintTools = []string{"tflint", "golangci-lint", "shellcheck"}
 
 var awsTools = []string{"tofu", "tflint-ruleset-aws"}
 
+var scanTools = []string{"grype"}
+
 // pinVar names the versions.env key that pins tool when it is not the upper-cased tool name.
 func pinVar(tool string) string {
 	switch tool {
@@ -3121,7 +3199,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 	require.Equal(t, 0, res.code, res.stderr)
 	require.NoFileExists(t, filepath.Join(tf.stubs, "tofu"), "no host tofu is provided")
 
-	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
+	for _, tool := range slices.Concat(newLintTools, awsTools, scanTools) {
 		t.Run(tool+" is installed and verified", func(t *testing.T) {
 			info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
 			require.NoError(t, err)
@@ -3191,7 +3269,7 @@ func TestToolsRulesetStamp(t *testing.T) {
 
 func TestToolsRejectsTamperedLintTool(t *testing.T) {
 	t.Parallel()
-	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
+	for _, tool := range slices.Concat(newLintTools, awsTools, scanTools) {
 		t.Run(tool, func(t *testing.T) {
 			tf := newToolsFixture(t)
 			writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, tool, tf.plat))), "tampered", 0o600)
@@ -3272,7 +3350,7 @@ func TestToolsVerifyAll(t *testing.T) {
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", []string{"--verify-all"})
 	require.Equal(t, 0, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "verified 33 assets")
+	assert.Contains(t, res.stderr, "verified 36 assets")
 	assert.NoDirExists(t, filepath.Join(tf.root, ".bin"), "verify-all installs nothing")
 
 	var want []string
