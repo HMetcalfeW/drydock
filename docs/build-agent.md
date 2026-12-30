@@ -164,8 +164,8 @@ and you name no agent, it may choose the build agent. Check the agent in the rec
 
 ## Get the patch
 
-The patch is not in the reply. `drydock-patch` stages every change that Git does not ignore, new build outputs
-included, and prints the difference from the commit in this frame:
+The patch is not in the reply. `drydock-patch` prints every change that Git does not ignore, new build outputs
+included, as one patch against the commit, in this frame:
 
 ```text
 -----BEGIN DRYDOCK PATCH-----
@@ -208,24 +208,26 @@ nowhere after that.
 
 Treat the patch as code from a stranger. Read all of it before you run anything.
 
+`drydock-patch-fetch` first lists the changed paths. Those that can run code on your machine or in your CI, or steer
+a tool, come first: the Makefile, scripts, `.github/workflows`, `go.mod` and `go.sum`, editor and agent settings, and
+tests. That list is a help, not a safety check. After the paths come any warnings: the run did not complete, a path is
+binary, or the patch holds characters that can hide or reorder text on your screen. Then come the commands, for the
+top of your clone of the repository:
+
 ```sh
-less change.patch                                     # less shows control characters; cat would act on them
+git worktree add --detach ../patch-<commit>-<checksum> <commit> &&
+  cd ../patch-<commit>-<checksum> &&
+  git apply --check '<path>/change.patch' &&
+  git apply --index '<path>/change.patch' &&
+  git diff --cached --text --color=never --no-ext-diff --no-textconv | less -+r -+R
 ```
 
-`drydock-patch-fetch` prints the commands that apply the patch, for the top of your clone of the repository. They
-make a fresh worktree at the commit, so your own working copy stays as it is:
+Paste what the command printed, not this example. It is one chain that stops at the first step that fails. It applies
+the patch in a fresh worktree at the commit, so your own working copy stays as it is, and ends by showing the whole
+change. Read that, not the patch file: a screen can hide part of a raw patch.
 
-```sh
-git worktree add --detach ../patch-<commit> <commit>
-cd ../patch-<commit>
-git apply --check '<path>/change.patch'
-git apply '<path>/change.patch'
-```
-
-It also lists the changed paths, and first those that can run code on your machine or in your CI, or steer a tool:
-the Makefile, scripts, `.github/workflows`, `go.mod` and `go.sum`, editor and agent settings, and tests. That list is
-a help, not a safety check. Look also for `go:generate` lines, removed or weakened tests, and build outputs that do
-not belong. Never pass `--unsafe-paths` to `git apply`. Commit and push yourself.
+Look also for `go:generate` lines, removed or weakened tests, and build outputs that do not belong. Never pass
+`--unsafe-paths` to `git apply`. Commit and push yourself.
 
 ## Limits
 
