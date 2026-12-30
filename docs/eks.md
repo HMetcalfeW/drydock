@@ -364,8 +364,13 @@ LoadBalancer will not work.
 
 If volume claims fail on encryption (see [what was not checked](#what-was-verified-and-what-was-not)), add
 the two statements below. Like the rest of the boundary they grant nothing by themselves. They name one key, the
-account's AWS managed EBS key in the cluster's region. An administrator can print its ID there with
-`aws kms describe-key --key-id alias/aws/ebs --query KeyMetadata.KeyId --output text`.
+account's AWS managed EBS key in the cluster's region. Every region has its own, so an administrator prints its ID
+with the cluster's region:
+
+```sh
+aws kms describe-key --key-id alias/aws/ebs --query KeyMetadata.KeyId --output text \
+  --region <region> --profile <admin profile>
+```
 
 ```json
 {"Sid": "EncryptVolumes", "Effect": "Allow",
