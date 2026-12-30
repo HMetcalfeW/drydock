@@ -132,10 +132,10 @@ agents:
 - Start from the prompt in `charts/drydock/personas/build.yaml`. There is a patch only if the agent runs
   `drydock-patch`, and the prompt is what asks for that.
 - **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** The gateway
-  names each repository run after the agent and its harness. After a switch, those old runs are no longer
-  listed for it or continued, `find_invocation` does not find them, and an old receipt starts a second run. Runs
-  that were started at a chosen reasoning level are the exception: the gateway still lists, finds and accepts them,
-  and they have no shell.
+  names each run on a repository or an uploaded folder after the agent and its harness. After a switch, it may no
+  longer list the agent's earlier runs under that agent, continue them or find them with `find_invocation`, and an
+  old receipt can start a second run. [`list_runs`](orchestrator.md#list-your-runs) still lists them until their
+  sessions expire.
 
 ## Run one
 

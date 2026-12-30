@@ -423,7 +423,8 @@ func TestBuildAgentRun(t *testing.T) {
 }
 
 // The run's name covers its Harness, so after a switch a receipt finds the run no more. The answer must not read
-// as though nothing was sent. A run at a chosen level never was on the build Harness and is still found.
+// as though nothing was sent. A run at a chosen level never was on the build Harness, so it is still found while
+// the agent keeps its model and provider, which the receipt binds.
 func TestFindInvocationAfterBuildSwitch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

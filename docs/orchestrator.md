@@ -482,10 +482,9 @@ or changed, are the exceptions: `list_sessions` does not list them and a follow-
 by ID still work. `list_runs` still lists them, under their `dd-run-` names and without `workspace`. A new run
 on such a repository is refused.
 
-`find_invocation` does not find a run on a repository or an uploaded folder that an agent started before it
-became a build agent, or before it stopped being one. It answers `outcome_unknown` even when the run exists. Look
-for the run with `list_runs` and read it with `get_task`. A run at a chosen [level](#choose-the-reasoning-effort)
-is still found.
+After an agent becomes a build agent, or stops being one, `find_invocation` may no longer find the runs on a
+repository or an uploaded folder that it started before. It then answers `outcome_unknown` even when the run
+exists. Look for the run with `list_runs` and read it with `get_task`.
 
 For an agent that the release no longer has, `find_invocation` answers `permission_denied`, which does not mean
 that nothing was sent. `list_runs` still lists that agent's runs on a repository or an uploaded folder until their
