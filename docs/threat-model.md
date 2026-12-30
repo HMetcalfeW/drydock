@@ -379,15 +379,17 @@ The controller treats every caller that gets in as an administrator of kagent. S
   turned on.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
-- Some upstream parts hold such rights already. They are read in the pinned charts. A test checks only where
-  agentgateway's controller can write:
+- Some upstream parts hold such rights already. They are read in the pinned charts. A test checks one
+  part of them, named below:
   - Substrate's `ate-controller` can create, change and delete any Deployment and any NetworkPolicy in the
     cluster, so it can remove drydock's rules. The right to create Deployments is also a way to read any Secret,
     because a Deployment can mount a Secret of its namespace, and to run a privileged pod where no Pod Security
     level forbids it.
   - agentgateway's controller can read and list every Secret in the cluster. In `kagent` and
-    `drydock-inference` it can also create, change and delete Secrets and Deployments, and only there:
-    `TestAgentgatewayHardening` (`test/e2e/gateway_hardening_test.go`) checks the two namespaces.
+    `drydock-inference` it can also create, change and delete Secrets and Deployments.
+    `TestAgentgatewayHardening` (`test/e2e/gateway_hardening_test.go`) checks that the role with these rights is
+    bound in those two namespaces only. In its own namespace, `agentgateway-system`, the controller can also
+    create Secrets.
   - Substrate's `k8s-credential-provider` can read any Secret in the cluster by name. It cannot list them.
 - The right to issue a token for a caller's account (`serviceaccounts/token`) lets someone call the gateway as
   that caller.
