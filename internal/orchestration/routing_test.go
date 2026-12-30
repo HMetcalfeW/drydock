@@ -75,11 +75,11 @@ func (e *routingEnv) assertUndecided(res *mcp.CallToolResult, candidates ...stri
 	e.assertNothingSentOrWritten()
 }
 
-// criteriaKeys are the agents the filter offered the decision model in its n-th request.
-func (e *routingEnv) criteriaKeys(n int) []string {
+// criteriaKeys are the agents the filter offered the decision model in its first request.
+func (e *routingEnv) criteriaKeys() []string {
 	e.t.Helper()
 	e.gw.mu.Lock()
-	body := e.gw.bodies[n]
+	body := e.gw.bodies[0]
 	e.gw.mu.Unlock()
 	var req decisionsRequest
 	require.NoError(e.t, json.Unmarshal([]byte(body), &req))
@@ -177,7 +177,7 @@ func TestRoutingDecisionRequest(t *testing.T) {
 			assert.NotContains(t, body, banned)
 		}
 		assert.Empty(t, e.gw.headers[0].Get("Authorization"), "the caller's bearer never goes to the model")
-		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys(0))
+		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys())
 	})
 	t.Run("a description reaches the model for a candidate that has one", func(t *testing.T) {
 		e := newRoutingEnv(t, choiceReply("review", 0.9, ""), decisionsTimeout, func(c *Config) {
@@ -191,11 +191,11 @@ func TestRoutingDecisionRequest(t *testing.T) {
 		e := newRoutingEnv(t, choiceReply("extra", 0.9, ""), decisionsTimeout, more)
 		prep := decodeStructured[prepareInvokeOutput](t, e.route(e.session(testTokenA), routeMessage, nil))
 		assert.Equal(t, agentRef{agentNamespace, "extra"}, prep.Agent, "an allowed agent with no definition may be routed to")
-		assert.ElementsMatch(t, []string{"extra", "review", "sample"}, e.criteriaKeys(0))
+		assert.ElementsMatch(t, []string{"extra", "review", "sample"}, e.criteriaKeys())
 
 		e = newRoutingEnv(t, choiceReply("review", 0.9, ""), decisionsTimeout, more)
 		require.False(t, e.route(e.session(testTokenA), routeMessage, wsArg()).IsError)
-		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys(0), "with a workspace, only agents that take one")
+		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys(), "with a workspace, only agents that take one")
 	})
 }
 

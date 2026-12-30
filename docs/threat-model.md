@@ -605,7 +605,7 @@ that only CI builds, and a plain `make e2e` on a workstation does not run them:
 - every test of repository runs, the ones that only expect a refusal included (`TestPerRequestRefusals`,
   `TestPerRequestEffortAdmission`)
 - the test from inside a sandbox, the test that removes the chart, and the OpenRouter test (P1)
-- the build agent's test (A13, A14), which skips without the image that CI builds
+- the cluster tests of build agents (in rows A13 to A17), which skip without the image that CI builds
 
 The tests of the snapshot store skip on a cluster whose release has no store (`make up` installs one).
 `TestLocalFolderWorkspace` needs the setup of CI, like the other tests of runs.

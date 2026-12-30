@@ -133,8 +133,9 @@ agents:
   `drydock-patch`, and the prompt is what asks for that.
 - **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** The gateway
   names each repository run after the agent and its harness. After a switch, the agent's old runs are no longer
-  listed for it or continued, and an old receipt starts a second run. Runs that were started at a chosen reasoning
-  level are the exception: the gateway still lists and accepts them, and they have no shell.
+  listed for it or continued, `find_invocation` does not find them, and an old receipt starts a second run. Runs
+  that were started at a chosen reasoning level are the exception: the gateway still lists, finds and accepts them,
+  and they have no shell.
 
 ## Run one
 
@@ -162,7 +163,8 @@ Do not put a token, a password or private data in the message or in the reposito
 on. The repository's code and your message go to the model's provider.
 
 If your gateway has a [decision model](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)
-and you name no agent, it may choose the build agent. Check the agent in the receipt before you approve.
+and you name no agent, it may choose the build agent for a public `github.com` repository. Check the agent in the
+receipt before you approve.
 
 ## Get the patch
 

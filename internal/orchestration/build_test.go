@@ -242,27 +242,50 @@ func TestBuildAgentRefusals(t *testing.T) {
 	}
 }
 
-// The agent that routing chooses meets the same refusals as one the caller named.
+// Routing offers a build agent only for a request that one can take, so a caller who named no agent never gets
+// a build agent's refusal.
 func TestBuildAgentChosenByRouting(t *testing.T) {
 	t.Parallel()
+	const noFit = "no agent takes this request: a build agent needs a workspace with the url of a public github.com repository and a commit"
 	for _, tc := range []struct {
 		name string
 		ws   func(*wsEnv) map[string]any
-		text string
+		// others are the agents besides "build" that take the request.
+		others []string
 	}{
-		{"no workspace", func(*wsEnv) map[string]any { return nil }, refusedNoWorkspace},
+		{"no workspace", func(*wsEnv) map[string]any { return nil }, []string{"review", "sample", "second"}},
 		{"an uploaded folder", func(e *wsEnv) map[string]any {
 			url := snapshotURLPrefix + callerFingerprint(e, testTokenA, testSubject) + "/" + localCommit
 			return map[string]any{"url": url, "commit": localCommit}
-		}, refusedSnapshot},
-		{"a listed private repository", func(*wsEnv) map[string]any { return privateArg() }, refusedPrivate},
+		}, []string{"sample", "second"}},
+		{"a listed private repository", func(*wsEnv) map[string]any { return privateArg() }, []string{"sample", "second"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		newEnv := func(t *testing.T, mutate func(*Config)) (*routingEnv, *fakeStore) {
+			t.Helper()
 			store := newFakeStore(t)
-			e := newRoutingEnv(t, choiceReply("build", 0.99, ""), time.Second, buildAgents, privateRepositories,
-				func(c *Config) { c.SnapshotStore = store.url })
-			e.assertBuildRefused(t, e.route(e.session(testTokenA), wsMessage, tc.ws(e.wsEnv)), tc.text)
+			return newRoutingEnv(t, choiceReply("build", 0.99, ""), time.Second, buildAgents, privateRepositories,
+				func(c *Config) { c.SnapshotStore = store.url }, mutate), store
+		}
+		t.Run(tc.name+": the model is not offered the build agent", func(t *testing.T) {
+			t.Parallel()
+			e, store := newEnv(t, func(c *Config) {
+				c.Agents = append(c.Agents, "second")
+				c.Definitions["second"] = Definition{Model: "claude-sonnet-5-5", Provider: "mock"}
+				c.WorkspaceAgents = append(c.WorkspaceAgents, "second")
+			})
+			e.assertUndecided(e.route(e.session(testTokenA), wsMessage, tc.ws(e.wsEnv)), tc.others...)
+			require.Equal(t, 1, e.gw.calls())
+			assert.ElementsMatch(t, tc.others, e.criteriaKeys())
+			assert.Empty(t, store.requests())
+		})
+		t.Run(tc.name+": only build agents are left", func(t *testing.T) {
+			t.Parallel()
+			e, store := newEnv(t, func(c *Config) {
+				c.Agents, c.WorkspaceAgents = []string{"build"}, []string{"build"}
+				delete(c.Definitions, "sample")
+			})
+			e.assertBuildRefused(t, e.route(e.session(testTokenA), wsMessage, tc.ws(e.wsEnv)), noFit)
+			assert.Zero(t, e.gw.calls(), "no model is asked")
 			assert.Empty(t, store.requests())
 		})
 	}
@@ -274,6 +297,7 @@ func TestBuildAgentChosenByRouting(t *testing.T) {
 		prep := decodeStructured[prepareInvokeOutput](t, res)
 		assert.Equal(t, "build", prep.Agent.Name)
 		assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "build", testRepoURL, testRepoCommit, true), prep.RunAgent)
+		assert.ElementsMatch(t, []string{"build", "sample"}, e.criteriaKeys())
 	})
 }
 
@@ -396,6 +420,59 @@ func TestBuildAgentRun(t *testing.T) {
 		assert.Equal(t, "per-request agent name conflict; nothing was sent", resultText(t, res))
 		e.assertNothingSentOrWritten()
 	})
+}
+
+// The run's name covers its Harness, so after a switch a receipt finds the run no more. The answer must not read
+// as though nothing was sent. A run at a chosen level never was on the build Harness and is still found.
+func TestFindInvocationAfterBuildSwitch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, agent, effort string
+		after               map[string]bool // the build agents after the send
+		found               bool
+	}{
+		{"a build agent stops building", "build", "", nil, false},
+		{"a build agent that still is one", "build", "", map[string]bool{"build": true}, true},
+		{"an agent starts to build", "sample", "", map[string]bool{"build": true, "sample": true}, false},
+		{"an agent starts to build, a run at a level", "sample", "max", map[string]bool{"build": true, "sample": true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, buildAgents, func(c *Config) {
+				c.Efforts = map[string]AgentEfforts{"sample": {Allowed: []string{"max"}}}
+			})
+			s := e.session(testTokenA)
+			args := map[string]any{"agent": agentArg(tc.agent), "message": wsMessage, "workspace": wsArg()}
+			if tc.effort != "" {
+				args["effort"] = tc.effort
+			}
+			res := e.call(s, "prepare_invoke", args)
+			require.False(t, res.IsError, "%s", toolText(res))
+			prep := decodeStructured[prepareInvokeOutput](t, res)
+			e.ctrl.reads.addSession(findTestSession{
+				id: "sess-1", ownerToken: testTokenA, agent: "kagent/" + prep.RunAgent, state: "RUNTIME_STATE_READY",
+				createdAt: wsNow.Format(time.RFC3339),
+			})
+			e.ctrl.reads.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_WORKING",
+				items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", wsMessage)}})
+			e.edge.buildAgents, e.edge.runs.build = tc.after, tc.after
+
+			find := map[string]any{
+				"message_id": prep.MessageID, "agent": agentArg(tc.agent), "workspace": wsArg(),
+				"expected_principal_fingerprint": prep.PrincipalFingerprint, "expected_content_sha256": prep.ContentSHA256,
+			}
+			if tc.effort != "" {
+				find["effort"] = tc.effort
+			}
+			res = e.call(s, "find_invocation", find)
+			if !tc.found {
+				assertFailure(t, res, "outcome_unknown")
+				return
+			}
+			require.False(t, res.IsError, "%s", toolText(res))
+			assert.Equal(t, "task-1", decodeStructured[asyncTaskResult](t, res).TaskID)
+		})
+	}
 }
 
 // A finished run is not continued once its template gets another Harness: a build run's shell goes when the

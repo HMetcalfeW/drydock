@@ -482,6 +482,12 @@ or changed, are the exceptions: `list_sessions` does not list them and a follow-
 by ID still work. `list_runs` still lists them, under their `dd-run-` names and without `workspace`. A new run
 on such a repository is refused.
 
+`find_invocation` does not find a run that an agent started before it became a build agent, or before it stopped
+being one. It answers `outcome_unknown` even when the run exists. Only a run at a chosen
+[level](#choose-the-reasoning-effort) is still found. For an agent that the release no longer has, it answers
+`permission_denied`, which does not mean that nothing was sent. In both cases, look for the run with `list_runs`
+and read it with `get_task`.
+
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
 an earlier version lack the key. If you run it first, no shipped persona takes a repository (only `sample`
@@ -1171,6 +1177,8 @@ are made up:
 
 - **Candidates.** The agents the caller may invoke: the admitted agents, the same ones `list_agents` returns.
   With a `workspace`, only those that take one (see [What can take a workspace](#what-can-take-a-workspace)).
+  A [build agent](build-agent.md) is a candidate only for a public `github.com` repository: not without a
+  `workspace`, and not for an uploaded folder or a listed private repository.
   `candidates` in the receipt lists all of them. A `probability` is present when the model gave one, and
   those come first, highest first.
 - **One candidate** is chosen without a model call: `"source":"only-candidate"`, `"confidence":1`, no
