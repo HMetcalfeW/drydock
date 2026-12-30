@@ -1,0 +1,13 @@
+# kagent CLI config for the cluster infra/aws/eks makes (docs/eks.md), used as
+# DRYDOCK_KAGENT_CONFIG=<repo>/install/kagent-config-eks.yaml make install.
+# It is install/kagent-config.yaml with one difference, checked by hack/eks_setup_test.go: a second values
+# file for the kagent chart, which puts the Substrate worker pool on the worker node. What
+# install/kagent-config.yaml says about each setting holds here too.
+install:
+  defaultModelProvider: Ollama
+  # Lower CPU requests so the stack fits a 2 vCPU node; the same files are used locally and in CI.
+  kagent:
+    valuesFiles: [values/kagent.yaml, values/kagent-eks.yaml]
+  substrate:
+    version: "1.1.0"
+    valuesFiles: [values/substrate.yaml]

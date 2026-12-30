@@ -8,6 +8,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,6 +60,98 @@ def verified_tools(root, names=("kubectl", "helm", "kind")):
     (root / "install" / "binaries.sha256").write_text("# the format of make tools\n" + "\n".join(lines) + "\n",
                                                       encoding="ascii")
     return bindir
+
+
+@contextlib.contextmanager
+def chart_checkout():
+    """A git work tree with a tracked chart and .gitignore, the runner's ROOT set to it, and a host with the
+    system git."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve() / "checkout"
+        templates = root / "charts/drydock/templates"
+        templates.mkdir(parents=True)
+        (templates / "agents.yaml").write_text("kind: Agent\n", encoding="utf-8")
+        (root / ".gitignore").write_text("*.private.yaml\n", encoding="utf-8")
+        env = {"PATH": "/usr/bin:/bin", "HOME": temp, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        git = runner.fixed_tool("git", runner.SYSTEM_DIRS)
+        for command in (["init", "-q"], ["add", "--", ".gitignore", "charts"]):
+            subprocess.run([str(git), "-C", str(root), *command], env=env, check=True, capture_output=True)
+        with patch.object(runner, "ROOT", root):
+            yield root, SimpleNamespace(git=git, go_env=env, env=env, kubectl=["kubectl"])
+
+
+class ChartFilesTest(unittest.TestCase):
+    REFUSAL = (r"^charts/drydock holds files git does not track \(untracked or ignored\); helm would render them\. "
+               r"Remove them or commit them:\n")
+
+    def test_a_chart_file_git_does_not_track_is_refused_before_anything_is_rendered_built_or_applied(self):
+        cases = (("untracked", "charts/drydock/templates/_aa.tpl"),
+                 ("ignored", "charts/drydock/templates/x.private.yaml"))
+        for name, path in cases:
+            with self.subTest(name), chart_checkout() as (root, host):
+                (root / path).write_text("synthetic fixture\n", encoding="utf-8")
+                with patch.object(runner, "prepare_host", return_value=host), \
+                        patch.object(runner, "run", wraps=runner.run) as call, \
+                        patch.object(runner, "render") as render, \
+                        patch.object(runner, "build_filter") as build, \
+                        patch.object(runner.OwnedResources, "create") as create:
+                    with self.assertRaisesRegex(runner.ReviewError, self.REFUSAL + re.escape(path) + r"\Z"):
+                        runner.execute(SimpleNamespace(install_root=root, provider="standard"), root.parent)
+                self.assertEqual([command.args[0][0] for command in call.call_args_list], [str(host.git)])
+                render.assert_not_called()
+                build.assert_not_called()
+                create.assert_not_called()
+
+    def test_a_linked_chart_directory_is_refused(self):
+        for name in ("charts", "charts/drydock"):
+            with self.subTest(name), chart_checkout() as (root, host):
+                elsewhere = root.parent / "elsewhere"
+                (root / name).rename(elsewhere)
+                (root / name).symlink_to(elsewhere, target_is_directory=True)
+                (root / "charts/drydock/templates/_aa.tpl").write_text("synthetic fixture\n", encoding="utf-8")
+                with self.assertRaisesRegex(runner.ReviewError, rf"^{name} is a link; "):
+                    runner.check_chart_files(host)
+
+    def test_tracked_chart_files_and_files_outside_the_chart_are_accepted(self):
+        def modify(root):
+            (root / "charts/drydock/templates/agents.yaml").write_text("kind: AgentTemplate\n", encoding="utf-8")
+
+        def outside(root):
+            (root / "charts/_aa.tpl").write_text("synthetic fixture\n", encoding="utf-8")
+
+        for name, change in (("unchanged", lambda _: None), ("a modified tracked file", modify),
+                             ("an untracked file outside the chart", outside)):
+            with self.subTest(name), chart_checkout() as (root, host):
+                change(root)
+                runner.check_chart_files(host)
+
+    def test_a_configured_work_tree_does_not_move_the_check(self):
+        with chart_checkout() as (root, host):
+            elsewhere = root.parent / "elsewhere"
+            elsewhere.mkdir()
+            subprocess.run([str(host.git), "-C", str(root), "config", "core.worktree", str(elsewhere)], env=host.env,
+                           check=True, capture_output=True)
+            (root / "charts/drydock/templates/_aa.tpl").write_text("synthetic fixture\n", encoding="utf-8")
+            with self.assertRaisesRegex(runner.ReviewError, self.REFUSAL):
+                runner.check_chart_files(host)
+
+    def test_a_checkout_git_cannot_list_is_refused(self):
+        with chart_checkout() as (root, host):
+            shutil.rmtree(root / ".git")
+            with self.assertRaisesRegex(runner.ReviewError, "list the files of charts/drydock .* failed"):
+                runner.check_chart_files(host)
+
+    def test_git_runs_with_the_safe_options(self):
+        host = SimpleNamespace(git=Path("/usr/bin/git"), go_env={"GOFLAGS": ""})
+        with patch.object(runner, "ROOT", Path("/checkout")), \
+                patch.object(runner, "run", return_value=result("")) as call:
+            runner.check_chart_files(host)
+        self.assertEqual(call.call_args.args[0], [
+            "/usr/bin/git", "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
+            "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", "/checkout",
+            "--work-tree=/checkout", "ls-files", "-o", "-z", "--", "charts/drydock",
+        ])
+        self.assertEqual(call.call_args.kwargs["env"], {"GOFLAGS": ""})
 
 
 class HostMachineryTest(unittest.TestCase):

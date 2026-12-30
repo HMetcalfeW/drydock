@@ -1,12 +1,13 @@
 # infra
 
-Two OpenTofu modules, not Terraform. A person running drydock uses them through `make` targets. A
-contributor changes them. CI checks both without an AWS account.
+Three OpenTofu modules, not Terraform. A person running drydock uses them through `make` targets. A
+contributor changes them. CI checks all three without an AWS account.
 
 | Module | Creates | Run it with |
 |---|---|---|
 | [`kind/`](kind) | The local kind cluster `drydock`. | `make up`, `make cluster`, `make down` |
 | [`aws/bedrock/`](aws/bedrock) | The AWS side of the `bedrock` profile, in your own AWS account. | `make aws-plan`, `make aws-up`, `make aws-plan-destroy`, `make aws-down` |
+| [`aws/eks/`](aws/eks) | An EKS cluster for drydock with its network, in your own AWS account. | `make eks-plan`, `make eks-up`, `make eks-plan-destroy`, `make eks-down` |
 
 ## kind
 
@@ -38,10 +39,28 @@ creates no IAM user and no access key. The inputs, the objects and the removal s
 - The four targets run the module as git tracks it at HEAD, so commit a module change before you run
   `make aws-plan`.
 
+## aws/eks
+
+One root module for a cluster that runs drydock on Amazon EKS: a network of its own, the cluster, one
+node for the system and nodes for the sandboxes, the EKS add-ons, and the two roles that an operator and
+a caller sign in with. It creates no IAM user and no access key. The cluster, its nodes, its NAT gateway
+and its disks cost money for as long as they exist.
+
+- `eks.tfvars.example` is the template for your private inputs, `eks.tfvars`.
+- `make eks-plan`, `make eks-up`, `make eks-plan-destroy` and `make eks-down` work like the four Bedrock
+  targets above, with the same guards. This module's inputs, state and saved plans are files of its own in
+  the same private directory, so neither module can apply the other's plan by mistake.
+- `hack/aws.sh eks output trust` and `hack/aws.sh eks output caller_trust` print those outputs of the state.
+- `make eks-setup` adds the default StorageClass to the cluster, and `make eks-scan` lists what a destroyed
+  cluster left behind. Neither runs OpenTofu.
+
+The whole path, with the IAM policies it needs, is in [`docs/eks.md`](../docs/eks.md). The module has not been
+applied to a real account.
+
 ## Checks
 
-`make lint` checks the formatting, validity and style of both modules. `hack/aws.sh lint` does the AWS
-module's part. `make test` runs the mocked tests of the AWS module with `hack/aws.sh test`. Neither
+`make lint` checks the formatting, validity and style of every module. `hack/aws.sh lint` does the AWS
+modules' part. `make test` runs the mocked tests of both AWS modules with `hack/aws.sh test`. Neither
 reaches AWS.
 
 ## Rules

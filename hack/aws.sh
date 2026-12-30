@@ -1,15 +1,20 @@
 #!/bin/bash -p
-# Runs the AWS module (infra/aws/bedrock) with OpenTofu, behind the guards of docs/aws-bootstrap.md.
+# Runs the AWS modules with OpenTofu, behind the guards of docs/aws-bootstrap.md: infra/aws/bedrock, or
+# infra/aws/eks (docs/eks.md) after the word eks.
 #
-#   hack/aws.sh plan          save a plan; prints it and its sha256, applies nothing
-#   hack/aws.sh up            apply the saved plan and only that (asks for that plan's sha256 on the terminal)
-#   hack/aws.sh plan-destroy  save a plan that destroys what the state lists; prints it and its sha256
-#   hack/aws.sh down          apply the saved destroy plan and only that (asks for that plan's sha256 on the terminal)
-#   hack/aws.sh lint   tofu fmt, validate and tflint; no AWS, no credentials
-#   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
+#   hack/aws.sh [eks] plan          save a plan; prints it and its sha256, applies nothing
+#   hack/aws.sh [eks] up            apply the saved plan and only that (asks for that plan's sha256 on the terminal)
+#   hack/aws.sh [eks] plan-destroy  save a plan that destroys what the state lists; prints it and its sha256
+#   hack/aws.sh [eks] down          apply the saved destroy plan and only that (asks for that plan's sha256 on the terminal)
+#   hack/aws.sh eks output trust|caller_trust   print that output of the EKS state on standard output
+#   hack/aws.sh lint   tofu fmt, validate and tflint on both modules; no AWS, no credentials
+#   hack/aws.sh test   the mocked tofu tests of both modules; no AWS, no credentials
 #
-# plan, plan-destroy, up and down need AWS_PROFILE. They keep AWS_PROFILE and AWS_REGION and drop every other
-# AWS_* variable, so the named profile decides the credentials. They run tofu by construction, not by
+# Each module has its own inputs, state directory, data directory and saved plans (select_module), so a plan
+# of one is never at a path the other applies.
+#
+# plan, plan-destroy, up, down and output need AWS_PROFILE. They keep AWS_PROFILE and AWS_REGION and drop every
+# other AWS_* variable, so the named profile decides the credentials. They run tofu by construction, not by
 # deny-list:
 # - the script re-executes itself once under env -i (clean_env) with an explicit list of variables, so
 #   neither CDPATH, DEVELOPER_DIR, SDKROOT, BASH_ENV, SHELLOPTS nor anything else of the caller's
@@ -31,9 +36,10 @@
 # user's git, AWS and OpenTofu config files and stale files in the private directory. It trusts the tracked
 # files of the checked-out commit and the settings of the named AWS profile; code already running as the
 # user is out of scope, since it already holds the AWS sign-in session (docs/aws-bootstrap.md).
-# The inputs (aws.tfvars), the state, the saved plan, the module copy and OpenTofu's data directory
-# live in the fixed directory <your home directory>/.config/drydock (XDG_CONFIG_HOME is ignored), never in
-# the repository; it and the tfvars file must be yours, not links, not writable by others. Refusals exit 2.
+# The inputs (aws.tfvars, eks.tfvars), the state, the saved plans, the module copy and OpenTofu's data
+# directory live in the fixed directory <your home directory>/.config/drydock (XDG_CONFIG_HOME is ignored),
+# never in the repository; it and the tfvars file must be yours, not links, not writable by others.
+# Refusals exit 2.
 # shellcheck disable=SC1091
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -44,15 +50,16 @@ unset _here
 # variable is dropped. Consent to apply or destroy is never an environment variable: up and down ask for the
 # plan's sha256 on the terminal (apply_saved).
 # lint and test keep nothing: they reach no account, so no AWS_* variable is passed to anything they start.
-case "${1:-}" in
-  plan | plan-destroy | up | down)
+_sub="${1:-}"
+[ "$_sub" != eks ] || _sub="${2:-}"
+case "$_sub" in
+  plan | plan-destroy | up | down | output)
     clean_env "AWS_PROFILE AWS_REGION HOME" "$@"
     ;;
   *) clean_env "" "$@" ;;
 esac
+unset _sub
 
-MODULE_REL=infra/aws/bedrock
-GUIDE="docs/aws-bootstrap.md"
 WORK_MODULE=""
 TOFU_SCRATCH=""
 TOFU_HOME=""
@@ -66,7 +73,35 @@ refuse() {
 
 usage() {
   log "usage: aws.sh plan|plan-destroy|up|down|lint|test"
+  log "       aws.sh eks plan|plan-destroy|up|down|output trust|caller_trust"
   exit 2
+}
+
+# select_module bedrock|eks sets everything that differs between the two modules; nothing else in this script
+# depends on which one it is. INPUTS, STATE_NAME, PLAN_NAME and DESTROY_NAME are names in the private
+# directory (the two plans are in the state directory), MAKE_PREFIX begins the module's make targets.
+select_module() {
+  case "$1" in
+    bedrock)
+      MODULE_REL=infra/aws/bedrock
+      GUIDE="docs/aws-bootstrap.md"
+      INPUTS=aws.tfvars
+      STATE_NAME=aws
+      PLAN_NAME=plan.tfplan
+      DESTROY_NAME=destroy.tfplan
+      MAKE_PREFIX=aws
+      ;;
+    eks)
+      MODULE_REL=infra/aws/eks
+      GUIDE="docs/eks.md"
+      INPUTS=eks.tfvars
+      STATE_NAME=eks
+      PLAN_NAME=eks-plan.tfplan
+      DESTROY_NAME=eks-destroy.tfplan
+      MAKE_PREFIX=eks
+      ;;
+    *) die "no module $1" ;;
+  esac
 }
 
 # Prints the physical path of directory DIR (symlinks resolved), or fails.
@@ -113,20 +148,21 @@ check_home() {
   fi
 }
 
-# Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, STATE_DIR, PLAN.
+# Guards for plan, up, down and output, in this order, before any tofu call. Sets PRIV, TFVARS, STATE_DIR,
+# PLAN, DESTROY_PLAN.
 guard_private() {
-  local mode="$1" resolved base
+  local mode="$1" resolved base other
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
   check_home
 
   # tofu runs with -chdir, so a relative path would mean one thing here and another there.
   # Every private path is absolute and physical (symlinks resolved) before it is checked or passed on.
   base="$USER_HOME/.config"
-  [ -d "$base/drydock" ] || refuse "$base/drydock is missing; create it and copy infra/aws/bedrock/aws.tfvars.example there as aws.tfvars (see $GUIDE)"
+  [ -d "$base/drydock" ] || refuse "$base/drydock is missing; create it and copy $MODULE_REL/$INPUTS.example there as $INPUTS (see $GUIDE)"
   PRIV="$(physical_dir "$base/drydock")" || refuse "cannot resolve $base/drydock"
   ! inside_repo "$PRIV" || refuse "$PRIV is inside the repository; the account ID and the state must stay outside it"
-  TFVARS="$PRIV/aws.tfvars"
-  [ -f "$TFVARS" ] || refuse "$TFVARS is missing; copy infra/aws/bedrock/aws.tfvars.example there and fill it in (see $GUIDE)"
+  TFVARS="$PRIV/$INPUTS"
+  [ -f "$TFVARS" ] || refuse "$TFVARS is missing; copy $MODULE_REL/$INPUTS.example there and fill it in (see $GUIDE)"
   resolved="$(physical_file "$TFVARS")" || refuse "cannot resolve $TFVARS"
   ! inside_repo "$resolved" || refuse "$TFVARS resolves to a path inside the repository"
   for resolved in "$base/drydock" "$TFVARS"; do
@@ -135,15 +171,23 @@ guard_private() {
     fi
   done
 
-  STATE_DIR="$PRIV/aws"
+  STATE_DIR="$PRIV/$STATE_NAME"
   if [ ! -e "$STATE_DIR" ]; then
     (umask 077 && mkdir -p "$STATE_DIR")
   fi
   STATE_DIR="$(physical_dir "$STATE_DIR")" || refuse "$STATE_DIR is not a directory"
   ! inside_repo "$STATE_DIR" || refuse "$STATE_DIR resolves to a path inside the repository"
+  # A link from one module's state directory or state file to the other's would plan one module against what
+  # the other made, so that a destroy plan of this one would remove the other.
+  for other in aws eks; do
+    [ "$other" != "$STATE_NAME" ] || continue
+    if [ "$STATE_DIR" -ef "$PRIV/$other" ] || [ "$STATE_DIR/terraform.tfstate" -ef "$PRIV/$other/terraform.tfstate" ]; then
+      refuse "$PRIV/$STATE_NAME and $PRIV/$other are the same state; each module keeps its own"
+    fi
+  done
   chmod 700 "$STATE_DIR"
-  PLAN="$STATE_DIR/plan.tfplan"
-  DESTROY_PLAN="$STATE_DIR/destroy.tfplan"
+  PLAN="$STATE_DIR/$PLAN_NAME"
+  DESTROY_PLAN="$STATE_DIR/$DESTROY_NAME"
 }
 
 # Fills TOFU_ENV, the whole environment tofu gets. Nothing else of the caller's environment reaches
@@ -287,11 +331,6 @@ materialise_module() {
   [ -f "$WORK_MODULE/.terraform.lock.hcl" ] || refuse "the module has no tracked .terraform.lock.hcl"
 }
 
-# git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
-git_plain() {
-  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" --work-tree="$ROOT" "$@"
-}
-
 # Copies the module as it is in the working tree, for lint and test: every file git lists as tracked or
 # as untracked and not ignored (ls-files runs no filter), byte for byte, so a modified module file or a
 # new test file is checked before it is committed. Ignored files (tfvars, .terraform/) are not copied.
@@ -343,7 +382,7 @@ cmd_plan() {
   [ -f "$PLAN" ] || die "tofu wrote no plan file at $PLAN"
   PLAN_SHA="$(sha256_of "$PLAN")"
   log "plan sha256: $PLAN_SHA"
-  log "after you approve it: AWS_PROFILE=$AWS_PROFILE make aws-up, and type $PLAN_SHA when it asks"
+  log "after you approve it: AWS_PROFILE=$AWS_PROFILE make $MAKE_PREFIX-up, and type $PLAN_SHA when it asks"
 }
 
 # Saves a plan that destroys what the state lists, to a file of its own: a destroy plan cannot be applied
@@ -356,7 +395,7 @@ cmd_plan_destroy() {
   [ -f "$DESTROY_PLAN" ] || die "tofu wrote no plan file at $DESTROY_PLAN"
   PLAN_SHA="$(sha256_of "$DESTROY_PLAN")"
   log "destroy plan sha256: $PLAN_SHA"
-  log "after you approve it: AWS_PROFILE=$AWS_PROFILE make aws-down, and type $PLAN_SHA when it asks"
+  log "after you approve it: AWS_PROFILE=$AWS_PROFILE make $MAKE_PREFIX-down, and type $PLAN_SHA when it asks"
 }
 
 refuse_digest() {
@@ -398,16 +437,28 @@ apply_saved() {
 
 cmd_up() {
   guard_private up
-  apply_saved "$PLAN" aws-plan "changes the AWS account"
+  apply_saved "$PLAN" "$MAKE_PREFIX-plan" "changes the AWS account"
 }
 
 cmd_down() {
   guard_private down
-  apply_saved "$DESTROY_PLAN" aws-plan-destroy "removes the module's objects from the AWS account"
+  apply_saved "$DESTROY_PLAN" "$MAKE_PREFIX-plan-destroy" "removes the module's objects from the AWS account"
+}
+
+# cmd_output NAME prints one output of the module's state on standard output and writes no file of its own.
+# The caller redirects it into a file, so what init prints goes to standard error.
+cmd_output() {
+  guard_private output
+  init_private >&2
+  # On a state with no outputs, before the first up and after down, -raw prints a warning on standard output
+  # and exits 0, which a redirect would save as the value. -json fails there.
+  run_tofu -chdir="$WORK_MODULE" output -json "$1" >/dev/null ||
+    refuse "no output $1 to print: run make $MAKE_PREFIX-plan and make $MAKE_PREFIX-up first"
+  run_tofu -chdir="$WORK_MODULE" output -raw "$1"
 }
 
 # lint and test touch no account, and no credential is reachable: HOME is a fresh empty directory, the
-# AWS config and credentials files are /dev/null, and no AWS_* variable passes. They run the module as
+# AWS config and credentials files are /dev/null, and no AWS_* variable passes. They run each module as
 # it is in the working tree (copy_working_module), with the verified tofu, so a provider block in a
 # module or test file, tracked or not, finds no credentials.
 init_offline() {
@@ -417,29 +468,58 @@ init_offline() {
   tofu_env "$TOFU_HOME" "$data_dir"
   TOFU_ENV+=("AWS_CONFIG_FILE=/dev/null" "TF_PLUGIN_CACHE_DIR=$ROOT/.cache/tofu-plugins")
   provision_tofu "$ROOT/.cache" "$ROOT/.cache"
-  copy_working_module "$ROOT/.cache"
   rm -f "$data_dir/environment"
+}
+
+# Copies the selected module, after removing the copy of the one before it, and initialises OpenTofu there.
+init_module_offline() {
+  [ -z "$WORK_MODULE" ] || rm -rf "$WORK_MODULE"
+  copy_working_module "$ROOT/.cache"
+  log "$MODULE_REL"
   run_tofu -chdir="$WORK_MODULE" init -backend=false -input=false -lockfile=readonly
 }
 
 cmd_lint() {
-  local tflint
+  local tflint module
   tflint="$(trusted_tool tflint)"
   trusted_tool tflint-ruleset-aws >/dev/null
   init_offline
-  run_tofu -chdir="$WORK_MODULE" fmt -check -recursive
-  run_tofu -chdir="$WORK_MODULE" validate
-  # The tag rule reports at notice level, which tflint does not fail on by default.
-  env -i "PATH=$PATH" "HOME=$TOFU_HOME" "AWS_CONFIG_FILE=/dev/null" "AWS_SHARED_CREDENTIALS_FILE=/dev/null" \
-    "TFLINT_PLUGIN_DIR=$ROOT/.bin" "$tflint" --config="$WORK_MODULE/.tflint.hcl" --chdir="$WORK_MODULE" --minimum-failure-severity=notice
+  for module in bedrock eks; do
+    select_module "$module"
+    init_module_offline
+    run_tofu -chdir="$WORK_MODULE" fmt -check -recursive
+    run_tofu -chdir="$WORK_MODULE" validate
+    # The tag rule reports at notice level, which tflint does not fail on by default.
+    env -i "PATH=$PATH" "HOME=$TOFU_HOME" "AWS_CONFIG_FILE=/dev/null" "AWS_SHARED_CREDENTIALS_FILE=/dev/null" \
+      "TFLINT_PLUGIN_DIR=$ROOT/.bin" "$tflint" --config="$WORK_MODULE/.tflint.hcl" --chdir="$WORK_MODULE" --minimum-failure-severity=notice
+  done
 }
 
 cmd_test() {
+  local module
   init_offline
-  run_tofu -chdir="$WORK_MODULE" test "-var-file=$WORK_MODULE/aws.tfvars.example"
+  for module in bedrock eks; do
+    select_module "$module"
+    init_module_offline
+    run_tofu -chdir="$WORK_MODULE" test "-var-file=$WORK_MODULE/$INPUTS.example"
+  done
 }
 
-[ "$#" -eq 1 ] || usage
+# The arguments are [eks] plan|plan-destroy|up|down, eks output trust|caller_trust, or lint|test.
+if [ "${1:-}" = eks ]; then
+  shift
+  case "$#:${1:-}:${2:-}" in
+    1:plan: | 1:plan-destroy: | 1:up: | 1:down: | 2:output:trust | 2:output:caller_trust) ;;
+    *) usage ;;
+  esac
+  select_module eks
+else
+  case "$#:${1:-}" in
+    1:plan | 1:plan-destroy | 1:up | 1:down | 1:lint | 1:test) ;;
+    *) usage ;;
+  esac
+  select_module bedrock
+fi
 # git must read this repository only: clean_env left no GIT_* variable from the caller, and set
 # GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL, so no configuration file is read either.
 for _tool in git curl unzip; do
@@ -450,7 +530,7 @@ case "$1" in
   plan-destroy) cmd_plan_destroy ;;
   up) cmd_up ;;
   down) cmd_down ;;
+  output) cmd_output "$2" ;;
   lint) cmd_lint ;;
   test) cmd_test ;;
-  *) usage ;;
 esac
