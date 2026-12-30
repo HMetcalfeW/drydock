@@ -131,11 +131,9 @@ agents:
   schema.
 - Start from the prompt in `charts/drydock/personas/build.yaml`. There is a patch only if the agent runs
   `drydock-patch`, and the prompt is what asks for that.
-- **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** The gateway
-  names each run on a repository or an uploaded folder after the agent and its harness. After a switch, it may no
-  longer list the agent's earlier runs under that agent, continue them or find them with `find_invocation`, and an
-  old receipt can start a second run. [`list_runs`](orchestrator.md#list-your-runs) still lists them until their
-  sessions expire.
+- **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** You can lose
+  track of the runs that it started before, and an old receipt can start a second run
+  ([Earlier runs after a switch](#earlier-runs-after-a-switch)).
 
 ## Run one
 
@@ -360,6 +358,20 @@ Delete each with:
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent delete agents.api.kagent.dev <name>
 ```
 
+## Earlier runs after a switch
+
+The gateway ties a run on a repository or an uploaded folder to the harness of its agent. When an agent that stays
+in the release becomes a build agent, or stops being one, this can happen to the runs that it started before:
+
+- `list_sessions` no longer lists them for the agent.
+- A new message in the session of one is refused with `permission_denied`, and nothing is sent.
+- `find_invocation` answers `outcome_unknown`, although the run exists.
+- An old receipt starts a second run instead of returning the first. Look in `list_runs` before you send one again.
+
+Until the session of a run expires, `list_tasks` and `get_task` with its `session_id` still read its results.
+[`list_runs`](orchestrator.md#list-your-runs) still lists it among your newest runs, perhaps under its `dd-run-`
+name.
+
 ## Errors
 
 From `make build-image` and `make profile`:
@@ -382,7 +394,7 @@ From the gateway:
 | `no agent takes this request: a build agent needs a workspace …` | you named no agent and only build agents are left: pass `workspace` with a public repository and a commit |
 | `this agent takes no effort; leave effort out` | remove `effort` |
 | `permission_denied` for a build agent that is declared, after an upgrade | the gateway's image is old. Run `make orchestration` |
-| `permission_denied` when you continue a session | the build agent was [switched off or changed](#turn-it-off). Nothing was sent. Read the results with `list_tasks` and `get_task` |
+| `permission_denied` when you continue a session | the build agent was [switched off](#turn-it-off), or the agent has [become a build agent or stopped being one](#earlier-runs-after-a-switch). Nothing was sent. Read the results with `list_tasks` and `get_task` |
 | `workspace_preparing` | not ready yet, nothing was sent. Repeat the identical call |
 | `workspace_failed` | it never became ready. The commit may not be pushed, the repository may not be public, the worker may be full, or the image could not be pulled (if the registry's address changed, build and apply again). A person decides |
 | `outcome_unknown` | the worker may be full, or the reply was lost. Call `find_invocation`. Do not send again |
