@@ -1,0 +1,66 @@
+# Two cluster-wide admission policies. Kubernetes 1.37.4 fixes CVE-2026-126533 and CVE-2026-124275.
+# The text below is the Kubernetes project's own for CVE-2026-126533 (kubernetes/kubernetes issue
+# 144790, as corrected on 2026-12-10); only the names differ, and both bindings deny. Both fail closed.
+#
+# drydock-ownerreference-names: refuses a create or update of any object, in any namespace, whose
+# ownerReferences name is not a valid object name (it holds '/' or '%', or is '.' or '..').
+# drydock-garbage-collector-no-proxy: refuses a connection to a pods, services or nodes proxy
+# subresource by the garbage collector's ServiceAccount or by kube-controller-manager.
+#
+# The API server applies no admission policy to policies or bindings, so a binding can always be deleted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-ownerreference-names
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   ["*"]
+      apiVersions: ["*"]
+      operations:  ["CREATE", "UPDATE"]
+      resources:   ["*/*"]
+  validations:
+  - expression: >-
+      !has(object.metadata) || !has(object.metadata.ownerReferences) ||
+      object.metadata.ownerReferences.all(o,
+        !o.name.contains('/') && !o.name.contains('%') &&
+        o.name != '.' && o.name != '..')
+    message: "ownerReferences[].name must be a valid object name (no '/', '%', '.', '..')"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-ownerreference-names
+spec:
+  policyName: drydock-ownerreference-names
+  validationActions: ["Deny"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-garbage-collector-no-proxy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   [""]
+      apiVersions: ["v1"]
+      operations:  ["CONNECT"]
+      resources:   ["pods/proxy", "services/proxy", "nodes/proxy"]
+  matchConditions:
+  - name: garbage-collector
+    expression: >-
+      request.userInfo.username == 'system:serviceaccount:kube-system:generic-garbage-collector' ||
+      request.userInfo.username == 'system:kube-controller-manager'
+  validations:
+  - expression: "false"
+    message: "the garbage collector does not use proxy subresources"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-garbage-collector-no-proxy
+spec:
+  policyName: drydock-garbage-collector-no-proxy
+  validationActions: ["Deny"]
