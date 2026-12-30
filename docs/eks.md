@@ -626,6 +626,19 @@ EKS moves a cluster up one minor version at a time. Set `kubernetes_version` in 
 run `make eks-plan`. The plan must say that the cluster and both node groups are updated in place, not replaced. Then
 run `make eks-up`: it upgrades the control plane first and then replaces the nodes, so a run in progress fails.
 
+Until you want the next version, keep `kubernetes_version` set to the one the cluster has:
+
+- **Do not leave it unset.** It then follows drydock's default, which a newer drydock can raise. A plan that you make
+  for another reason, such as a new address, would then upgrade Kubernetes and replace the nodes too.
+- **EKS can upgrade the cluster by itself.** The module chooses standard support, which ends 14 months after EKS
+  releases a version. EKS then upgrades the control plane and leaves the nodes as they are. Your next plan would take
+  the control plane back, from 1.38 to 1.37 for example. Do not apply that plan. Set `kubernetes_version` to the
+  version the cluster has now, and plan again: that plan updates the two node groups and not the cluster.
+- **Do not lower it to undo an upgrade.** EKS can go back one version within 7 days, but the nodes must go first, and
+  the module changes the control plane first. Follow AWS's
+  [Roll back a cluster](https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html), and then set
+  `kubernetes_version` to the version the cluster has.
+
 Two things stay as they were made until you update them. Do both as an administrator of the account, because the
 provisioner policy cannot list the versions to choose from:
 
