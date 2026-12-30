@@ -480,7 +480,7 @@ follow-up with its `session_id` also works while its Agent exists. There are thr
 
 - **A [listed private repository](private-repos.md) whose entry has since been removed or changed.**
   `list_sessions` does not list the run and a follow-up is refused, while the reads by ID still work. `list_runs`
-  still lists the run, under its `dd-run-` name and without `workspace`. A new run on such a repository is refused.
+  still lists the run, under its `dd-run-` name and without `workspace`.
 - **An agent that has since become a build agent, or stopped being one.** `list_sessions` may not list its runs on
   a repository or an uploaded folder, a follow-up may be refused, and `find_invocation` may answer
   `outcome_unknown` although the run exists. `list_runs` and the reads by ID still work
