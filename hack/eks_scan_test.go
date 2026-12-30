@@ -474,7 +474,7 @@ func TestEKSScanRefuses(t *testing.T) {
 		return func(t *testing.T, f *fixture) { t.Helper(); f.eksTfvars(t, content) }
 	}
 	configDir := func(f *fixture) string { return filepath.Join(f.home, ".config", "drydock") }
-	const blockText = "eks.tfvars holds a /* comment or a << string, which this script does not read"
+	const blockText = "eks.tfvars holds a /* comment, a << string, a { or a byte order mark, which this script does not read"
 	chmod := func(rel string, mode os.FileMode) func(t *testing.T, f *fixture) {
 		return func(t *testing.T, f *fixture) {
 			t.Helper()
@@ -524,9 +524,11 @@ func TestEKSScanRefuses(t *testing.T) {
 		{name: "a cluster name that is short", setup: tfvars(account + region + "cluster_name = \"ab\"\n"), want: "cluster_name"},
 		{name: "a cluster name without quotes", setup: tfvars(account + region + "cluster_name = other-eks\n"), want: "cluster_name"},
 		{name: "two cluster names", setup: tfvars(account + region + "cluster_name = \"one-eks\"\ncluster_name = \"two-eks\"\n"), want: "cluster_name"},
-		// tofu reads a name in the first and none in the others; a reader of lines sees the opposite.
+		// tofu reads a name in the first two and none in the others; a reader of lines sees the opposite.
+		{name: "a cluster name after a byte order mark", setup: tfvars("\ufeffcluster_name = \"real-eks\"\n" + account + region), want: blockText},
 		{name: "a cluster name after a block comment", setup: tfvars(account + region + "/**/ cluster_name = \"real-eks\"\n"), want: blockText},
 		{name: "a cluster name in a block comment", setup: tfvars(account + region + "/*\ncluster_name = \"old-eks\"\n*/\n"), want: blockText},
+		{name: "a cluster name in an object", setup: tfvars(account + region + "extra = {\ncluster_name = \"old-eks\"\n}\n"), want: blockText},
 		{name: "a cluster name in a heredoc", setup: tfvars(account + region + "note = <<EOT\ncluster_name = \"old-eks\"\nEOT\n"), want: blockText},
 	}
 	for _, service := range []string{"sts", "ec2", "eks", "logs", "iam", "resourcegroupstaggingapi", "autoscaling"} {
