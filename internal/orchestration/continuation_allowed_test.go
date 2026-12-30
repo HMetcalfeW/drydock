@@ -1,8 +1,10 @@
 package orchestration
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const notOfferedRefusal = "this session's agent is no longer offered by the gateway; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"
+const (
+	notOfferedRefusal = "this session's agent is no longer offered by the gateway; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"
+	changedRefusal    = "this session's per-request agent is no longer as the gateway made it for you; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"
+)
+
+// fingerprintA is caller A's fingerprint.
+var fingerprintA = principalFingerprint("https://"+testHost, makeTestIdentity(testSubject, testTokenA+"-uid"))
+
+// testOwnRun is the Agent of seedRunSession: caller A's run of sample on testRepoURL at testRepoCommit.
+var testOwnRun = ownRunName("sample", testRepoURL)
+
+// ownRunName is the name that the gateway gives caller A's run of template on url at testRepoCommit.
+func ownRunName(template, url string) string {
+	return runAgentName(fingerprintA, template, url, testRepoCommit)
+}
+
+// sessionOn moves session sess-run to the Agent name.
+func (e *wsEnv) sessionOn(name string) {
+	e.ctrl.reads.mu.Lock()
+	defer e.ctrl.reads.mu.Unlock()
+	e.ctrl.reads.sessions[0].agent = agentNamespace + "/" + name
+}
 
 // followUps makes the three calls that continue session sess-run. It prepares a receipt, runs change, then
 // calls prepare_invoke again, the asynchronous send with the first receipt and the synchronous send.
@@ -39,10 +62,17 @@ func (e *wsEnv) reachedSynchronousInvoke() bool {
 	return slices.Contains(e.ctrl.reads.toolNames, "invoke_agent")
 }
 
-// putRun replaces the Agent of session sess-run.
-func (e *wsEnv) putRun(template, url, secret string) {
-	e.kube.put(testRunName, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
-		spec: thinSpec(template, url, testRepoCommit, secret)})
+// putRun moves session sess-run to caller A's run of template on url and puts that Agent, whose name it
+// returns.
+func (e *wsEnv) putRun(template, url, secret string) string {
+	name := ownRunName(template, url)
+	e.sessionOn(name)
+	e.putAgent(name, thinSpec(template, url, testRepoCommit, secret))
+	return name
+}
+
+func (e *wsEnv) putAgent(name string, spec any) {
+	e.kube.put(name, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true, spec: spec})
 }
 
 // A session on a per-request Agent takes another message only while the gateway offers the agent it runs.
@@ -66,7 +96,7 @@ func TestContinuationOfferedAgents(t *testing.T) {
 			t.Parallel()
 			e := newWSEnv(t)
 			e.seedRunSession(false)
-			e.putRun(tc.template, testRepoURL, "")
+			run := e.putRun(tc.template, testRepoURL, "")
 
 			names, results := e.followUps(func() { tc.change(e) })
 
@@ -77,7 +107,7 @@ func TestContinuationOfferedAgents(t *testing.T) {
 				for i, res := range results[:2] {
 					assert.False(t, res.IsError, "%s: %+v", names[i], res)
 				}
-				assert.Equal(t, []string{agentPathPrefix + testRunName}, paths)
+				assert.Equal(t, []string{agentPathPrefix + run}, paths)
 				return
 			}
 			for i, res := range results {
@@ -90,6 +120,138 @@ func TestContinuationOfferedAgents(t *testing.T) {
 	}
 }
 
+// A run Agent takes another message only while it is exactly what the gateway made for this caller: the thin
+// shape, under the name that follows from the caller, the template, the repository and the commit. Every case
+// runs an offered agent.
+func TestContinuationRunAgentAsMade(t *testing.T) {
+	t.Parallel()
+	public := func() agentSpec { return thinSpec("sample", testRepoURL, testRepoCommit, "") }
+	private := func() agentSpec { return thinSpec("sample", testPrivateURL, testRepoCommit, testRefName) }
+	// credential is the private run's spec with its credentialRef written as ref.
+	credential := func(ref string) any {
+		spec := strings.Replace(mustJSON(t, private()), `{"name":"`+testRefName+`","key":"authorization"}`, ref, 1)
+		require.Contains(t, spec, ref)
+		return json.RawMessage(spec)
+	}
+	edit := func(change func(*agentSpec)) any {
+		spec := public()
+		change(&spec)
+		return spec
+	}
+	for _, tc := range []struct {
+		name string
+		// url is the repository of the run that the gateway made, and spec what its Agent holds now.
+		url  string
+		spec any
+	}{
+		{"another harness", testRepoURL, edit(func(s *agentSpec) { s.HarnessRef.Name = "claude-default" })},
+		{"no workspace", testRepoURL, edit(func(s *agentSpec) { s.Workspace = nil })},
+		{"no repository", testRepoURL, edit(func(s *agentSpec) { s.Workspace.Repositories = []repoSpec{} })},
+		{"two repositories", testRepoURL, edit(func(s *agentSpec) {
+			s.Workspace.Repositories = append(s.Workspace.Repositories, s.Workspace.Repositories[0])
+		})},
+		{"another repository", testRepoURL, thinSpec("sample", "https://github.com/other/repo", testRepoCommit, "")},
+		{"another commit", testRepoURL, thinSpec("sample", testRepoURL, strings.Repeat("c", 40), "")},
+		{"the template of another offered agent", testRepoURL, thinSpec("review", testRepoURL, testRepoCommit, "")},
+		{"another effort level", testRepoURL, thinSpec("sample.xhigh", testRepoURL, testRepoCommit, "")},
+		{"another credential key", testPrivateURL, credential(`{"name":"` + testRefName + `","key":"other"}`)},
+		{"an optional credential", testPrivateURL, credential(`{"name":"` + testRefName + `","key":"authorization","optional":true}`)},
+		{"a credential with an empty name", testPrivateURL, credential(`{"name":"","key":"authorization"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, privateRepositories)
+			e.seedRunSession(false)
+			run := ownRunName("sample", tc.url)
+			e.sessionOn(run)
+			e.putAgent(run, tc.spec)
+
+			e.assertChanged(run)
+		})
+	}
+	// The spec is the thin shape, under a name that another caller, or nobody, would have been given.
+	for _, tc := range []struct{ name, run string }{
+		{"the name of another caller's run", runAgentName(testFingerprint, "sample", testRepoURL, testRepoCommit)},
+		{"a name that follows from nothing", "dd-run-ffffffffffffffffffff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t)
+			e.seedRunSession(false)
+			e.sessionOn(tc.run)
+			e.putAgent(tc.run, public())
+
+			e.assertChanged(tc.run)
+		})
+	}
+}
+
+// assertChanged expects present, prepare_invoke and both sends to refuse session sess-run, on the Agent run, as
+// changed, with nothing sent or written. The asynchronous send has a receipt that names that Agent.
+func (e *wsEnv) assertChanged(run string) {
+	e.t.Helper()
+	got, err := e.edge.runs.present(e.t.Context(), run, fingerprintA, e.edge.agents)
+	require.NoError(e.t, err)
+	assert.Equal(e.t, failChanged, got, "present")
+
+	const message = "and the tests?"
+	messageID, _, _, _, err := mintAsyncMessageID(wsNow, e.edge.publicOrigin, makeTestIdentity(testSubject, testTokenA+"-uid"),
+		agentRef{agentNamespace, run}, sessionScope("sess-run"), message)
+	require.NoError(e.t, err)
+	s := e.session(testTokenA)
+	args := map[string]any{"session_id": "sess-run", "message": message}
+	for name, res := range map[string]*mcp.CallToolResult{
+		"prepare":           e.call(s, "prepare_invoke", args),
+		"asynchronous send": e.call(s, "invoke_agent", map[string]any{"session_id": "sess-run", "message": message, "message_id": messageID, "return_immediately": true}),
+		"synchronous send":  e.call(s, "invoke_agent", args),
+	} {
+		assertFailure(e.t, res, "internal")
+		assert.Equal(e.t, changedRefusal, resultText(e.t, res), name)
+	}
+	_, paths := e.sent()
+	assert.Empty(e.t, paths)
+	assert.False(e.t, e.reachedSynchronousInvoke())
+	e.assertNothingSentOrWritten()
+}
+
+// A run Agent as the gateway made it for this caller takes another message.
+func TestContinuationRunAgentAsMadeSends(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		template string
+		url      string
+		secret   string
+	}{
+		{"a public repository", "sample", testRepoURL, ""},
+		{"a run at an effort level that is not listed", "sample.xhigh", testRepoURL, ""},
+		{"a listed private repository", "sample", testPrivateURL, testRefName},
+		{"a run made before its repository was listed", "sample", testPrivateURL, ""},
+		{"a folder snapshot", "sample", snapshotURLPrefix + fingerprintA + "/" + testRepoCommit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, privateRepositories)
+			e.seedRunSession(false)
+			run := e.putRun(tc.template, tc.url, tc.secret)
+
+			got, err := e.edge.runs.present(t.Context(), run, fingerprintA, e.edge.agents)
+			require.NoError(t, err)
+			assert.Nil(t, got)
+
+			names, results := e.followUps(func() {})
+
+			for i, res := range results[:2] {
+				assert.False(t, res.IsError, "%s: %+v", names[i], res)
+			}
+			assert.True(t, e.reachedSynchronousInvoke(), "the synchronous send reaches the controller")
+			_, paths := e.sent()
+			assert.Equal(t, []string{agentPathPrefix + run}, paths)
+			assert.Zero(t, e.writes())
+		})
+	}
+}
+
 // The refusals a session had before come first, whether or not its agent is offered.
 func TestContinuationEarlierRefusalsComeFirst(t *testing.T) {
 	t.Parallel()
@@ -97,20 +259,27 @@ func TestContinuationEarlierRefusalsComeFirst(t *testing.T) {
 		name   string
 		url    string
 		secret string
-		change func(*wsEnv)
+		change func(e *wsEnv, run string)
 		want   *workspaceFailure
 	}{
-		{"the Agent is gone", testRepoURL, "", func(e *wsEnv) { e.kube.drop(testRunName) }, failGone},
-		{"the private repository is delisted", testPrivateURL, testRefName, func(e *wsEnv) { e.edge.runs.private = nil }, failDelisted},
+		{"the Agent is gone", testRepoURL, "", func(e *wsEnv, run string) { e.kube.drop(run) }, failGone},
+		{"the private repository is delisted", testPrivateURL, testRefName, func(e *wsEnv, _ string) { e.edge.runs.private = nil }, failDelisted},
+		{"the Agent was changed and the repository delisted", testPrivateURL, testRefName, func(e *wsEnv, run string) {
+			e.putAgent(run, thinSpec("sample", testPrivateURL, strings.Repeat("c", 40), testRefName))
+			e.edge.runs.private = nil
+		}, failChanged},
+		{"the Agent was changed", testRepoURL, "", func(e *wsEnv, run string) {
+			e.putAgent(run, thinSpec("sample", testRepoURL, strings.Repeat("c", 40), ""))
+		}, failChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newWSEnv(t, privateRepositories)
 			e.seedRunSession(false)
-			e.putRun("sample", tc.url, tc.secret)
+			run := e.putRun("sample", tc.url, tc.secret)
 
 			names, results := e.followUps(func() {
-				tc.change(e)
+				tc.change(e, run)
 				delete(e.edge.agents, "sample")
 			})
 
@@ -129,7 +298,6 @@ func TestContinuationEarlierRefusalsComeFirst(t *testing.T) {
 // its agent is offered. Its session is still read.
 func TestContinuationChangedRunAgent(t *testing.T) {
 	t.Parallel()
-	const refusal = "this session's per-request agent was changed after the gateway made it; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"
 	logger, logs := captureLogger()
 	e := newWSEnv(t, func(c *Config) { c.Logger = logger })
 	e.seedRunSession(true)
@@ -137,13 +305,12 @@ func TestContinuationChangedRunAgent(t *testing.T) {
 		items: []map[string]any{findUserItem(0, "m-1", "task-run", "sess-run", wsMessage), findAgentItem(1, "a")}})
 
 	names, results := e.followUps(func() {
-		e.kube.put(testRunName, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
-			spec: withUnknownKey(t, thinSpec("sample", testRepoURL, testRepoCommit, ""))})
+		e.putAgent(testOwnRun, withUnknownKey(t, thinSpec("sample", testRepoURL, testRepoCommit, "")))
 	})
 
 	for i, res := range results {
 		assertFailure(t, res, "internal")
-		assert.Equal(t, refusal, resultText(t, res), names[i])
+		assert.Equal(t, changedRefusal, resultText(t, res), names[i])
 	}
 	_, paths := e.sent()
 	assert.Empty(t, paths)

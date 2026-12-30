@@ -106,8 +106,7 @@ func ownedRun(a agentState, private map[string]string, fingerprint string) (defi
 		// An Agent created without a credential stays as it was, also when its repository is listed now.
 		secret = private[repo.URL]
 	}
-	ok = (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, secret) &&
-		a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref)
+	ok = (!chosen || effortLevel.MatchString(level)) && a.asMade(fingerprint, secret)
 	return definition, level, ok
 }
 

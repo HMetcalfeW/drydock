@@ -433,10 +433,12 @@ are not logged: a tool error with `not_found`, `permission_denied`, `invalid_arg
 (except in the reconciliation scan of `find_invocation`), and a JSON-RPC error of the ownership check that says
 not found, not yours or not a usable ID. A JSON-RPC error that the gateway relays to an A2A caller is not logged
 either, because the caller receives it. An A2A caller gets the controller's error object as it is, because the
-gateway passes that protocol's reply through. A model reads an MCP tool result, so that one holds the gateway's
-own text and at most an error code that the gateway knows. The exception is the task's item count, which the
-refusal of a `from_item` past the last item takes from the controller's text. The sweep's own lines carry the
-same `class` and `status`.
+gateway passes that protocol's reply through. A model reads an MCP tool result, so when a call is refused or
+fails, that result holds the gateway's own text and at most an error code that the gateway knows. There are two
+exceptions, both taken from the controller's reply: the refusal of a `from_item` past the last item names the
+task's item count, and an `invoke_agent` call whose task failed, was rejected or needs authentication gives the
+session, context and task IDs with that state. A successful read returns the controller's content. The sweep's
+own lines carry the same `class` and `status`.
 
 ### Run an agent on one repository (`workspace`)
 
@@ -1026,7 +1028,7 @@ cluster's own message.
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
 | `permission_denied` | you continue a session of a repository or folder run whose agent the gateway no longer offers | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
-| `internal` | you continue a session of a repository or folder run whose per-request Agent was changed after the gateway made it | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Tell the operator |
+| `internal` | you continue a session of a repository or folder run whose per-request Agent is no longer as the gateway made it for you | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Tell the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
 | `internal` | an Agent exists under that name with a different spec, for example after the operator changed [the Secret of a listed repository](private-repos.md#rotate-or-revoke), or listed a repository that was public | Nothing was sent | tell the operator. The gateway does not reuse it |
@@ -1040,8 +1042,9 @@ never retries a create in the background and never mints a message ID outside `p
 
 Continuing a per-request session (`session_id` in `prepare_invoke` or `invoke_agent`) first checks that the
 Agent still exists, and answers `workspace_gone` if it does not. An Agent that is being deleted counts as
-gone for a continuation. A filter with no Kubernetes client treats every such session as gone. An Agent whose
-spec holds something that the gateway does not write, because it was changed, answers `internal`. For a run on a
+gone for a continuation. A filter with no Kubernetes client treats every such session as gone. An Agent that is
+not exactly what the gateway wrote for you answers `internal`: its spec was changed, or its name no longer follows
+from your identity, the gateway's public hostname, the agent it runs, the repository and the commit. For a run on a
 private repository, the operator must also still list it with the same Secret name, or the answer is
 `permission_denied`. The gateway must also still offer the run's agent, or the answer is `permission_denied`.
 Reads (`list_tasks`, `get_task`) keep working after each of these refusals, until the session expires.

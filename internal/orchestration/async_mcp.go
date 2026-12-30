@@ -1357,16 +1357,21 @@ func (h *filter) ensureRun(ctx context.Context, id Identity, definition, message
 }
 
 // continuationGone refuses a send that continues a per-request session whose Agent is gone (or that a filter
-// with no Kubernetes client cannot confirm) or was changed, whose private repository is no longer listed as it
-// was, or whose agent is no longer offered. A changed Agent is logged, as for a new run. Reads never come here.
+// with no Kubernetes client cannot confirm) or is not as the gateway made it for this caller, whose private
+// repository is no longer listed as it was, or whose agent is no longer offered. A changed Agent is logged, as
+// for a new run. Reads never come here.
 func (h *filter) continuationGone(ctx context.Context, ref agentRef) (*mcp.CallToolResult, error) {
 	if !isRunRef(ref) {
 		return nil, nil
 	}
 	refused := failGone
 	if h.runs != nil {
+		id, ok := callerIdentity(ctx)
+		if !ok {
+			return nil, errBackend
+		}
 		var err error
-		if refused, err = h.runs.present(ctx, ref.Name, h.agents); err != nil {
+		if refused, err = h.runs.present(ctx, ref.Name, principalFingerprint(h.publicOrigin, id), h.agents); err != nil {
 			h.logCallError(ctx, "continuationGone", "agent_present", err)
 			return nil, errBackend
 		}

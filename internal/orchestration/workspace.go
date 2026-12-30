@@ -138,6 +138,26 @@ func runAgentName(fingerprint, definition, url, commit string) string {
 	return runNamePrefix + hex.EncodeToString(sum[:])[:20]
 }
 
+// asMade reports whether s is exactly the Agent that the gateway makes for the caller with this fingerprint from
+// s's own template, repository and commit, with the credential Secret named secret ("" for none): its spec is
+// the thin shape and its name recomputes.
+func (s agentState) asMade(fingerprint, secret string) bool {
+	if s.Spec.Workspace == nil || len(s.Spec.Workspace.Repositories) != 1 {
+		return false
+	}
+	repo, template := s.Spec.Workspace.Repositories[0], s.Spec.Template.Ref.Name
+	return s.matches(template, repo.URL, repo.Ref, secret) && s.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref)
+}
+
+// credentialName is the Secret that the Agent's one repository names, or "".
+func (s agentState) credentialName() string {
+	ws := s.Spec.Workspace
+	if ws == nil || len(ws.Repositories) != 1 || ws.Repositories[0].CredentialRef == nil {
+		return ""
+	}
+	return ws.Repositories[0].CredentialRef.Name
+}
+
 // workspaceScope is the bind scope of a workspace request, beside "fresh" and "session:<id>".
 func workspaceScope(in workspaceInput, d Definition) string {
 	return strings.Join([]string{"workspace", in.URL, in.Commit, d.Model, d.Provider}, "\x00")
@@ -158,7 +178,7 @@ var (
 	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 	failDelisted      = &workspaceFailure{"permission_denied", "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
-	failChanged       = &workspaceFailure{"internal", "this session's per-request agent was changed after the gateway made it; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"}
+	failChanged       = &workspaceFailure{"internal", "this session's per-request agent is no longer as the gateway made it for you; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"}
 	failNotOffered    = &workspaceFailure{"permission_denied", "this session's agent is no longer offered by the gateway; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 )
 
@@ -253,9 +273,10 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 }
 
 // present reads the per-request Agent for a continuation of its session. The failure says why nothing may be
-// sent: the Agent is gone, its spec is not the thin shape, its credential is not the one the operator's list
-// gives now, or the agent it runs is not in agents, those the gateway offers now.
-func (r *runs) present(ctx context.Context, name string, agents map[string]bool) (*workspaceFailure, error) {
+// sent: the Agent is gone, it is not as the gateway made it for the caller with this fingerprint, its credential
+// is not the one the operator's list gives now, or the agent it runs is not in agents, those the gateway offers
+// now.
+func (r *runs) present(ctx context.Context, name, fingerprint string, agents map[string]bool) (*workspaceFailure, error) {
 	cur, err := r.api.get(ctx, name)
 	switch {
 	case errors.Is(err, errAgentNotFound):
@@ -264,7 +285,7 @@ func (r *runs) present(ctx context.Context, name string, agents map[string]bool)
 		return nil, err
 	case cur.Deleting:
 		return failGone, nil
-	case !cur.Thin:
+	case !cur.asMade(fingerprint, cur.credentialName()):
 		return failChanged, nil
 	case !cur.credentialCurrent(r.private):
 		return failDelisted, nil
