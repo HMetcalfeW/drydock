@@ -215,6 +215,7 @@ func TestPatch_OnlyTheShellToolsResults(t *testing.T) {
 		{"a block of a result that is not text", artifact(bash([]object{{"type": "thinking", "text": second}}))},
 		{"data that is not a call", artifact(part("function_response", second))},
 		{"the user's message", message("ROLE_USER", object{"text": second})},
+		{"a shell result in the user's message", message("ROLE_USER", bash(second))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -228,6 +229,12 @@ func TestPatch_OnlyTheShellToolsResults(t *testing.T) {
 		got, err := read(t, answer(0, false, message("ROLE_AGENT", bash(block))))
 		require.NoError(t, err)
 		assert.Equal(t, diff, string(got))
+	})
+	t.Run("only the user's message holds a shell result", func(t *testing.T) {
+		t.Parallel()
+		got, err := read(t, answer(0, false, message("ROLE_USER", bash(block))))
+		require.EqualError(t, err, "no patch block in a shell result that succeeded")
+		assert.Nil(t, got)
 	})
 }
 

@@ -4,13 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -37,6 +37,7 @@ never applies it. Set DRYDOCK_GATEWAY_URL and DRYDOCK_GATEWAY_CA, and pipe the h
 const (
 	defaultMaxKiB = 24
 	mostMaxKiB    = 512
+	mostLines     = 10 // the most line numbers the report lists
 )
 
 var (
@@ -155,8 +156,9 @@ func fetch(ctx context.Context, c command, gw *gateway) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := writeNew(c.file, body); err != nil {
-		if errors.Is(err, fs.ErrExist) {
+	if err := writeNew(c.file, bytes.NewReader(body)); err != nil {
+		// Asked after a failure, so a path that is taken is named as that, whichever step failed.
+		if _, at := os.Lstat(c.file); at == nil {
 			return "", fmt.Errorf("%s already exists", c.out)
 		}
 		return "", fmt.Errorf("could not write %s", c.out)
@@ -164,18 +166,24 @@ func fetch(ctx context.Context, c command, gw *gateway) (string, error) {
 	return report(c, record.Ended(), body, paths), nil
 }
 
-// writeNew creates path, which must not exist, not even as a link, for its owner alone.
-func writeNew(path string, content []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // the caller names the file
+// writeNew creates path, which must not exist, not even as a link, for its owner alone. The content goes to a
+// file beside it first, so that a command killed part of the way leaves no cut patch at path.
+func writeNew(path string, content io.WriterTo) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".drydock-patch-*") // mode 0600
 	if err != nil {
 		return err
 	}
-	return fill(f, path, content)
+	if err := fill(f, f.Name(), content); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	// A link never replaces what is at path, as a rename would.
+	return os.Link(f.Name(), path)
 }
 
 // fill writes and closes the file just created at path, and removes it if either fails.
-func fill(f io.WriteCloser, path string, content []byte) error {
-	_, err := f.Write(content)
+func fill(f io.WriteCloser, path string, content io.WriterTo) error {
+	_, err := content.WriteTo(f)
 	if err = errors.Join(err, f.Close()); err != nil {
 		_ = os.Remove(path)
 	}
@@ -207,9 +215,9 @@ func report(c command, ended string, body []byte, paths []patch.Path) string {
 			"that git status --short names every binary path\n")
 	}
 	// A pager does not stop every one: a bidirectional control can still reorder what it shows.
-	if line := patch.ControlLine(body); line > 0 {
-		fmt.Fprintf(&b, "\nthe patch holds characters that can hide or reorder text on a screen, first on line %d of "+
-			"the file; check those lines\n", line)
+	if lines := patch.ControlLines(body); len(lines) > 0 {
+		fmt.Fprintf(&b, "\nthe patch holds characters that can hide or reorder text on a screen, so check each line of "+
+			"the file numbered here: %s\n", numbered(lines))
 	}
 	for _, group := range []struct {
 		title string
@@ -237,6 +245,19 @@ func report(c command, ended string, body []byte, paths []patch.Path) string {
 		}
 	}
 	return b.String()
+}
+
+// numbered lists the first of lines and counts the rest, so that a patch cannot flood the report.
+func numbered(lines []int) string {
+	var first []string
+	for _, n := range lines[:min(len(lines), mostLines)] {
+		first = append(first, strconv.Itoa(n))
+	}
+	list := strings.Join(first, ", ")
+	if more := len(lines) - len(first); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return list
 }
 
 // shellQuote makes s one word of a POSIX shell.

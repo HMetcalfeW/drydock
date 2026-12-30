@@ -82,10 +82,11 @@ type Path struct {
 	Binary    bool // its change is written as data, which cannot be read in the patch
 }
 
-// ControlLine is the number of the first line of body that holds a character which can hide or reorder text on a
-// screen, or 0: a control character other than tab, newline and carriage return, or a bidirectional control.
+// ControlLines are the numbers of the lines of body that hold a character which can hide or reorder text on a
+// screen: a control character other than tab, newline and carriage return, or a bidirectional control.
 // git writes such a character in a file's name as an escape, and binary data as printable ASCII.
-func ControlLine(body []byte) int {
+func ControlLines(body []byte) []int {
+	var found []int
 	line := 1
 	for _, r := range string(body) {
 		switch {
@@ -93,10 +94,12 @@ func ControlLine(body []byte) int {
 			line++
 		case r == '\t' || r == '\r':
 		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r):
-			return line
+			if len(found) == 0 || found[len(found)-1] != line {
+				found = append(found, line)
+			}
 		}
 	}
-	return 0
+	return found
 }
 
 // Parse reads every line of a patch and returns the paths it changes, the sensitive ones first. It refuses a

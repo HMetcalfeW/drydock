@@ -495,6 +495,87 @@ func TestFetch_OutFile(t *testing.T) {
 	refused(t, fetchFrom(t, g, dir), "", dir+" already exists")
 	missing := filepath.Join(dir, "no", "such")
 	refused(t, fetchFrom(t, g, missing), missing, "could not write "+missing)
+	assert.Equal(t, []string{"dangling", "existing"}, listed(t, dir), "a refusal left a file behind")
+
+	// A path that is taken is named as that in a directory that takes no new file, too.
+	locked := filepath.Join(t.TempDir(), "locked")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	taken := filepath.Join(locked, "p")
+	require.NoError(t, os.WriteFile(taken, []byte("mine\n"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o500))                      //nolint:gosec // a directory of this test
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(locked, 0o700)) }) //nolint:gosec // so that it can be removed
+	refused(t, fetchFrom(t, g, taken), "", taken+" already exists")
+}
+
+func listed(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// halfway is content that runs between once half of it is written.
+type halfway struct {
+	content []byte
+	between func() error
+}
+
+func (h halfway) WriteTo(w io.Writer) (int64, error) {
+	half, err := w.Write(h.content[:len(h.content)/2])
+	if err == nil {
+		err = h.between()
+	}
+	if err != nil {
+		return int64(half), err
+	}
+	rest, err := w.Write(h.content[half:])
+	return int64(half + rest), err
+}
+
+// The file appears whole, so a command killed part of the way leaves nothing at the path, and it never
+// replaces what was put there in the meantime.
+func TestWriteNew(t *testing.T) {
+	t.Parallel()
+	full := errors.New("no space left")
+	for _, tc := range []struct {
+		name  string
+		then  func(path string) error // once half is written
+		want  error
+		left  []string // the names in the directory afterwards
+		holds string   // what the path then gives, where it gives anything
+	}{
+		{"nothing in the way", func(string) error { return nil }, nil, []string{"p"}, "content"},
+		{"the write fails", func(string) error { return full }, full, nil, ""},
+		{"a file appears at the path",
+			func(path string) error { return os.WriteFile(path, []byte("mine"), 0o600) }, fs.ErrExist, []string{"p"}, "mine"},
+		{"a link appears at the path",
+			func(path string) error { return os.Symlink("target", path) }, fs.ErrExist, []string{"p"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "p")
+			err := writeNew(path, halfway{[]byte("content"), func() error {
+				assert.NoFileExists(t, path, "a part of the file is at the path")
+				return tc.then(path)
+			}})
+			require.ErrorIs(t, err, tc.want)
+			assert.Equal(t, tc.left, listed(t, dir))
+			if tc.holds == "" {
+				return
+			}
+			got, err := os.ReadFile(path) //nolint:gosec // in a test directory
+			require.NoError(t, err)
+			assert.Equal(t, tc.holds, string(got))
+			info, err := os.Lstat(path)
+			require.NoError(t, err)
+			assert.Equal(t, fs.FileMode(0o600), info.Mode())
+		})
+	}
 }
 
 // cut is a writer whose disk fills up part of the way, or whose close fails.
@@ -506,7 +587,9 @@ type cut struct {
 func (c cut) Write(p []byte) (int, error) {
 	n, err := c.File.Write(p[:len(p)/2])
 	if c.write == nil {
-		n, err = c.File.Write(p[n:])
+		var rest int
+		rest, err = c.File.Write(p[n:])
+		n += rest
 	}
 	return n, errors.Join(err, c.write)
 }
@@ -529,7 +612,7 @@ func TestFill_LeavesNothing(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "p")
 			f, err := os.Create(path) //nolint:gosec // in a test directory
 			require.NoError(t, err)
-			err = fill(cut{f, tc.write, tc.shut}, path, []byte("content"))
+			err = fill(cut{f, tc.write, tc.shut}, path, bytes.NewReader([]byte("content")))
 			if tc.write == nil && tc.shut == nil {
 				require.NoError(t, err)
 				assert.FileExists(t, path)
@@ -834,8 +917,8 @@ func TestFetch_Report(t *testing.T) {
 		applying(commit, body, out)+
 		"\ngit can leave out a file whose binary data it cannot read, and every file after it, so check that "+
 		"git status --short names every binary path\n"+
-		"\nthe patch holds characters that can hide or reorder text on a screen, first on line "+strconv.Itoa(escape)+
-		" of the file; check those lines\n"+
+		"\nthe patch holds characters that can hide or reorder text on a screen, so check each line of the file "+
+		"numbered here: "+strconv.Itoa(escape)+"\n"+
 		"\nchanged paths to read first, as they are binary or can run code or steer a tool (a help for you, not a safety check):\n"+
 		"  Makefile\n"+
 		"  logo.png (binary)\n"+
@@ -846,6 +929,43 @@ func TestFetch_Report(t *testing.T) {
 	status, shown := paste(t, clone, chain)
 	require.Equal(t, 0, status, shown)
 	assert.Equal(t, "\x00\x01\x02", sh(t, filepath.Join(clone, treeOf(t, chain)), "cat logo.png"))
+}
+
+// Each line with such a character is named: the first ten by number and the rest by count.
+func TestFetch_ControlLines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		lines int // how many of the patch's lines hold one: every seventh, from line 7
+		want  string
+	}{
+		{"none", 0, ""},
+		{"one", 1, "7"},
+		{"several", 3, "7, 14, 21"},
+		{"ten", 10, "7, 14, 21, 28, 35, 42, 49, 56, 63, 70"},
+		{"eleven", 11, "7, 14, 21, 28, 35, 42, 49, 56, 63, 70 and 1 more"},
+		{"many", 25, "7, 14, 21, 28, 35, 42, 49, 56, 63, 70 and 15 more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var body strings.Builder
+			body.WriteString(section("plain", "x"))
+			if tc.lines > 0 {
+				body.Reset()
+			}
+			for i := range tc.lines {
+				body.WriteString(section("f"+strconv.Itoa(i), "\x1b[8m"))
+			}
+			r := fetchFrom(t, pagesGateway(t, printed(body.String())), filepath.Join(t.TempDir(), "p"))
+			require.Equal(t, 0, r.status, r.stderr)
+			if tc.want == "" {
+				assert.NotContains(t, r.stdout, "hide or reorder")
+				return
+			}
+			assert.Contains(t, r.stdout, "\nthe patch holds characters that can hide or reorder text on a screen, so "+
+				"check each line of the file numbered here: "+tc.want+"\n")
+		})
+	}
 }
 
 // A run that did not complete is named at the top, in fixed words.
@@ -903,6 +1023,40 @@ func TestGateway_Timeout(t *testing.T) {
 	assert.Positive(t, requests.Load())
 }
 
+// A gateway that takes a request and never answers it ends the command, at the greeting or at a call.
+func TestGateway_NoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		serve func(*testing.T, http.HandlerFunc) *fake
+	}{
+		{"the greeting", serve},
+		{"a tool call", callGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var held atomic.Int32
+			g := tc.serve(t, func(_ http.ResponseWriter, r *http.Request) {
+				held.Add(1)
+				// The server notices that the client left only once the request has been read.
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+			})
+			gw := gatewayOf(t, g)
+			gw.timeout = 750 * time.Millisecond
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			out := filepath.Join(t.TempDir(), "p")
+			_, err := fetch(ctx, command{session: "session-1", task: "task-1", commit: base, out: out, file: out,
+				maxKiB: defaultMaxKiB}, gw)
+			require.EqualError(t, err, "could not read from the gateway")
+			require.NoError(t, ctx.Err(), "the command waited until its caller gave up")
+			assert.Positive(t, held.Load(), "no request was held")
+			assert.NoFileExists(t, out)
+		})
+	}
+}
+
 // callGateway greets as toolGateway does and leaves each tool call to call.
 func callGateway(t *testing.T, call http.HandlerFunc) *fake {
 	t.Helper()
@@ -936,6 +1090,40 @@ func TestFetch_NoRetry(t *testing.T) {
 	refused(t, fetchFrom(t, g, out), out, "could not read from the gateway")
 	require.Positive(t, atCall.Load())
 	assert.Equal(t, atCall.Load(), g.requests.Load(), "a request followed the failed call")
+}
+
+// A reply to a call is read only as the type it names, so a good result under another type is not taken.
+func TestFetch_AnswerType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, as string
+		taken    bool
+	}{
+		{"JSON", "application/json", true},
+		{"a web page", "text/html", false},
+		{"plain text", "text/plain; charset=utf-8", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := callGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				var call struct {
+					ID json.RawMessage `json:"id"`
+				}
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&call))
+				w.Header().Set("Content-Type", tc.as)
+				assert.NoError(t, json.NewEncoder(w).Encode(object{"jsonrpc": "2.0", "id": call.ID,
+					"result": object{"content": []object{}, "structuredContent": printed(section("a", canary))[0]}}))
+			})
+			out := filepath.Join(t.TempDir(), "p")
+			r := fetchFrom(t, g, out)
+			if !tc.taken {
+				refused(t, r, out, "could not read from the gateway")
+				return
+			}
+			require.Equal(t, 0, r.status, r.stderr)
+			assert.FileExists(t, out)
+		})
+	}
 }
 
 // program is this test binary run as the command itself, with env alone.

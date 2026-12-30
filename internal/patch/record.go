@@ -49,6 +49,7 @@ type page struct {
 }
 
 type entry struct {
+	Role  string `json:"role"` // of a message; an artifact has none
 	Parts []part `json:"parts"`
 }
 
@@ -103,7 +104,8 @@ func (r *Record) Add(content []byte) (bool, error) {
 			return false, errOmitted
 		}
 		for _, e := range []*entry{item.Message, item.Artifact} {
-			if e == nil {
+			// What a user sends is no tool's output, whatever its parts say they are.
+			if e == nil || e.Role == "ROLE_USER" {
 				continue
 			}
 			for _, part := range e.Parts {

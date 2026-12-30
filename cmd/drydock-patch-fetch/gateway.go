@@ -27,6 +27,7 @@ const (
 type gateway struct {
 	endpoint, authorization string
 	transport               http.RoundTripper
+	timeout                 time.Duration // for each request, its reply included
 }
 
 // newGateway reads the gateway's origin and CA and the bearer on stdin, as drydock-snapshot does.
@@ -40,6 +41,7 @@ func newGateway(getenv func(string) string, stdin io.Reader) (*gateway, error) {
 		authorization: in.Authorization,
 		// No proxy.
 		transport: &http.Transport{TLSClientConfig: in.TLS},
+		timeout:   requestTimeout,
 	}, nil
 }
 
@@ -109,7 +111,7 @@ func (g *gateway) read(ctx context.Context, sessionID, taskID string, record *pa
 		Endpoint: g.endpoint,
 		HTTPClient: &http.Client{
 			Transport:     edge,
-			Timeout:       requestTimeout,
+			Timeout:       g.timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		DisableStandaloneSSE: true,

@@ -19,7 +19,7 @@ sends it to the gateway from your computer, and the second keeps it for a run to
 | [`pr-review`](#pr-review) | On a workstation | `cmd/pr-review` and `internal/prreview` |
 | [`drydock-snapshot`](#drydock-snapshot) | On a workstation | `internal/snapshot` |
 | [`snapshot-store`](#snapshot-store) | In the cluster, as an image | `internal/snapshotstore` |
-| [`drydock-patch-fetch`](#drydock-patch-fetch) | On a workstation | `internal/patch` |
+| [`drydock-patch-fetch`](#drydock-patch-fetch) | On a workstation | `cmd/drydock-patch-fetch` and `internal/patch` |
 
 ## mock-llm
 
@@ -153,10 +153,10 @@ and checks out within the size limit. Nothing outlives the process.
 
 A command that writes a patch from a task's record to a file on your computer:
 `drydock-patch-fetch --session ID --task ID --commit COMMIT --out FILE [--max-kib N]`. The task's shell
-tool must have printed one patch (identical copies count as one), between a `-----BEGIN DRYDOCK PATCH-----`
-line, with the base commit, the size and the sha256 in the lines after it, and an
+tool must have printed one patch (identical copies count as one). A `-----BEGIN DRYDOCK PATCH-----` line
+comes first, then the lines with the base commit, the size and the sha256, then an empty line, the patch and an
 `-----END DRYDOCK PATCH-----` line. No agent of this repository prints one yet. Only results of a tool named
-exactly `Bash` count, and not those of a call marked as failed.
+exactly `Bash` count, and not those of a call marked as failed. Nothing in a message from the user counts.
 
 The command writes `FILE`, which must not exist, only when the task has finished, the base is `COMMIT`, the
 size and the sha256 match, the patch is no larger than `--max-kib` (24 by default, 1 to 512), and it reads as
@@ -166,6 +166,9 @@ spellings that some file systems read as `.git` (`git~1`, `.git.`, `.git ` and t
 itself when it applies the patch. A patch whose text is not UTF-8 cannot pass through the task's record,
 which changes the bytes it cannot read, so it is refused, for its size or as "sha256 does not match". The
 exit status is 0 when written, 1 when refused and 2 for wrong use.
+
+The command writes a temporary file beside `FILE` and then links it into place, so the file system must have
+hard links. A command that is killed can leave a `.drydock-patch-*` file there.
 
 With `make orchestrator` running:
 
@@ -181,8 +184,8 @@ top of your clone. The chain applies the patch in a new worktree and stops at th
 last command shows the change, new files included, whatever the patch's `.gitattributes` says. It goes through
 `less`, which shows an escape character as `ESC` instead of sending it to the terminal. Other characters can
 still hide or reorder text there, so when the patch holds a control character (tabs and line ends aside) or a
-bidirectional control, the output names the first line of the patch file with one. When the run failed, was
-canceled or was rejected, the first lines say so.
+bidirectional control, the output numbers the lines of the patch file that hold one. It lists the first ten
+and counts the rest. When the run failed, was canceled or was rejected, the first lines say so.
 
 git can leave out a file whose binary data it cannot read, and every file after it, and still report success,
 so when a path is binary, check that `git status --short` names every binary path.
