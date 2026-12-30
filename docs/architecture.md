@@ -662,7 +662,8 @@ for the flow and the errors). The filter does the rest.
   that derived the name.
 - **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed, until the
   session expires. Continuing such a session first checks that the Agent exists and otherwise answers
-  `workspace_gone`.
+  `workspace_gone`. The Agent's spec and name must also still be exactly what the gateway wrote for this caller
+  (`internal` otherwise), and the gateway must still offer the run's agent (`permission_denied`).
 - **The commit check** is one of the filter's three kinds of call out of the cluster: an anonymous Git fetch request to
   `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
   [`orchestrator.md`](orchestrator.md#what-commit_check-means).

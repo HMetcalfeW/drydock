@@ -337,9 +337,8 @@ func TestPrivateRepositoryAgentLifetime(t *testing.T) {
 	t.Run("a continuation sends to it and creates nothing", func(t *testing.T) {
 		t.Parallel()
 		e := newWSEnv(t, privateRepositories)
-		e.seedRunSession(true)
-		e.kube.put(testRunName, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
-			spec: thinSpec("sample", testPrivateURL, testRepoCommit, testRefName)})
+		e.seedRunSession(false)
+		run := e.putRun("sample", testPrivateURL, testRefName)
 		s := e.session(testTokenA)
 		args := map[string]any{"session_id": "sess-run", "message": "and the tests?"}
 		res := e.call(s, "prepare_invoke", args)
@@ -349,7 +348,7 @@ func TestPrivateRepositoryAgentLifetime(t *testing.T) {
 		args["message_id"], args["return_immediately"] = prep.MessageID, true
 		require.False(t, e.call(s, "invoke_agent", args).IsError)
 		_, paths := e.sent()
-		assert.Equal(t, []string{agentPathPrefix + testRunName}, paths)
+		assert.Equal(t, []string{agentPathPrefix + run}, paths)
 		assert.Zero(t, e.writes())
 		assert.Zero(t, e.originRequests())
 	})
