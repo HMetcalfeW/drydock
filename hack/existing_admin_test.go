@@ -359,7 +359,7 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 	t.Run("guard (d): rejects kind-only lifecycle goals under existing and disposable", func(t *testing.T) {
 		t.Parallel()
 		kindGoals := [][]string{
-			{"up"}, {"down"}, {"cluster"}, {"metrics-server"}, {"image-load"}, {"subscription-image"},
+			{"up"}, {"down"}, {"cluster"}, {"metrics-server"}, {"image-load"}, {"subscription-image"}, {"build-image"},
 			{"orchestration"}, {"orchestrator"}, {"e2e"}, {"bedrock-live"}, {"bedrock-credentials"},
 			{"task"}, {"host-kubeconfig-before"},
 			{"down", "cluster-check"},

@@ -109,6 +109,7 @@ func (s *Server) handleConverse(w http.ResponseWriter, r *http.Request, model st
 	var additional map[string]json.RawMessage
 	_ = json.Unmarshal(req.AdditionalFields, &additional)
 	s.stats.recordConverse(model, stream, call.record(additional["thinking"], additional["output_config"]))
+	s.stats.recordAPIKeys(model, r.Header)
 	limit := 0
 	if stated := req.InferenceConfig.MaxTokens; stated != nil {
 		limit = *stated

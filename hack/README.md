@@ -18,6 +18,7 @@ Most people should run the `make` target, not the script. Run `make help` to lis
 | `eks-setup.sh` | Applies the default StorageClass of `install/eks/` to an `existing` or `disposable` cluster. It applies only the committed file, and applies nothing while another class is the default. See [eks.md](../docs/eks.md). | `make eks-setup` |
 | `bedrock-live.sh` | Sends two small billed requests to Bedrock through the gateway. Needs `DRYDOCK_LIVE=bedrock`. See [bedrock.md](../docs/bedrock.md). | `make bedrock-live` |
 | `subscription-image.sh` | Builds the Claude subscription image, publishes it to a local registry and enables subscription mode in the chart. See [subscription.md](../docs/subscription.md). | `make subscription-image` |
+| `build-image.sh` | Builds the build agent's sandbox image, pushes it to a local registry and prints its reference by digest. It refuses a file in `images/build-agent` that git does not track, ignored or not. kind only; it makes no cluster call and reads no secret. See [images](../images/README.md#build-agent). | `make build-image` |
 | `diag.sh` | Prints cluster diagnostics after a failed run. Reads no Secrets and never fails. | `make diag`, and CI after a failed e2e job |
 | `cluster-check.sh` | Runs a read-only cluster preflight check: `/readyz`, Kubernetes version, Linux node readiness and architecture, required core API groups and namespace status, and, where there is a snapshot store, whether CoreDNS has the store's DNS line. It also reports the default StorageClass, the network policy setting and the nodes labelled for worker pods, which never change the exit status. | `make cluster-check` |
 | `verify-mock-models.sh` | Verifies that the target cluster routes only to `mock-llm`, carries no paid provider Secrets, disables subscription mode and reports ready gateways and routes. | `make verify-mock-models` |
@@ -46,14 +47,14 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `drift.sh` | Fails when `install/kagent-export/` differs from what the pinned kagent CLI would install, or when the agentgateway image digests in `install/versions.env` are not what `cr.agentgateway.dev` serves for the pinned version (needs network). `--update` rewrites the export. | `make drift` |
 | `crd-schemas.sh` | Fails when `install/crd-schemas/` differs from the schemas generated from the pinned CRDs. `--update` rewrites it. | `make drift` |
 | `crdschemas/main.go` | The Go program that turns CRDs into the JSON schemas kubeconform reads. | `crd-schemas.sh` |
-| `check-images.sh` | Fails unless the base images of `images/claude-subscription` and `images/snapshot-store` are the Claude harness and `golang-adk` images that the pinned kagent ships. | `make drift` |
+| `check-images.sh` | Fails unless the base images of `images/claude-subscription`, `images/build-agent` and `images/snapshot-store` are the Claude harness (the first two) and `golang-adk` images that the pinned kagent ships. | `make drift` |
 
 ## CI only
 
 | File | What it does | Run by |
 |---|---|---|
 | `ci-prep.sh` | Frees disk on the GitHub Actions runner when `/` has less than 40 GB free and lets gVisor create user namespaces. Refuses to run unless `CI=true`. | `make ci-prep` |
-| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. Meanwhile it builds the mock, filter and snapshot store images and compiles the two test binaries to fill the caches; a failure there is logged and fails nothing, and what still runs five minutes after `make up` is stopped. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the other shards' tests. `test SHARD` (`sweep`, `cluster`, `profiles`, `failures`, `runs` or `tasks`) installs the same fixture, runs the tests the script lists for that shard and requires each to pass; `cluster` then runs the uninstall test, which removes the chart. | The seven shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test SHARD` |
+| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. Meanwhile it builds the mock, filter and snapshot store images and compiles the two test binaries to fill the caches; a failure there is logged and fails nothing, and what still runs five minutes after `make up` is stopped. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the other shards' tests. `test SHARD` (`sweep`, `cluster`, `profiles`, `failures`, `runs`, `tasks` or `build`) installs the same fixture, runs the tests the script lists for that shard and requires each to pass; `cluster` then runs the uninstall test, which removes the chart, and `build` first builds the build agent's image with `build-image.sh`. | The eight shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test SHARD` |
 
 ## Shared code
 

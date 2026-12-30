@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -37,7 +38,7 @@ var (
 		faultMarker + " status=<429|503> until=<1|2|3> retry-after=<1-9>`, `" +
 		faultMarker + " delay=<1-9>s`, `" +
 		faultMarker + " midstream` (a streamed request only) or `" +
-		faultMarker + " midstream status=<429|500|503|529>` (a streamed request to a Bedrock route only)")
+		faultMarker + " midstream status=<429|500|503|529>` (a streamed request to /v1/messages or a Bedrock route only)")
 	errFaultStatus = errors.New(faultMarker + ": this route's API documents no such error for that status")
 )
 
@@ -117,18 +118,23 @@ func retryAttempt(r *http.Request) int {
 	return n
 }
 
-// markerMessage returns the message in which the fault and structured-invalid markers are read: the last one, from
-// a user only, because a tool message holds what the agent's tools read, a repository's files included. In a
-// script a marker is data.
+// markerMessage returns the message in which the fault and structured-invalid markers are read: the last one that
+// is not a system message (Claude Code writes those after the user's), from a user only, because a tool message
+// holds what the agent's tools read, a repository's files included. In a script a marker is data.
 func (r *chatRequest) markerMessage(turn *scriptTurn) json.RawMessage {
-	if turn != nil || len(r.Messages) == 0 {
+	if turn != nil {
 		return nil
 	}
-	last := r.Messages[len(r.Messages)-1]
-	if readMessage(last).Role != roleUser {
-		return nil
+	for _, message := range slices.Backward(r.Messages) {
+		switch readMessage(message).Role {
+		case roleSystem:
+		case roleUser:
+			return message
+		default:
+			return nil
+		}
 	}
-	return last
+	return nil
 }
 
 // applyFault applies the marker in message, if any, before the handler

@@ -8,6 +8,7 @@ describes. Each base image is pinned by digest.
 |---|---|---|
 | [`claude-subscription`](#claude-subscription) | `make subscription-image` | kagent's Claude harness image |
 | [`claude-review`](#claude-review) | `hack/local-review-kind.py` | kagent's Claude harness image |
+| [`build-agent`](#build-agent) | `make build-image` | kagent's Claude harness image |
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
 | [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | kagent's `golang-adk` image |
 
@@ -71,11 +72,12 @@ say whether the tag exists, the job stops. GHCR has no immutable tags: someone w
 package can still move a tag outside the workflow, so deploy by `repository@sha256:<digest>`, never by
 tag.
 
-**First release.** The workflow uses its GitHub token to publish, and new GHCR packages start private.
-The copy under `scanned-…` creates the package, so that the registry can then say whether it has the
-release tag. The nightly scan reads GHCR without a login, so make each package public after its first
-release. For an existing package, grant this repository write access in the package's Actions settings.
-[GHCR package access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+**First release.** The copy under `scanned-…` creates the package, so that the registry can then say
+whether it has the release tag. The workflow publishes with its GitHub token, so a new package takes this
+repository's visibility, which is public. The nightly scan reads GHCR without a login, so check that a new
+package is public. For a package that something else created, grant this repository write access in the
+package's Actions settings.
+[Packages and GitHub Actions](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions).
 
 **After a release.** A failed job, and a run that finds `sha-<commit>` already there, may leave a
 `scanned-…` tag behind. After all three jobs succeed, share the `repository@sha256:<digest>` references
@@ -143,6 +145,33 @@ drydock has not checked that the Claude Code in the base image runs that model.
   when this base differs from the one in `claude-subscription`. The `make drift` check on `claude-subscription`
   then covers both.
 - **Docs.** [`docs/pr-review-local.md`](../docs/pr-review-local.md).
+
+## build-agent
+
+A sandbox image with what it takes to change and check Go code: the Go toolchain of `GO_VERSION`, `make`,
+`curl`, `tar`, `unzip`, `openssl`, `coreutils`, `findutils` and `diffutils`, on a base that has `bash`, `git`
+and `ripgrep`. It holds no credential, C compiler, Docker client or cluster tool, and runs as user 65532.
+The image is built locally and is not published.
+
+- **`drydock-patch`.** Run in a git work tree, it prints every change that git does not ignore on stdout
+  as one patch against `HEAD`, framed with the base commit, the length in bytes and the sha256. It stages
+  nothing. It works on a copy of the index, so what was staged before stays as it was, after a patch and
+  after a refusal. The patch holds what `git add` would store, so a line-ending rule in `.gitattributes`, or a
+  clean filter set in the sandbox's git configuration, has been applied. It refuses a patch over 24 KiB, or
+  over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces a command's output of about 30 KB or more with
+  a short preview, so a larger patch may not arrive whole.
+- **Claude Code's tools.** `managed-settings.json` leaves six: `Bash`, `Edit`, `NotebookEdit`, `Read`, `TaskStop`
+  and `Write`. It removes web search and web fetch, subagents, skills, scheduled jobs and the tools that wait
+  for a person. This limits what the agent is offered, not what the sandbox can reach: a program in the shell
+  can still send the inference gateway any request that the gateway admits.
+- **Built by.** `make build-image` runs `hack/build-image.sh`. It builds the image for the Docker server's
+  architecture, pushes it to the local registry on the kind network and prints its reference by digest.
+  It refuses to build when `images/build-agent` holds a file that git does not track, ignored or not.
+- **Based on.** The same Claude harness image as `claude-subscription`, with the toolchain copied from
+  `golang`'s Alpine image, pinned by digest. `make lint` checks that its tag is `GO_VERSION`.
+- **Drift check.** `make drift` runs `hack/check-images.sh`, which fails when the final `FROM` line differs
+  from `harnessImages.claude` in the pinned kagent chart. It needs network access to ghcr.io.
+- **Tests.** `go test ./images` runs `drydock-patch` against temporary repositories.
 
 ## orchestration-filter
 

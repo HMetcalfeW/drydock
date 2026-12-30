@@ -349,6 +349,7 @@ func TestStatsViaHeader(t *testing.T) {
 			ViaGateway:      2,
 			Streamed:        1,
 			Models:          map[string]int{"claude-opus-5-6": 2, "claude-haiku-5-5": 1},
+			APIKeyHeaders:   map[string]APIKeyCounts{},
 		}, st)
 	})
 }

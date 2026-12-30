@@ -15,10 +15,16 @@ const (
 
 // Stats is the JSON served at GET /stats.
 type Stats struct {
-	ChatCompletions int            `json:"chat_completions"`
-	ViaGateway      int            `json:"via_gateway"`
-	Streamed        int            `json:"streamed"`
-	Models          map[string]int `json:"models"`
+	ChatCompletions int `json:"chat_completions"`
+	// Messages counts the accepted calls to Anthropic's own route, POST /v1/messages. Those calls and the chat
+	// completions share ViaGateway, Streamed and Models. It is absent until the first one.
+	Messages   int            `json:"messages,omitempty"`
+	ViaGateway int            `json:"via_gateway"`
+	Streamed   int            `json:"streamed"`
+	Models     map[string]int `json:"models"`
+	// APIKeyHeaders counts, per requested model name, the x-api-key headers of the model calls, by class
+	// (see api_key.go). It is always present.
+	APIKeyHeaders map[string]APIKeyCounts `json:"api_key_headers"`
 	// Bedrock is absent until the first request to the Bedrock route, so the
 	// OpenAI-route document is unchanged.
 	Bedrock *BedrockStats `json:"bedrock,omitempty"`
@@ -30,8 +36,8 @@ type Stats struct {
 	// StructuredOutput is absent until the first chat completion carrying
 	// response_format, so plain chat completion snapshots are unchanged.
 	StructuredOutput *StructuredOutputStats `json:"structured_output,omitempty"`
-	// Tools counts, per function name, the chat requests (on the OpenAI and
-	// OpenRouter routes) whose tools array offered it. It is absent until the
+	// Tools counts, per function name, the requests (on the OpenAI, OpenRouter and
+	// Anthropic routes) whose tools array offered it. It is absent until the
 	// first request that carried a tool.
 	Tools map[string]int `json:"tools,omitempty"`
 	// MaxTokens is, per model, the output limit of its most recent accepted
@@ -151,12 +157,13 @@ type openRouterLast struct {
 
 // Every counters method is safe for concurrent use.
 type counters struct {
-	mu     sync.Mutex
-	total  int
-	via    int
-	stream int
-	models map[string]int
-	other  int
+	mu       sync.Mutex
+	total    int
+	messages int
+	via      int
+	stream   int
+	models   map[string]int
+	other    int
 
 	bedrock    bedrockCounters
 	openrouter openRouterCounters
@@ -165,6 +172,7 @@ type counters struct {
 	tools      toolCounters
 	effort     reasoningEffortCounters
 	auth       authorizationCounters
+	apiKeys    apiKeyCounters
 	maxTokens  map[string]int
 }
 
@@ -225,6 +233,7 @@ func newCounters() *counters {
 		openrouter: openRouterCounters{models: make(map[string]int)},
 		decisions:  decisionCounters{models: make(map[string]int)},
 		auth:       authorizationCounters{models: make(map[string]AuthorizationCounts)},
+		apiKeys:    apiKeyCounters{models: make(map[string]APIKeyCounts)},
 	}
 }
 
@@ -270,13 +279,7 @@ func (c *counters) record(model string, viaGateway, streamed bool, structured *S
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.total++
-	if viaGateway {
-		c.via++
-	}
-	if streamed {
-		c.stream++
-	}
-	c.other += countModel(c.models, model)
+	c.countCall(model, viaGateway, streamed)
 	if structured != nil {
 		copied := StructuredOutputLast{
 			Type:         clampLabel(structured.Type),
@@ -287,6 +290,24 @@ func (c *counters) record(model string, viaGateway, streamed bool, structured *S
 		c.structured.requests++
 		c.structured.last = &copied
 	}
+}
+
+func (c *counters) recordMessages(model string, viaGateway, streamed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.messages++
+	c.countCall(model, viaGateway, streamed)
+}
+
+// countCall counts what chat completions and Anthropic's route share. The caller holds the lock.
+func (c *counters) countCall(model string, viaGateway, streamed bool) {
+	if viaGateway {
+		c.via++
+	}
+	if streamed {
+		c.stream++
+	}
+	c.other += countModel(c.models, model)
 }
 
 func (c *counters) recordBedrockMessages(model string, streamed bool, last bedrockLast) {
@@ -434,9 +455,11 @@ func (c *counters) snapshot() Stats {
 	defer c.mu.Unlock()
 	st := Stats{
 		ChatCompletions: c.total,
+		Messages:        c.messages,
 		ViaGateway:      c.via,
 		Streamed:        c.stream,
 		Models:          copyModels(c.models, c.other),
+		APIKeyHeaders:   c.apiKeys.snapshot(),
 	}
 	if b := &c.bedrock; b.messages != 0 || b.converse != 0 || b.rejected != 0 {
 		st.Bedrock = &BedrockStats{

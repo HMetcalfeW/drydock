@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -504,13 +505,27 @@ func TestImageScan(t *testing.T) {
 		})
 	}
 
-	t.Run("the tracked files pass with nothing published", func(t *testing.T) {
+	t.Run("the script accepts the tracked files and scans every listed image on both platforms", func(t *testing.T) {
 		t.Parallel()
 		f := scanFixture(t)
+		writeFile(t, filepath.Join(f.rec, "out.json"), grypeReport(), 0o600)
 		for _, name := range []string{"accepted-vulnerabilities.json", "published-images.txt"} {
 			f.write(t, "install/"+name, readRepoFile(t, "install", name))
 		}
+		listed := regexp.MustCompile(`(?m)^ghcr\.io/.*$`).FindAllString(readRepoFile(t, "install", "published-images.txt"), -1)
+		require.NotEmpty(t, listed)
+		var want []string
+		for _, image := range listed {
+			want = append(want, "registry:"+image+" linux/amd64", "registry:"+image+" linux/arm64")
+		}
 		res := f.run(t, "image-scan.sh", []string{"--published"})
-		assert.Equal(t, 0, res.code, res.stderr)
+		require.Equal(t, 0, res.code, res.stderr)
+		var got []string
+		for _, call := range f.callsTo(t, "grype") {
+			args := strings.Split(call, "\t")
+			require.Len(t, args, 8)
+			got = append(got, args[3]+" "+args[5])
+		}
+		assert.Equal(t, want, got)
 	})
 }
