@@ -411,8 +411,8 @@ A caller gets fixed text, such as `orchestration backend unavailable`. The filte
 line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API,
 for each [ref lookup](#what-ref-means) or [commit check](#what-commit_check-means) that gets no usable answer
 from `github.com`, and for a [size check](#the-size-limit) that refuses or does not check. A call that is
-[refused at the limit of calls at once](#too-many-calls-at-once) writes one too, and so does a per-request Agent
-that is not what the gateway made for the caller (`class` `conflict`), for a new run or for a follow-up:
+[refused at the limit of calls at once](#too-many-calls-at-once) writes one too, and so does a new run
+or a follow-up whose per-request Agent differs from what the gateway makes for the caller (`class` `conflict`):
 
 ```sh
 kubectl -n kagent logs deploy/orchestration-filter
@@ -422,7 +422,7 @@ kubectl -n kagent logs deploy/orchestration-filter
 |---|---|
 | `func` | the function that saw the failure |
 | `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure`, `token_review`, `ref_lookup` or `commit_check` |
-| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict` (the per-request Agent of that name differs from what the gateway makes for the caller; `op` is `agent_present` for a follow-up), `calls_at_limit` (with `func` `ServeHTTP`, `op` `admit` and `status` 429), `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
+| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict` (the per-request Agent differs from what the gateway makes for the caller. For a new run, `op` `agent_ensure`, a changed entry in the list of private repositories is one cause, and the Agent may be one that the gateway made before. For a follow-up `op` is `agent_present`), `calls_at_limit` (with `func` `ServeHTTP`, `op` `admit` and `status` 429), `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
 | `status` | the HTTP status, when there is one |
 
 A `commit_check` line does not stop the run: that check fails open, so the run goes on with the commit
