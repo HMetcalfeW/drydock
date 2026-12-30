@@ -810,6 +810,8 @@ type orchestrationRelease struct {
 	SnapshotImage string   `json:"snapshotImage"`
 	// declared holds the keys of the release's agents that are not null, in name order.
 	declared []string
+	// builds holds those of the declared agents that are build agents.
+	builds []string
 }
 
 // callableAgents is the agents the gateway serves, as the chart's drydock.callableAgents computes them:
@@ -835,8 +837,12 @@ func readOrchestrationRelease(t testing.TB) orchestrationRelease {
 	}
 	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
 	for _, name := range slices.Sorted(maps.Keys(vals.Agents)) {
-		if vals.Agents[name] != nil {
-			vals.Orchestration.declared = append(vals.Orchestration.declared, name)
+		if vals.Agents[name] == nil {
+			continue
+		}
+		vals.Orchestration.declared = append(vals.Orchestration.declared, name)
+		if agent, ok := vals.Agents[name].(map[string]any); ok && agent["harness"] == "build" {
+			vals.Orchestration.builds = append(vals.Orchestration.builds, name)
 		}
 	}
 	return vals.Orchestration
