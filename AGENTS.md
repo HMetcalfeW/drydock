@@ -96,17 +96,22 @@ the next green nightly comments on it and closes it. The nightly also scans the 
 `install/accepted-vulnerabilities.json` does not accept, or an expired acceptance, fails it into the same issue,
 and pull requests, pushes and manual runs never run it.
 The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
-fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
-images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
-highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential; git runs with only `PATH` of
-your environment, outside any repository), so a new upstream release shows up in that same issue; a prerelease does
-not count. Its exit status is 0 when every pin is current, 1 when a pin is behind, 2 when one could not be checked
-(a remote that does not answer within a minute, or a pin that is missing or not a release version: never reported as
-up to date) and 3 when the script could not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that
-`hack/lib.sh` refuses). A stale pin keeps the nightly issue open, with a new comment each night, until the bump
-lands; each comment names the failing job and step, so a new lint, test or drift failure stays visible there (and
-a failure earlier in `static` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
-a stale pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want
+fails when one of ten pins in `install/versions.env` is behind the highest stable `vX.Y.Z` tag of its upstream
+repository: `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
+images kagent installs), `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`, `HELM_VERSION`, `KIND_VERSION`,
+`OPENTOFU_VERSION`, `METRICS_SERVER_VERSION`, `GRYPE_VERSION` and `KUBECTL_VERSION` (compared only with the releases
+of its own major.minor, so a newer Kubernetes minor does not count). The node's `KUBERNETES_VERSION` is not watched,
+because no `kindest/node` image of a newer patch exists yet. The check needs network and no credential (git runs
+with only `PATH` of your environment, outside any repository), so a new upstream release shows up in that same
+issue; a prerelease does not count. Its exit status is 0 when every pin is current, 1 when a pin is behind, 2 when
+one could not be checked (a remote that does not answer within a minute, a remote that lists no release to compare
+with, or a pin that is missing or not a release version: never reported as up to date) and 3 when the script could
+not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that `hack/lib.sh` refuses, or a pin list in
+the script that asks for something it does not know). A stale pin keeps the nightly issue open, with a new comment
+each night, until the bump lands; each comment names the failing job and step, so a new lint, test or drift failure
+stays visible there (and a failure earlier in `static` skips the pin step that night). Pull requests, pushes and
+manual runs never run it, so a stale pin cannot put a failing check on a pull request; run `make check-latest-pins`
+yourself whenever you want
 the answer. A manual `workflow_dispatch` run executes every job but `image-scan`, `e2e` included, and never touches
 the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
 days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
@@ -155,7 +160,7 @@ never run by CI either, go with them ([`docs/eks.md`](docs/eks.md)): `make eks-s
 StorageClass of `install/eks/` under `DRYDOCK_PLATFORM=existing` or `disposable`, and `make eks-scan` lists what a
 cluster left behind in any enabled region and deletes nothing.
 
-After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line; it also reports the default StorageClass, the network policy setting and the nodes labelled for worker pods, which never change the exit status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line; it also reports the default StorageClass, the network policy setting, the nodes labelled for worker pods and, off kind, a Kubernetes version below `KUBERNETES_PATCHED_VERSION`, which never change the exit status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job when it is short and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -391,7 +396,7 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 and their providers (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`),
 the `kubernetes_version` default in `infra/aws/eks/variables.tf` for the minor of `KUBERNETES_VERSION`, every Dockerfile
 that builds with golang, `install/kagent-config.yaml` and `install/kagent-config-eks.yaml` for
-`install.substrate.version`, and
+`install.substrate.version` and `POSTGRES_IMAGE`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
 they disagree. It also
@@ -400,7 +405,14 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
 `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
 `AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
-64 lowercase hex characters. To bump:
+64 lowercase hex characters.
+
+The nightly watches ten of these pins (see "Gates"). `KUBERNETES_PATCHED_VERSION`, the patch release below which
+`make cluster-check` reports a cluster off kind, and `POSTGRES_IMAGE` are not among them: bump them by hand.
+`POSTGRES_IMAGE` takes a new tag and that tag's multi-arch index digest together, and is restated in
+`install/kagent-config.yaml` and `install/kagent-config-eks.yaml`, which `hack/check-versions.sh` compares.
+
+To bump:
 
 1. Edit `install/versions.env` (and the files that restate it). `BUILDKIT_IMAGE` and `SBOM_SCANNER_IMAGE`
    each take a new tag and that tag's multi-arch index digest together. If `KAGENT_VERSION`,

@@ -1802,6 +1802,83 @@ func TestClusterCheck(t *testing.T) {
 		})
 	})
 
+	// Off kind a server that passes the minimum and is below the patched release gets one more report line. The
+	// fixture's two pins are set here, so a bump of the tracked ones leaves these versions meaning the same.
+	patches := []struct {
+		name     string
+		platform string
+		version  string
+		reported bool
+		wantErr  string // "" for a check that passes
+	}{
+		{name: "existing at the lowest minor release that lacks the fixes", platform: "existing", version: "v1.37.1", reported: true},
+		{name: "existing with a vendor suffix below the patched release", platform: "existing", version: "v1.37.3-eks-abc1234", reported: true},
+		{name: "existing at the minimum", platform: "existing", version: "v1.37.0", reported: true},
+		{name: "existing at the patched release", platform: "existing", version: "v1.37.4"},
+		{name: "existing at the patched release with a vendor suffix", platform: "existing", version: "v1.37.4-eks-abc1234"},
+		{name: "existing with a two-digit patch compares by number", platform: "existing", version: "v1.37.10"},
+		{name: "existing on a newer minor", platform: "existing", version: "v1.38.0"},
+		{name: "existing below the minimum", platform: "existing", version: "v1.36.8", wantErr: "Kubernetes server version v1.36.8 is older than required minimum v1.37.0"},
+		{name: "disposable below the patched release", platform: "disposable", version: "v1.37.3", reported: true},
+		{name: "disposable at the patched release", platform: "disposable", version: "v1.37.4"},
+		{name: "kind at the minimum", platform: "kind", version: "v1.37.0"},
+	}
+	patchedFixture := func(t *testing.T, platform, patched string) (*fixture, []string) {
+		t.Helper()
+		f := clusterCheckFixture(t)
+		f.setPin(t, "KUBERNETES_VERSION", "1.37.0", false)
+		f.setPin(t, "KUBERNETES_PATCHED_VERSION", patched, false)
+		switch platform {
+		case "existing":
+			kcPath, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+			return f, []string{"DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG=" + kcPath}
+		case "disposable":
+			trustFile, trustSHA := setupDisposableTrust(t, testDisposableServer, testDisposableCAPEM, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM))
+			return f, []string{
+				"DRYDOCK_PLATFORM=disposable",
+				"DRYDOCK_DISPOSABLE_TRUST_FILE=" + trustFile,
+				"DRYDOCK_DISPOSABLE_TRUST_SHA256=" + trustSHA,
+				"STUB_DISPOSABLE_CM=" + disposableMarkerJSON(testDisposableUID, testDisposableServer),
+			}
+		default:
+			return f, nil
+		}
+	}
+	version := func(v string) string { return `STUB_VERSION_JSON={"serverVersion":{"gitVersion":"` + v + `"}}` }
+	for _, tc := range patches {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, env := patchedFixture(t, tc.platform, "1.37.4")
+			// A caller's own value of the pin does not count: versions.env is what the script reads.
+			res := f.run(t, "cluster-check.sh", nil, append(env, version(tc.version), "KUBERNETES_PATCHED_VERSION=1.0.0")...)
+			if tc.wantErr != "" {
+				assert.NotEqual(t, 0, res.code, res.stdout)
+				assert.Contains(t, res.stderr, tc.wantErr)
+				assert.NotContains(t, res.stdout, "kubernetes patches")
+				return
+			}
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stdout, "kubernetes: "+tc.version+" (min v1.37.0)\n")
+			assert.Contains(t, res.stdout, "\nworker nodes: ", "the check ran to its end")
+			if !tc.reported {
+				assert.NotContains(t, res.stdout, "kubernetes patches")
+				assert.NotContains(t, res.stdout, "patched release")
+				return
+			}
+			assert.Equal(t, tc.version+" is below the patched release v1.37.4; move to a platform version that includes the fixes when one is available",
+				reportLine(t, res.stdout, "kubernetes patches"))
+		})
+	}
+
+	t.Run("a patched release pin that is no version stops the check", func(t *testing.T) {
+		t.Parallel()
+		f, env := patchedFixture(t, "existing", "latest")
+		res := f.run(t, "cluster-check.sh", nil, env...)
+		assert.NotEqual(t, 0, res.code, res.stdout)
+		assert.Contains(t, res.stderr, "cannot parse KUBERNETES_PATCHED_VERSION 'latest' as major.minor.patch")
+		assert.NotContains(t, res.stdout, "kubernetes patches")
+	})
+
 	failures := []struct {
 		name    string
 		env     []string

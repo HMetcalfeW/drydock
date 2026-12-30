@@ -2,6 +2,7 @@ package hack_test
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,12 @@ var pinRepos = []struct{ pin, repo, file string }{
 	{"SUBSTRATE_VERSION", "kagent-dev/substrate", "substrate"},
 	{"AGENTGATEWAY_VERSION", "agentgateway/agentgateway", "agentgateway"},
 	{"GATEWAY_API_VERSION", "kubernetes-sigs/gateway-api", "gatewayapi"},
+	{"HELM_VERSION", "helm/helm", "helm"},
+	{"KIND_VERSION", "kubernetes-sigs/kind", "kind"},
+	{"OPENTOFU_VERSION", "opentofu/opentofu", "opentofu"},
+	{"METRICS_SERVER_VERSION", "kubernetes-sigs/metrics-server", "metricsserver"},
+	{"GRYPE_VERSION", "anchore/grype", "grype"},
+	{"KUBECTL_VERSION", "kubernetes/kubernetes", "kubectl"},
 }
 
 // lsRemote renders tag names the way `git ls-remote --tags --refs` prints them.
@@ -33,7 +40,7 @@ func lsRemote(tags ...string) string {
 	return b.String()
 }
 
-// pinsFixture is a fixture with the script, a versions.env that names exactly the four pins (so the test does
+// pinsFixture is a fixture with the script, a versions.env that names exactly the watched pins (so the test does
 // not depend on the pins the repository holds today) and a git stub that answers `ls-remote` from
 // $REC/tags-<file>, or fails when there is no such file (an unreachable remote). curl is a stub too, so a call
 // to it shows up in the record.
@@ -63,14 +70,36 @@ func pinsFixture(t *testing.T, pins map[string]string, tags map[string]string) *
 	return f
 }
 
+// samePins gives every watched pin the same version.
 func samePins(version string) map[string]string {
-	return map[string]string{
-		"KAGENT_VERSION": version, "SUBSTRATE_VERSION": version, "AGENTGATEWAY_VERSION": version, "GATEWAY_API_VERSION": version,
+	pins := map[string]string{}
+	for _, p := range pinRepos {
+		pins[p.pin] = version
 	}
+	return pins
 }
 
+// sameTags gives every upstream repository the same tag list.
 func sameTags(list string) map[string]string {
-	return map[string]string{"kagent": list, "substrate": list, "agentgateway": list, "gatewayapi": list}
+	tags := map[string]string{}
+	for _, p := range pinRepos {
+		tags[p.file] = list
+	}
+	return tags
+}
+
+// with returns base with the entries of over added or replaced.
+func with(base, over map[string]string) map[string]string {
+	maps.Copy(base, over)
+	return base
+}
+
+// without returns base with the keys removed.
+func without(base map[string]string, keys ...string) map[string]string {
+	for _, key := range keys {
+		delete(base, key)
+	}
+	return base
 }
 
 func TestCheckLatestPins(t *testing.T) {
@@ -86,38 +115,44 @@ func TestCheckLatestPins(t *testing.T) {
 		{
 			name: "every pin equals the latest stable release",
 			pins: samePins("1.1.0"), tags: sameTags(lsRemote("v1.0.0", "v1.1.0")),
-			wantStderr: []string{"all 4 pins are at or ahead", "KAGENT_VERSION 1.1.0 is the latest stable release of kagent-dev/kagent"},
+			wantStderr: []string{"all 10 pins are at or ahead", "KAGENT_VERSION 1.1.0 is the latest stable release of kagent-dev/kagent"},
 			notStderr:  []string{"behind", "could not check"},
 		},
 		{
 			name: "one pin is behind and the others are current",
-			pins: map[string]string{"KAGENT_VERSION": "1.0.1", "SUBSTRATE_VERSION": "1.1.0", "AGENTGATEWAY_VERSION": "1.1.0", "GATEWAY_API_VERSION": "1.1.0"},
+			pins: with(samePins("1.1.0"), map[string]string{"KAGENT_VERSION": "1.0.1"}),
 			tags: sameTags(lsRemote("v1.0.1", "v1.1.0")), wantCode: 1,
 			wantStderr: []string{
 				"behind: KAGENT_VERSION is 1.0.1, the latest stable release of kagent-dev/kagent is 1.1.0: https://github.com/kagent-dev/kagent/releases/tag/v1.1.0",
-				"1 of 4 pins are behind",
+				"1 of 10 pins are behind",
 				"SUBSTRATE_VERSION 1.1.0 is the latest stable release of kagent-dev/substrate",
 			},
-			notStderr: []string{"behind: SUBSTRATE_VERSION", "all 4 pins"},
+			notStderr: []string{"behind: SUBSTRATE_VERSION", "all 10 pins"},
 		},
 		{
 			name: "every pin is behind and each is named with its own release URL",
-			pins: samePins("1.0.0"), tags: map[string]string{
+			pins: samePins("1.0.0"), tags: with(sameTags(lsRemote("v1.0.1", "v1.1.0")), map[string]string{
 				"kagent": lsRemote("v1.1.0"), "substrate": lsRemote("v1.2.0"), "agentgateway": lsRemote("v1.8.1"), "gatewayapi": lsRemote("v1.7.1"),
-			},
+			}),
 			wantCode: 1,
 			wantStderr: []string{
 				"behind: KAGENT_VERSION is 1.0.0, the latest stable release of kagent-dev/kagent is 1.1.0: https://github.com/kagent-dev/kagent/releases/tag/v1.1.0",
 				"behind: SUBSTRATE_VERSION is 1.0.0, the latest stable release of kagent-dev/substrate is 1.2.0: https://github.com/kagent-dev/substrate/releases/tag/v1.2.0",
 				"behind: AGENTGATEWAY_VERSION is 1.0.0, the latest stable release of agentgateway/agentgateway is 1.8.1: https://github.com/agentgateway/agentgateway/releases/tag/v1.8.1",
 				"behind: GATEWAY_API_VERSION is 1.0.0, the latest stable release of kubernetes-sigs/gateway-api is 1.7.1: https://github.com/kubernetes-sigs/gateway-api/releases/tag/v1.7.1",
-				"4 of 4 pins are behind",
+				"behind: HELM_VERSION is 1.0.0, the latest stable release of helm/helm is 1.1.0",
+				"behind: KIND_VERSION is 1.0.0, the latest stable release of kubernetes-sigs/kind is 1.1.0",
+				"behind: OPENTOFU_VERSION is 1.0.0, the latest stable release of opentofu/opentofu is 1.1.0",
+				"behind: METRICS_SERVER_VERSION is 1.0.0, the latest stable release of kubernetes-sigs/metrics-server is 1.1.0",
+				"behind: GRYPE_VERSION is 1.0.0, the latest stable release of anchore/grype is 1.1.0",
+				"behind: KUBECTL_VERSION is 1.0.0, the latest stable release of kubernetes/kubernetes in 1.0 is 1.0.1: https://github.com/kubernetes/kubernetes/releases/tag/v1.0.1",
+				"10 of 10 pins are behind",
 			},
 		},
 		{
 			name: "a pin ahead of the latest stable release passes",
-			pins: samePins("1.2.0"), tags: sameTags(lsRemote("v1.1.0")),
-			wantStderr: []string{"KAGENT_VERSION 1.2.0 is ahead of the latest stable release 1.1.0 of kagent-dev/kagent", "all 4 pins"},
+			pins: with(samePins("1.2.0"), map[string]string{"KUBECTL_VERSION": "1.1.1"}), tags: sameTags(lsRemote("v1.1.0")),
+			wantStderr: []string{"KAGENT_VERSION 1.2.0 is ahead of the latest stable release 1.1.0 of kagent-dev/kagent", "all 10 pins"},
 			notStderr:  []string{"behind"},
 		},
 		{
@@ -134,7 +169,7 @@ func TestCheckLatestPins(t *testing.T) {
 			name:       "a prerelease newer than the pin is not a release",
 			pins:       samePins("1.0.1"),
 			tags:       sameTags(lsRemote("v1.0.1", "v1.1.0-rc.1", "v1.1.0-alpha1", "v1.1.0-beta2", "v2.0.0-rc4")),
-			wantStderr: []string{"all 4 pins are at or ahead", "KAGENT_VERSION 1.0.1 is the latest stable release"},
+			wantStderr: []string{"all 10 pins are at or ahead", "KAGENT_VERSION 1.0.1 is the latest stable release"},
 			notStderr:  []string{"behind", "1.1.0", "2.0.0"},
 		},
 		{
@@ -142,45 +177,81 @@ func TestCheckLatestPins(t *testing.T) {
 			pins: samePins("1.7.0"),
 			tags: sameTags(lsRemote("v1.7.0", "conformance/v9.0.0", "monthly-2030.01", "v9.0.0-test", "dev-build", "v9.0", "v9.0.0.1",
 				"9.9.9", "v09.9.9", "v9.9.09", "va.b.c", "foo/v9.9.9", "v1.7.0+meta", "v99999999999.0.0")),
-			wantStderr: []string{"all 4 pins are at or ahead", "is the latest stable release of kagent-dev/kagent"},
+			wantStderr: []string{"all 10 pins are at or ahead", "is the latest stable release of kagent-dev/kagent"},
 			notStderr:  []string{"behind", "9.9.9", "9.0.0"},
 		},
 		{
 			name: "a remote that does not answer is reported as could not check, and the others still run",
-			pins: samePins("1.1.0"), tags: map[string]string{"substrate": lsRemote("v1.1.0"), "agentgateway": lsRemote("v1.1.0"), "gatewayapi": lsRemote("v1.1.0")},
+			pins: samePins("1.1.0"), tags: without(sameTags(lsRemote("v1.1.0")), "kagent"),
 			wantCode: 2,
 			wantStderr: []string{
 				"could not check KAGENT_VERSION: git ls-remote of https://github.com/kagent-dev/kagent failed",
 				"says nothing about whether 1.1.0 is current",
 				"SUBSTRATE_VERSION 1.1.0 is the latest stable release",
-				"1 of 4 pins could not be checked",
+				"1 of 10 pins could not be checked",
 			},
-			notStderr: []string{"all 4 pins", "KAGENT_VERSION 1.1.0 is"},
+			notStderr: []string{"all 10 pins", "KAGENT_VERSION 1.1.0 is"},
 		},
 		{
 			name: "every remote unreachable never reports a pin as current",
 			pins: samePins("1.1.0"), tags: nil, wantCode: 2,
-			wantStderr: []string{"4 of 4 pins could not be checked"},
-			notStderr:  []string{"is the latest stable release of", "all 4 pins", "behind:"},
+			wantStderr: []string{"10 of 10 pins could not be checked"},
+			notStderr:  []string{"is the latest stable release of", "all 10 pins", "behind:"},
 		},
 		{
 			name: "an unreachable remote and a pin that is behind exit 1 and report both",
-			pins: samePins("1.0.0"), tags: map[string]string{"substrate": lsRemote("v1.1.0"), "agentgateway": lsRemote("v1.0.0"), "gatewayapi": lsRemote("v1.0.0")},
+			pins: samePins("1.0.0"), tags: without(with(sameTags(lsRemote("v1.0.0")), map[string]string{"substrate": lsRemote("v1.1.0")}), "kagent"),
 			wantCode: 1,
 			wantStderr: []string{
-				"could not check KAGENT_VERSION", "behind: SUBSTRATE_VERSION is 1.0.0", "1 of 4 pins are behind", "1 of 4 pins could not be checked",
+				"could not check KAGENT_VERSION", "behind: SUBSTRATE_VERSION is 1.0.0", "1 of 10 pins are behind", "1 of 10 pins could not be checked",
 			},
 		},
 		{
 			name: "a remote with only prereleases lists no stable release",
 			pins: samePins("1.0.0"), tags: sameTags(lsRemote("v1.0.0-rc.1", "v1.0.0-rc.2")), wantCode: 2,
 			wantStderr: []string{"could not check KAGENT_VERSION: https://github.com/kagent-dev/kagent lists no stable release tag vX.Y.Z"},
-			notStderr:  []string{"all 4 pins", "behind:"},
+			notStderr:  []string{"all 10 pins", "behind:"},
 		},
 		{
 			name: "a remote with no tags lists no stable release",
 			pins: samePins("1.0.0"), tags: sameTags(""), wantCode: 2,
-			wantStderr: []string{"lists no stable release tag", "4 of 4 pins could not be checked"},
+			wantStderr: []string{"lists no stable release tag", "10 of 10 pins could not be checked"},
+		},
+		{
+			name: "a minor pin is current while a higher minor exists",
+			pins: with(samePins("1.38.0"), map[string]string{"KUBECTL_VERSION": "1.37.4"}),
+			tags: with(sameTags(lsRemote("v1.38.0")), map[string]string{"kubectl": lsRemote("v1.37.3", "v1.37.4", "v1.38.0", "v1.39.1", "v2.0.0")}),
+			wantStderr: []string{
+				"KUBECTL_VERSION 1.37.4 is the latest stable release of kubernetes/kubernetes in 1.37", "all 10 pins are at or ahead",
+			},
+			notStderr: []string{"behind", "1.39.1", "could not check"},
+		},
+		{
+			name: "a minor pin is behind in its own minor",
+			pins: with(samePins("1.38.0"), map[string]string{"KUBECTL_VERSION": "1.37.2"}),
+			tags: with(sameTags(lsRemote("v1.38.0")), map[string]string{
+				"kubectl": lsRemote("v1.37.2", "v1.37.10", "v1.37.9", "v1.37.11-rc.0", "v1.38.0"),
+			}),
+			wantCode: 1,
+			wantStderr: []string{
+				"behind: KUBECTL_VERSION is 1.37.2, the latest stable release of kubernetes/kubernetes in 1.37 is 1.37.10: " +
+					"https://github.com/kubernetes/kubernetes/releases/tag/v1.37.10",
+				"1 of 10 pins are behind",
+			},
+			notStderr: []string{"1.37.11", "could not check"},
+		},
+		{
+			name: "a minor pin whose minor has no tag upstream could not be checked",
+			pins: with(samePins("1.38.0"), map[string]string{"KUBECTL_VERSION": "1.37.4"}),
+			tags: with(sameTags(lsRemote("v1.38.0")), map[string]string{
+				"kubectl": lsRemote("v1.36.9", "v1.38.0", "v11.37.5", "v1.370.1", "v1.37.5-rc.0"),
+			}),
+			wantCode: 2,
+			wantStderr: []string{
+				"could not check KUBECTL_VERSION: https://github.com/kubernetes/kubernetes lists no stable release tag v1.37.Z",
+				"1 of 10 pins could not be checked",
+			},
+			notStderr: []string{"behind:", "all 10 pins", "KUBECTL_VERSION 1.37.4 is"},
 		},
 	}
 	for _, tc := range tests {
@@ -215,23 +286,20 @@ func TestCheckLatestPinsMalformedPin(t *testing.T) {
 		{"a word", map[string]string{"KAGENT_VERSION": "latest"}, "has 'latest'"},
 		{"empty", map[string]string{"KAGENT_VERSION": ""}, "has '', which is not a release version"},
 		{"a digest", map[string]string{"KAGENT_VERSION": "sha256:abc"}, "has 'sha256:abc'"},
-		{"missing", map[string]string{"SUBSTRATE_VERSION": "1.1.0", "AGENTGATEWAY_VERSION": "1.1.0", "GATEWAY_API_VERSION": "1.1.0"}, "could not check KAGENT_VERSION: install/versions.env does not define it"},
+		{"missing", nil, "could not check KAGENT_VERSION: install/versions.env does not define it"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			pins := map[string]string{"SUBSTRATE_VERSION": "1.1.0", "AGENTGATEWAY_VERSION": "1.1.0", "GATEWAY_API_VERSION": "1.1.0"}
-			for k, v := range tc.pins {
-				pins[k] = v
-			}
+			pins := with(samePins("1.1.0"), tc.pins)
 			if tc.name == "missing" {
-				pins = tc.pins
+				delete(pins, "KAGENT_VERSION")
 			}
 			f := pinsFixture(t, pins, sameTags(good))
 			res := f.run(t, "check-latest-pins.sh", nil)
 			assert.Equal(t, 2, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "could not check KAGENT_VERSION")
 			assert.Contains(t, res.stderr, tc.want)
-			assert.NotContains(t, res.stderr, "all 4 pins")
+			assert.NotContains(t, res.stderr, "all 10 pins")
 			assert.NotContains(t, strings.Join(f.callsTo(t, "git"), "\n"), "kagent-dev/kagent", "a pin that is no version is never looked up")
 			assert.Contains(t, res.stderr, "SUBSTRATE_VERSION 1.1.0 is the latest stable release", "the other pins are still checked")
 		})
@@ -247,6 +315,57 @@ func TestCheckLatestPinsMalformedPin(t *testing.T) {
 		assert.Empty(t, f.callsTo(t, "git"))
 		assert.NoFileExists(t, filepath.Join(f.root, "pwned"))
 	})
+}
+
+// A third column of PINS that the script does not know stops it before any lookup. The tracked script has none, so
+// the fixture's copy is changed.
+func TestCheckLatestPinsRefusesAnUnknownThirdColumn(t *testing.T) {
+	t.Parallel()
+	const line = "KUBECTL_VERSION kubernetes/kubernetes minor"
+	for _, tc := range []struct{ name, column string }{
+		{"another word", "patch"},
+		{"a capital", "Minor"},
+		{"a fourth column", "minor extra"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+			script := readRepoFile(t, "hack", "check-latest-pins.sh")
+			require.Contains(t, script, line)
+			writeFile(t, filepath.Join(f.root, "hack", "check-latest-pins.sh"),
+				strings.Replace(script, line, "KUBECTL_VERSION kubernetes/kubernetes "+tc.column, 1), 0o700)
+			res := f.run(t, "check-latest-pins.sh", nil)
+			assert.Equal(t, 3, res.code, "a setup error is not a pin that is behind: %s", res.stderr)
+			assert.Contains(t, res.stderr, "PINS gives KUBECTL_VERSION the third column '"+tc.column+"'")
+			assert.Empty(t, f.callsTo(t, "git"))
+		})
+	}
+}
+
+func TestCheckLatestPinsWatchesTheTenPins(t *testing.T) {
+	t.Parallel()
+	_, rest, ok := strings.Cut(readRepoFile(t, "hack", "check-latest-pins.sh"), "\nPINS=\"")
+	require.True(t, ok, "the script has a PINS list")
+	list, _, ok := strings.Cut(rest, "\"\n")
+	require.True(t, ok, "the PINS list ends")
+
+	assert.Equal(t, []string{
+		"KAGENT_VERSION kagent-dev/kagent",
+		"SUBSTRATE_VERSION kagent-dev/substrate",
+		"AGENTGATEWAY_VERSION agentgateway/agentgateway",
+		"GATEWAY_API_VERSION kubernetes-sigs/gateway-api",
+		"HELM_VERSION helm/helm",
+		"KIND_VERSION kubernetes-sigs/kind",
+		"OPENTOFU_VERSION opentofu/opentofu",
+		"METRICS_SERVER_VERSION kubernetes-sigs/metrics-server",
+		"GRYPE_VERSION anchore/grype",
+		"KUBECTL_VERSION kubernetes/kubernetes minor",
+	}, strings.Split(list, "\n"))
+
+	versions := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	for _, p := range pinRepos {
+		assert.Regexp(t, `^[0-9]+\.[0-9]+\.[0-9]+$`, versions[p.pin], "%s in install/versions.env", p.pin)
+	}
 }
 
 func TestCheckLatestPinsRunsGitWithNothingOfTheCallers(t *testing.T) {
@@ -381,9 +500,9 @@ func TestCheckLatestPinsGivesUpOnARemoteThatHangs(t *testing.T) {
 	res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT=1")
 	elapsed := time.Since(start)
 	assert.Equal(t, 2, res.code, res.stderr)
-	assert.Less(t, elapsed, 25*time.Second, "four hanging remotes at 1s each, not four times the stub's 30s")
+	assert.Less(t, elapsed, 60*time.Second, "ten hanging remotes at 1s each, not ten times the stub's 30s")
 	assert.Equal(t, len(pinRepos), strings.Count(res.stderr, "failed or took over 1s"), res.stderr)
-	assert.Contains(t, res.stderr, "4 of 4 pins could not be checked")
+	assert.Contains(t, res.stderr, "10 of 10 pins could not be checked")
 	assert.NotContains(t, res.stderr, "is the latest stable release")
 }
 
@@ -414,7 +533,8 @@ func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
 	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
 	// The stub starts a helper of its own, as git starts git-remote-https, and waits for it.
 	f.stub(t, "git", "sleep 60 &\necho $! >> \"$REC/helper.pids\"\nwait")
-	res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT=1")
+	// Long enough that each of the ten stubs has started its helper before it is killed, on a busy machine too.
+	res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT=3")
 	require.Equal(t, 2, res.code, res.stderr)
 
 	data, err := os.ReadFile(filepath.Join(f.rec, "helper.pids"))
