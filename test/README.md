@@ -110,7 +110,7 @@ make down    # when you are done
 `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock fixture, which `hack/orchestration-kind.sh test` sets in CI.
 `make e2e` allows 50 minutes, and CI shard `main` 90, because the workspace tests clone and wait for sandboxes.
 
-CI runs the same tests in job `e2e` on arm64, in seven shards, each on its own cluster. In each,
+CI runs the same tests in job `e2e` on arm64, in eight shards, each on its own cluster. In each,
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
 installs the gateway fixture, runs the `gatewayreview` acceptance and history tests and its two-caller tests
 (workspace runs and stopping a run) and then `make e2e` without the tests of the other shards. Each other shard
@@ -124,6 +124,7 @@ installs the same fixture and runs the tests the script lists for it, each of wh
 | `failures` | refused model calls, a dead backend, failed invocations and inference resilience |
 | `runs` | per-request Agents and their sessions |
 | `tasks` | tasks and runs through the gateway: stopping, listing, parallel runs, output schema, redelivery, personas |
+| `build` | `TestBuildHarnessProof`, after it builds the build agent's image and pushes it to the local registry |
 
 `TestCrashedRunEndsFailed` kills the worker pod that runs every sandbox. `TestSandboxNetworkFromInside` turns the
 sandbox shell on in the kagent controller's configuration, sends requests from inside a sandbox and turns the shell

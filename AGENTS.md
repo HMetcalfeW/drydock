@@ -85,7 +85,7 @@ make test-unit # `make test` without ./hack: the tofu and Python tests, the race
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live

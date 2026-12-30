@@ -161,7 +161,7 @@ host-kubeconfig-before:
 up: host-kubeconfig-before tools cluster metrics-server install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, metrics-server, kagent, gateway, image, drydock chart, orchestration gateway
 	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
-down: ## Destroy the kind cluster and the local subscription-image registry
+down: ## Destroy the kind cluster and the local image registry
 	@if test -x "$(CURDIR)/.bin/tofu"; then \
 		tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
 		tofu -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
