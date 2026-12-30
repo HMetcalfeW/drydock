@@ -17,9 +17,10 @@ const (
 	overloadedError     = "overloaded_error"
 )
 
-// The error types of injected faults on the Bedrock routes. AWS documents its own exceptions for both APIs, and
+// The error types of injected faults. On the Bedrock routes AWS documents its own exceptions for both APIs, and
 // 529 for the Messages API alone, in Anthropic's shape. Inside a stream each API has its own errors: Anthropic's
-// for Messages, and for Converse the exceptions of AWS's ConverseStream.
+// for Messages, and for Converse the exceptions of AWS's ConverseStream. Anthropic's own route answers and
+// breaks off with Anthropic's errors, which document none for 503.
 var (
 	awsFaultTypes = map[int]string{
 		http.StatusTooManyRequests:     "ThrottlingException",
@@ -32,7 +33,7 @@ var (
 		http.StatusServiceUnavailable:  awsFaultTypes[http.StatusServiceUnavailable],
 		statusOverloaded:               overloadedError,
 	}
-	messagesStreamFaultTypes = map[int]string{
+	anthropicFaultTypes = map[int]string{
 		http.StatusTooManyRequests:     "rate_limit_error",
 		http.StatusInternalServerError: "api_error",
 		statusOverloaded:               overloadedError,
@@ -44,7 +45,8 @@ var (
 	}
 )
 
-type bedrockRequest struct {
+// anthropicRequest is what the mock reads of a Messages request. It ignores every other field.
+type anthropicRequest struct {
 	Model     string            `json:"model"`
 	Messages  []json.RawMessage `json:"messages"`
 	Tools     []json.RawMessage `json:"tools"`
@@ -140,8 +142,8 @@ func (c signedCall) record(rawThinking, rawOutput json.RawMessage) bedrockLast {
 	}
 }
 
-// bedrockTurn is what the model says to a request on either Bedrock route: a script's next step, or the marker.
-// script is nil when the request holds no script.
+// bedrockTurn is what the model says to a request on a Bedrock route or on Anthropic's: a script's next step, or
+// the marker. script is nil when the request holds no script.
 func bedrockTurn(chat *chatRequest) (answer scriptTurn, script *scriptTurn, err error) {
 	script, err = nextScriptTurn(chat)
 	if err != nil {
@@ -156,33 +158,16 @@ func bedrockTurn(chat *chatRequest) (answer scriptTurn, script *scriptTurn, err 
 // handleBedrockMessages refuses a bad credential in AWS's error shape and a bad request in Anthropic's. AWS does
 // not document which shape this route uses for either.
 func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
-	invalid := func(status int, message string) { writeAnthropicError(w, status, message) }
-	call, ok := s.readSigned(w, r, invalid)
+	call, ok := s.readSigned(w, r, func(status int, message string) { writeAnthropicError(w, status, message) })
 	if !ok {
 		return
 	}
-	req, err := decodeBedrock(call.body)
-	if err != nil {
-		invalid(http.StatusBadRequest, err.Error())
-		return
-	}
-	if !s.allowModel(w, call, req.Model, req.Stream) {
-		return
-	}
-	chat := bedrockChat(call.body, req.Model, req.Stream)
-	answer, script, err := bedrockTurn(chat)
-	if err != nil {
-		invalid(http.StatusBadRequest, err.Error())
-		return
-	}
-	s.stats.recordBedrockMessages(req.Model, req.Stream, call.record(req.Thinking, req.OutputConfig))
-	// decodeBedrock has refused a body without a limit above 0.
-	s.stats.recordMaxTokens(req.Model, *req.MaxTokens)
-
-	faults := faultRoute{
-		answerTypes: messagesFaultTypes,
-		streamTypes: messagesStreamFaultTypes,
-		refuse:      func(message string) { invalid(http.StatusBadRequest, message) },
+	s.serveMessages(w, r, call.body, messagesRoute{
+		allow: func(model string, stream bool) bool { return s.allowModel(w, call, model, stream) },
+		record: func(req *anthropicRequest, _ *chatRequest) {
+			s.stats.recordBedrockMessages(req.Model, req.Stream, call.record(req.Thinking, req.OutputConfig))
+		},
+		faultTypes: messagesFaultTypes,
 		fail: func(status int, errType, message string) {
 			if errType == overloadedError {
 				writeJSON(w, status, anthropicError(errType, message))
@@ -190,37 +175,6 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 			}
 			writeAWSError(w, &awsError{status: status, errType: errType, message: message})
 		},
-	}
-	if req.Stream {
-		faults.breakOff = func(errType, message string) {
-			// The answer up to its first delta.
-			s.writeMessagesEvents(w, messagesEvents(req.Model, answer)[:4])
-			if errType == "" {
-				panic(http.ErrAbortHandler)
-			}
-			s.writeMessagesEvents(w, []streamEvent{{"error", anthropicError(errType, message)}})
-		}
-	}
-	if applyFault(w, r, chat.markerMessage(script), faults) {
-		return
-	}
-	if req.Stream {
-		s.writeMessagesEvents(w, messagesEvents(req.Model, answer))
-		return
-	}
-	block, stop := map[string]any{"type": "text", "text": answer.content}, "end_turn"
-	if answer.call != nil {
-		block, stop = messagesToolUse(answer, answer.call.Args), "tool_use"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":            messageID,
-		"type":          "message",
-		"role":          "assistant",
-		"model":         req.Model,
-		"content":       []map[string]any{block},
-		"stop_reason":   stop,
-		"stop_sequence": nil,
-		"usage":         bedrockMockUsage,
 	})
 }
 
@@ -228,8 +182,8 @@ func messagesToolUse(answer scriptTurn, input json.RawMessage) map[string]any {
 	return map[string]any{"type": "tool_use", "id": answer.callID, "name": answer.call.Call, "input": input}
 }
 
-func decodeBedrock(body []byte) (*bedrockRequest, error) {
-	var req bedrockRequest
+func decodeMessages(body []byte) (*anthropicRequest, error) {
+	var req anthropicRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, errors.New("request body is not valid JSON for a messages request")
 	}
@@ -253,7 +207,7 @@ type streamEvent struct {
 }
 
 // messagesEvents are Anthropic's Messages stream events in their documented order.
-func messagesEvents(model string, answer scriptTurn) []streamEvent {
+func messagesEvents(id, model string, answer scriptTurn) []streamEvent {
 	block, stop := map[string]any{"type": "text", "text": ""}, "end_turn"
 	deltaType, member := "text_delta", "text"
 	if answer.call != nil {
@@ -262,7 +216,7 @@ func messagesEvents(model string, answer scriptTurn) []streamEvent {
 	}
 	events := []streamEvent{
 		{"message_start", map[string]any{"type": "message_start", "message": map[string]any{
-			"id": messageID, "type": "message", "role": "assistant", "model": model,
+			"id": id, "type": "message", "role": "assistant", "model": model,
 			"content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 			"usage": bedrockUsage{InputTokens: bedrockMockUsage.InputTokens},
 		}}},

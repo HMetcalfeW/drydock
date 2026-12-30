@@ -15,7 +15,7 @@ import (
 
 const (
 	chatURL   = "/v1/chat/completions"
-	plainStat = `{"chat_completions":1,"via_gateway":0,"streamed":0,"models":{"m":1}}`
+	plainStat = `{"chat_completions":1,"via_gateway":0,"streamed":0,"models":{"m":1},"api_key_headers":{}}`
 )
 
 func effortBody(model, effortJSON string, stream bool) string {
@@ -99,7 +99,7 @@ func TestReasoningEffortWireShape(t *testing.T) {
 	do(t, http.MethodPost, ts.URL+chatURL, effortBody("claude-sonnet-5-5", `"low"`, false), nil)
 
 	got := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
-	want := `{"chat_completions":1,"via_gateway":0,"streamed":0,"models":{"claude-sonnet-5-5":1},` +
+	want := `{"chat_completions":1,"via_gateway":0,"streamed":0,"models":{"claude-sonnet-5-5":1},"api_key_headers":{},` +
 		`"reasoning_effort":{"requests":1,"last":{"model":"claude-sonnet-5-5","effort":"low"}}}`
 	assert.Equal(t, want, got, "with no Authorization header sent, the section ends the document")
 }
@@ -114,7 +114,7 @@ func TestReasoningEffortLeavesSnapshotsUntouched(t *testing.T) {
 		do(t, http.MethodPost, ts.URL+chatURL, chatBody("m", ""), nil)
 		do(t, http.MethodPost, ts.URL+chatURL, effortBody("m", `null`, false), nil)
 		got := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
-		assert.Equal(t, `{"chat_completions":2,"via_gateway":0,"streamed":0,"models":{"m":2}}`, got)
+		assert.Equal(t, `{"chat_completions":2,"via_gateway":0,"streamed":0,"models":{"m":2},"api_key_headers":{}}`, got)
 	})
 	t.Run("one plain request", func(t *testing.T) {
 		t.Parallel()
@@ -126,7 +126,7 @@ func TestReasoningEffortLeavesSnapshotsUntouched(t *testing.T) {
 		t.Parallel()
 		ts, _ := newTestServer(t)
 		do(t, http.MethodPost, ts.URL+chatURL, effortBody("m", `7`, false), nil)
-		assert.Equal(t, `{"chat_completions":0,"via_gateway":0,"streamed":0,"models":{}}`,
+		assert.Equal(t, `{"chat_completions":0,"via_gateway":0,"streamed":0,"models":{},"api_key_headers":{}}`,
 			do(t, http.MethodGet, ts.URL+"/stats", "", nil).body)
 	})
 }

@@ -6,8 +6,10 @@
 #                                          make e2e through the gateway, without the other shards' tests
 #   hack/orchestration-kind.sh test SHARD  installs the same fixture, then runs make e2e with SHARD's tests alone,
 #                                          each of which must run and pass. SHARD is sweep, cluster, profiles,
-#                                          failures, runs or tasks; cluster then runs UNINSTALL_TEST alone
-# CI runs the seven shards side by side, each on its own runner and cluster. The test lists are below.
+#                                          failures, runs, tasks or build; cluster then runs UNINSTALL_TEST
+#                                          alone, and build first builds the build agent's image
+#                                          (hack/build-image.sh) and hands its test the reference by digest
+# CI runs the eight shards side by side, each on its own runner and cluster. The test lists are below.
 # While make up runs, up builds the mock, filter and snapshot store images, untagged, and compiles the two
 # test binaries, so the later steps find their layers in the BuildKit cache and their packages in the Go
 # build cache. Those steps still build and check everything. A failed warm-up fails nothing: once make up is
@@ -68,6 +70,9 @@ readonly PROFILES_TESTS=(TestOpenRouterProfileThroughMock TestBedrockProfileThro
 readonly FAILURES_TESTS=(TestRefusedModelCalls TestDeadBackendFailsTask TestProfileSwapRestores TestOrchestratorFailedInvocationKeepsReference TestOrchestratorLabelsRefusedModelCall TestInferenceResilience)
 readonly RUNS_TESTS=(TestPerRequestResendAfterRecreate TestPerRequestEffortThroughGateway TestPerRequestTaskOutlivesItsAgent TestPerRequestRunThroughGateway TestRunSessionsListedOnlyToTheirCaller TestPerRequestBranchRefThroughGateway TestPerRequestAgentCannotBeNamed TestPerRequestAgentsAreMCPOnly TestPerRequestSessionAfterAgentDeleted TestPerRequestAgentFinalizerRemoval TestPerRequestRefusals TestPerRequestEffortAdmission)
 readonly TASKS_TESTS=(TestCancelTaskThroughGateway TestOrchestratorGateway TestListRunsThroughGateway TestParallelRunsOverlap TestOutputSchemaThroughGateway TestTaskRedeliveryRunsTheModelOnce TestReviewLostAckRecoveryDispatchesOnce TestPersonasThroughGateway)
+# build: runs the build agent's image in sandboxes, fills the worker pool and kills the worker. Its test skips
+# itself unless DRYDOCK_E2E_BUILD_IMAGE is set, which only this shard does.
+readonly BUILD_TESTS=(TestBuildHarnessProof)
 # UNINSTALL_TEST removes the release. It skips itself unless DRYDOCK_E2E_UNINSTALL=true, which only shard
 # cluster sets, in a run of its own.
 readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
@@ -297,6 +302,8 @@ install_fixture() {
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
     printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
+    # The build shard's test applies these two Agents by hand.
+    [ "$shard" != build ] || printf '    - %s\n' e2e-build e2e-build-warm
   } >"$overlay"
   # A private repository list takes exactly one caller, and this fixture admits three, so the synthetic entry
   # and that caller go in a file of their own, which TestPrivateRepository applies for its duration. The
@@ -511,14 +518,24 @@ passed() {
 shard_tests() {
   case "$1" in
     main) printf '%s\n' "${SWEEP_TESTS[@]}" "${CLUSTER_TESTS[@]}" "${PROFILES_TESTS[@]}" \
-      "${FAILURES_TESTS[@]}" "${RUNS_TESTS[@]}" "${TASKS_TESTS[@]}" ;;
+      "${FAILURES_TESTS[@]}" "${RUNS_TESTS[@]}" "${TASKS_TESTS[@]}" "${BUILD_TESTS[@]}" ;;
     sweep) printf '%s\n' "${SWEEP_TESTS[@]}" ;;
     cluster) printf '%s\n' "${CLUSTER_TESTS[@]}" ;;
     profiles) printf '%s\n' "${PROFILES_TESTS[@]}" ;;
     failures) printf '%s\n' "${FAILURES_TESTS[@]}" ;;
     runs) printf '%s\n' "${RUNS_TESTS[@]}" ;;
     tasks) printf '%s\n' "${TASKS_TESTS[@]}" ;;
+    build) printf '%s\n' "${BUILD_TESTS[@]}" ;;
   esac
+}
+
+# build_agent_image: builds the build agent's image, pushes it to the local registry and prints it by digest.
+build_agent_image() {
+  local image
+  image="$("$ROOT/hack/build-image.sh")" || die "the build agent's image could not be built"
+  [[ "$image" =~ ^[0-9.]+:5000/drydock/build-agent@sha256:[a-f0-9]{64}$ ]] ||
+    die "hack/build-image.sh did not print the image by its digest"
+  printf '%s\n' "$image"
 }
 
 # shard_pattern SHARD: the -run pattern, for main the -skip pattern, that matches shard_tests exactly, ^(A|B)$.
@@ -543,7 +560,7 @@ shard_unpassed() {
 
 # test_fixture SHARD: installs the fixture and runs SHARD's tests.
 test_fixture() {
-  local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0 unpassed
+  local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0 unpassed build_image=""
   [ "$shard" = main ] || selector=DRYDOCK_E2E_RUN
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
@@ -573,6 +590,7 @@ test_fixture() {
     jq -e '.version == 2 and .info.status == "deployed"' >/dev/null ||
     die "the orchestration fixture requires the freshly deployed drydock release"
 
+  [ "$shard" != build ] || build_image="$(build_agent_image)"
   install_fixture "$shard"
   wait_for_gateway
   kubectl -n "$NS" wait --for=condition=Ready agent/review --timeout=10m ||
@@ -587,7 +605,8 @@ test_fixture() {
   [ "$shard" != main ] || gateway_acceptance
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
-  run_e2e "$selector=$(shard_pattern "$shard")" "$scratch/e2e.log" || e2e_rc=$?
+  run_e2e "$selector=$(shard_pattern "$shard")" "$scratch/e2e.log" \
+    ${build_image:+"DRYDOCK_E2E_BUILD_IMAGE=$build_image"} || e2e_rc=$?
   # UNINSTALL_TEST destroys the release, so it runs last, in a run of its own, and only once every test of
   # shard cluster ran and passed.
   if [ "$shard" = cluster ] && [ "$e2e_rc" -eq 0 ] && [ -z "$(shard_unpassed cluster "$scratch/e2e.log")" ]; then
@@ -610,9 +629,9 @@ case "${1:-}" in
   up) up ;;
   test)
     case "${2:-}" in
-      main | sweep | cluster | profiles | failures | runs | tasks) test_fixture "$2" ;;
-      *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks" ;;
+      main | sweep | cluster | profiles | failures | runs | tasks | build) test_fixture "$2" ;;
+      *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
     esac
     ;;
-  *) die "usage: orchestration-kind.sh up | test main|sweep|cluster|profiles|failures|runs|tasks" ;;
+  *) die "usage: orchestration-kind.sh up | test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
 esac

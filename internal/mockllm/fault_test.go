@@ -356,7 +356,7 @@ func TestFaultStatsShape(t *testing.T) {
 	for k := range keys {
 		got = append(got, k)
 	}
-	assert.ElementsMatch(t, []string{"chat_completions", "via_gateway", "streamed", "models"}, got)
+	assert.ElementsMatch(t, []string{"chat_completions", "via_gateway", "streamed", "models", "api_key_headers"}, got)
 }
 
 func TestParseFault(t *testing.T) {

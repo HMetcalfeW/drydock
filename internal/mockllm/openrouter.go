@@ -67,6 +67,7 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stats.recordOpenRouter(req.Model, last)
+	s.stats.recordAPIKeys(req.Model, r.Header)
 	s.recordTools(req)
 	s.stats.recordMaxTokens(req.Model, outputLimit(req.MaxTokens))
 	s.respondChat(w, req, replyMarker+req.Model)
