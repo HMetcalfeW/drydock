@@ -1,0 +1,14 @@
+# The default StorageClass on the cluster infra/aws/eks makes (make eks-setup): an encrypted gp3 EBS volume,
+# made in the zone of the pod that first uses it, and deleted with its claim. See docs/eks.md.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: drydock-gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete

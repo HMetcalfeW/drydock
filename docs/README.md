@@ -48,8 +48,9 @@ The root README has a [table of the profiles](../README.md#profiles-and-models) 
   not run against AWS yet ([status](bedrock.md#status)).
 - [`aws-bootstrap.md`](aws-bootstrap.md): create the invoke role, the monthly budget and its stop in
   your own AWS account with `make aws-plan` and `make aws-up`.
-- [`eks.md`](eks.md): point the scripts at an Amazon EKS cluster that you have, signed in with your own AWS
-  profile. It has not run against EKS yet.
+- [`eks.md`](eks.md): run drydock on Amazon EKS. Make the cluster with `make eks-plan` and `make eks-up`, or use
+  one you have, install drydock with its mock model, and remove it all again. It has not run on AWS yet
+  ([status](eks.md#what-was-verified-and-what-was-not)).
 - [`subscription.md`](subscription.md): the opt-in mode that runs an agent on your own Claude plan,
   with setup, token handling, rotation and limits.
 

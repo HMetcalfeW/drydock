@@ -270,7 +270,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
 	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
 	writeFile(t, lib, patched, 0o700)
-	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "oci-digests.txt"} {
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "kagent-config-eks.yaml", "oci-digests.txt"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
@@ -1475,6 +1475,7 @@ func TestCheckVersions(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", tc.tf)
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			for _, s := range tc.wantStderr {
@@ -1517,6 +1518,7 @@ func TestCheckVersionsDockerfiles(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			f.write(t, tc.path, tc.content)
 			res := f.run(t, "check-versions.sh", nil)
 			if tc.want == "" {
@@ -1558,18 +1560,37 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			wantCode: 1, wantStderr: "install.substrate.version '<none>'",
 		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	// Each file is changed alone: the other keeps the committed version.
+	for _, rel := range []string{"install/kagent-config.yaml", "install/kagent-config-eks.yaml"} {
+		fixture := func(t *testing.T) *fixture {
+			t.Helper()
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
-			f.write(t, "install/kagent-config.yaml", tc.config)
+			f.writeEKSModule(t)
+			return f
+		}
+		for _, tc := range tests {
+			t.Run(rel+", "+tc.name, func(t *testing.T) {
+				f := fixture(t)
+				f.write(t, rel, tc.config)
+				res := f.run(t, "check-versions.sh", nil)
+				assert.Equal(t, tc.wantCode, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.wantStderr)
+				if tc.wantCode != 0 {
+					assert.Contains(t, res.stderr, rel+" has install.substrate.version", "the message names the file")
+				}
+			})
+		}
+		t.Run(rel+", missing", func(t *testing.T) {
+			f := fixture(t)
+			require.NoError(t, os.Remove(filepath.Join(f.root, rel)))
 			res := f.run(t, "check-versions.sh", nil)
-			assert.Equal(t, tc.wantCode, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, rel+" is missing")
 		})
 	}
 }
@@ -1580,13 +1601,14 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 	tests := []struct {
 		name       string
 		override   string
+		eksDefault string // the default of the EKS module's kubernetes_version; empty leaves the committed one
 		wantCode   int
 		wantStderr string
 	}{
 		{name: "match", wantStderr: "versions consistent"},
 		{
 			name:     "match with a digest-free tag",
-			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\n", wantStderr: "versions consistent",
+			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\n", eksDefault: "1.40", wantStderr: "versions consistent",
 		},
 		{
 			name:     "mismatch",
@@ -1619,6 +1641,10 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
+			if tc.eksDefault != "" {
+				f.setEKSKubernetesDefault(t, tc.eksDefault)
+			}
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
 			require.NoError(t, err)
@@ -1678,6 +1704,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		f.write(t, "infra/kind/versions.tf", versionsTFOK)
 		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 		f.writeGatewayTemplates(t)
+		f.writeEKSModule(t)
 		for tool, v := range versions {
 			f.binStub(t, tool, strings.Replace(output[tool], "%s", v, 1))
 		}
@@ -1761,9 +1788,11 @@ func TestCheckVersionsMissingFiles(t *testing.T) {
 		"Dockerfile is missing",
 		"infra/kind/versions.tf is missing",
 		"infra/aws/bedrock/versions.tf is missing",
+		"infra/aws/eks/versions.tf is missing",
+		"infra/aws/eks/variables.tf is missing",
 		inferenceGatewayPath + " is missing",
 		orchestrationGatewayPath + " is missing",
-		"6 version mismatch",
+		"8 version mismatch",
 	} {
 		assert.Contains(t, res.stderr, s)
 	}
@@ -2064,6 +2093,7 @@ func TestCheckVersionsAgentgateway(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}
@@ -2111,6 +2141,7 @@ func TestCheckVersionsMetricsServer(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			if tc.key != "" {
 				path := filepath.Join(f.root, "install", "versions.env")
 				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file

@@ -5,7 +5,7 @@
 
 # Pinned in infra/kind/versions.tf and .terraform.lock.hcl, not in versions.env.
 KIND_PROVIDER_VERSION=0.13.0
-# Pinned in infra/aws/bedrock/versions.tf and .terraform.lock.hcl, not in versions.env.
+# Pinned in the versions.tf and .terraform.lock.hcl of each module under infra/aws, not in versions.env.
 AWS_PROVIDER_VERSION=6.75.0
 
 failures=0
@@ -66,9 +66,9 @@ check_opentofu() {
 }
 
 check_kagent_config() {
-  local file="$ROOT/install/kagent-config.yaml" got
+  local rel="$1" file="$ROOT/$1" got
   [ -f "$file" ] || {
-    fail "install/kagent-config.yaml is missing"
+    fail "$rel is missing"
     return 0
   }
   # The version: key inside the two-space-indented install.substrate block.
@@ -78,7 +78,7 @@ check_kagent_config() {
     ins && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }
   ' "$file")"
   [ "$got" = "$SUBSTRATE_VERSION" ] ||
-    fail "install/kagent-config.yaml has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
+    fail "$rel has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
 }
 
 # KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
@@ -92,6 +92,24 @@ check_kubernetes_version() {
   }
   [ "${KUBERNETES_VERSION:-}" = "$tag" ] ||
     fail "KUBERNETES_VERSION '${KUBERNETES_VERSION:-<unset>}' differs from the version '$tag' in KIND_NODE_IMAGE (versions.env)"
+}
+
+# The EKS module's default is the minor of KUBERNETES_VERSION, so that the cluster runs the Kubernetes
+# version the manifests are validated against.
+check_eks_kubernetes_version() {
+  local rel=infra/aws/eks/variables.tf got want="${KUBERNETES_VERSION:-}"
+  want="${want%.*}"
+  [ -f "$ROOT/$rel" ] || {
+    fail "$rel is missing"
+    return 0
+  }
+  got="$(awk '
+    /^variable "kubernetes_version"/ { inv = 1; next }
+    inv && /^}/ { exit }
+    inv && $1 == "default" { gsub(/"/, "", $3); print $3; exit }
+  ' "$ROOT/$rel")"
+  [ "$got" = "$want" ] ||
+    fail "$rel has kubernetes_version default '${got:-<none>}', KUBERNETES_VERSION in versions.env is minor '$want'"
 }
 
 check_agentgateway_digests() {
@@ -286,8 +304,11 @@ check_go_mod
 check_dockerfiles
 check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
 check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
-check_kagent_config
+check_opentofu infra/aws/eks/versions.tf AWS "$AWS_PROVIDER_VERSION"
+check_kagent_config install/kagent-config.yaml
+check_kagent_config install/kagent-config-eks.yaml
 check_kubernetes_version
+check_eks_kubernetes_version
 check_agentgateway_digests
 check_oci_digests
 check_metrics_server_pins

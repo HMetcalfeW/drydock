@@ -65,7 +65,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/tofu-plugins
-          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
+          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl', 'infra/aws/eks/.terraform.lock.hcl') }}
 
       - name: Restore golangci-lint cache
         id: golangci-cache
@@ -176,13 +176,13 @@ jobs:
             .cache/jq-*
           key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
 
-      # `hack/aws.sh test` initialises the AWS module alone, so this job never saves: `static` saves a cache
-      # with the providers of both modules.
+      # `hack/aws.sh test` initialises the AWS modules alone, so this job never saves: `static` saves a cache
+      # with the providers of every module.
       - name: Restore provider plugins
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/tofu-plugins
-          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
+          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl', 'infra/aws/eks/.terraform.lock.hcl') }}
 
       - name: Restore Go cache
         id: go-cache

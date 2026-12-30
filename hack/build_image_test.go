@@ -270,6 +270,7 @@ func TestCheckVersionsBuildAgent(t *testing.T) {
 			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
 			f.write(t, tc.path, tc.content)
 			res := f.run(t, "check-versions.sh", nil)
 			if tc.ok {
