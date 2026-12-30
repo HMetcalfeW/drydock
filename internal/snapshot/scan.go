@@ -1,8 +1,8 @@
 // Package snapshot packs a folder as a one-commit Git snapshot, scans it for secrets and sends it to
 // drydock's orchestration gateway.
 //
-// The scan has two known limits: it does not see a token in UTF-16 text, and it does not look for tokens
-// inside a file name.
+// The scan knows only some shapes and file names of secrets, so it misses things; docs/local-folders.md lists
+// its limits. internal/secretrules holds the private key rules and more of the file names.
 package snapshot
 
 import (
@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/HMetcalfeW/drydock/internal/secretrules"
 )
 
 // Hit is a secret the scan found. It never holds the value. Line 0 means the file name is the finding.
@@ -47,7 +49,9 @@ func newRule(name, expr string, has ...string) rule {
 }
 
 var contentRules = []rule{
-	newRule("private-key", `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY`, "PRIVATE KEY"),
+	// A header counts wherever it stands, in a string or a comment too. The first form needs no closing dashes.
+	newRule(secretrules.PrivateKey, `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|`+secretrules.PrivateKeyHeader,
+		"PRIVATE KEY", "SECRET KEY BLOCK"),
 	{name: "aws-access-key-id", has: []string{"AKIA", "ASIA"}, re: regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), sample: "EXAMPLE"},
 	newRule("github-token", `gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9]{22}_`, "gh", "github_pat_"),
 	newRule("anthropic-key", `sk-ant-[A-Za-z0-9_-]{24}`, "sk-ant-"),
@@ -129,20 +133,14 @@ func nameRule(p string) string {
 		return "env-file"
 	case base == ".netrc":
 		return "netrc-file"
-	case base == ".git-credentials":
-		return "git-credentials-file"
-	case base == ".pgpass":
-		return "pgpass-file"
 	case base == ".pypirc":
 		return "pypirc-file"
-	case base == ".dockercfg":
-		return "dockercfg-file"
 	case base == "id_rsa" || base == "id_ed25519":
 		return "ssh-key-file"
 	case path.Ext(base) == ".p12" || path.Ext(base) == ".pfx":
 		return "pkcs12-file"
 	}
-	return ""
+	return secretrules.FileRule(p)
 }
 
 // compareHits is the order hits are printed in.
@@ -295,16 +293,20 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 		if config != nil {
 			content = io.TeeReader(content, config)
 		}
-		err = scanStream(content, rules, func(name string, line int) {
+		report := func(name string, line int) {
 			for _, p := range paths[oid] {
 				if of := only[name]; of == nil || of(p) {
 					hits.add(Hit{Rule: name, Path: p, Line: line})
 				}
 			}
-		})
+		}
+		// A private key in base64 shows no header until it is decoded.
+		encoded := secretrules.NewEncodedKeys(func(line int) { report(secretrules.PrivateKey, line) })
+		err = scanStream(io.TeeReader(content, encoded), rules, report)
 		if err != nil || body.N != 0 {
 			return errors.Join(errors.New("git cat-file ended inside a blob"), err)
 		}
+		encoded.Close()
 		if config != nil {
 			if err := scanConfig(config.Bytes(), paths[oid], hits); err != nil {
 				return err

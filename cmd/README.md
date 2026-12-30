@@ -3,7 +3,8 @@
 The Go programs that drydock builds. Each subfolder is one `package main`. `mock-llm`,
 `orchestration-filter` and `snapshot-store` keep their request handling in a package under
 [`internal/`](../internal), and their `main.go` sets up the process around it. `drydock-snapshot` keeps
-its work in `internal/snapshot` in the same way. `pr-review` keeps its gateway client in its own folder
+its work in `internal/snapshot` in the same way, with the private key and some file name rules of its scan
+in `internal/secretrules`. `pr-review` keeps its gateway client in its own folder
 and takes only the snapshot, receipt and result code from `internal/prreview`. `drydock-patch-fetch` also
 keeps its gateway client in its own folder. It checks the patch in `internal/patch`, and reads the gateway's
 settings and the bearer with `internal/snapshot`.
@@ -17,7 +18,7 @@ sends it to the gateway from your computer, and the second keeps it for a run to
 | [`mock-llm`](#mock-llm) | In the cluster, as an image | `internal/mockllm` |
 | [`orchestration-filter`](#orchestration-filter) | In the cluster, as an image | `internal/orchestration` |
 | [`pr-review`](#pr-review) | On a workstation | `cmd/pr-review` and `internal/prreview` |
-| [`drydock-snapshot`](#drydock-snapshot) | On a workstation | `internal/snapshot` |
+| [`drydock-snapshot`](#drydock-snapshot) | On a workstation | `internal/snapshot` and `internal/secretrules` |
 | [`snapshot-store`](#snapshot-store) | In the cluster, as an image | `internal/snapshotstore` |
 | [`drydock-patch-fetch`](#drydock-patch-fetch) | On a workstation | `cmd/drydock-patch-fetch` and `internal/patch` |
 
@@ -117,11 +118,15 @@ when refused before anything left the computer and 1 otherwise.
 - **What `main.go` does.** It parses the flags and the folder, catches the stop signals and prints the
   summary. With `--send` it also reads `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` and, on standard
   input, the JSON that a header helper prints with the bearer. The snapshot, the scan and the upload are
-  in `internal/snapshot`.
+  in `internal/snapshot`; the scan also uses `internal/secretrules`.
+- **Temporary copies.** A run works in a private directory under `drydock-snapshot.<uid>` in the temporary
+  directory, and first removes the copies that killed runs left there
+  ([details](../docs/local-folders.md#where-the-files-are-afterwards)).
 - **What it needs.** git 2.26 or newer in `/usr/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. It does
   not take git from `PATH`, and it does not open the folder's own `.git`.
-- **What the scan misses.** It looks for a fixed list of key and token shapes. It does not see a token in
-  UTF-16 text or inside a file name, so a preview with no hit does not show that a folder holds no secret.
+- **What the scan misses.** It looks for a fixed list of key and token shapes and file names, within bounds,
+  so a preview with no hit does not show that a folder holds no secret
+  ([the secret scan](../docs/local-folders.md#the-secret-scan)).
 - **Where it runs.** It runs on a workstation. It is not an image, and nothing in the cluster runs it.
 - **How it is built and started.** No script builds it. From a checkout, `go run ./cmd/drydock-snapshot
   FOLDER` runs the preview, and `make build` compiles it with the other packages.

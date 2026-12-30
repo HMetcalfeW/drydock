@@ -2,15 +2,18 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -192,13 +195,20 @@ func TestTake_Refuses(t *testing.T) {
 		}
 		t.Setenv("TMPDIR", other)
 		refused(t, root, "temporary directory is inside the folder")
-		requireEmpty(t, filepath.Join(root, "tmp"))
+		assert.Equal(t, []string{"b"}, entries(t, filepath.Join(root, "tmp")), "nothing is made there")
 	})
 	t.Run("TMPDIR inside the folder", func(t *testing.T) {
 		root := folder(t, map[string]string{"a": "x", "tmp/b": "x"})
 		t.Setenv("TMPDIR", filepath.Join(root, "tmp"))
 		refused(t, root, "temporary directory is inside the folder")
-		requireEmpty(t, filepath.Join(root, "tmp"))
+		assert.Equal(t, []string{"b"}, entries(t, filepath.Join(root, "tmp")), "nothing is made there")
+	})
+	t.Run("a relative TMPDIR inside the folder", func(t *testing.T) {
+		root := folder(t, map[string]string{"a": "x", "tmp/b": "x"})
+		t.Chdir(root)
+		t.Setenv("TMPDIR", "tmp")
+		refused(t, root, "temporary directory is inside the folder")
+		assert.Equal(t, []string{"b"}, entries(t, filepath.Join(root, "tmp")), "nothing is made there")
 	})
 }
 
@@ -881,4 +891,388 @@ func TestTake_APathTooLongToOpen(t *testing.T) {
 	refused(t, root, "rename it, or leave it or a directory above it out with --exclude")
 	assert.Equal(t, []string{"keep"}, paths(take(t, root, name)))
 	assert.Equal(t, []string{name + "/" + file, "keep"}, paths(take(t, root, name+"/"+name)))
+}
+
+// aged sets the last change of each path below dir to two hours ago.
+func aged(t *testing.T, dir string, paths ...string) {
+	t.Helper()
+	then := time.Now().Add(-2 * staleAge)
+	for _, p := range paths {
+		require.NoError(t, os.Chtimes(filepath.Join(dir, p), then, then))
+	}
+}
+
+func TestSweep(t *testing.T) {
+	t.Parallel()
+	const stale, fresh = tmpPrefix + "1111", tmpPrefix + "2222"
+	mine := os.Geteuid()
+	// Everything is older than later, so what stays under it stays for what it is, not for its age.
+	later := time.Now().Add(staleAge)
+	hourAgo := time.Now().Add(-staleAge)
+
+	for _, tc := range []struct {
+		name   string
+		files  []string // made below the temporary directory, each with its directories
+		links  map[string]string
+		old    []string
+		before time.Time
+		uid    int
+		gone   []string
+		kept   []string
+	}{
+		{
+			name: "an old directory with all it holds", files: []string{stale + "/repo/.git/objects/ab/cd", stale + "/pack"},
+			old: []string{stale}, before: hourAgo, uid: mine, gone: []string{stale},
+		},
+		{name: "a fresh directory", files: []string{fresh + "/pack"}, before: hourAgo, uid: mine, kept: []string{fresh + "/pack"}},
+		{
+			name: "a link of that name, and its target", files: []string{"target/a"},
+			links: map[string]string{tmpPrefix + "3333": "target"}, before: later, uid: mine,
+			kept: []string{tmpPrefix + "3333", "target/a"},
+		},
+		{name: "a file of that name", files: []string{tmpPrefix + "4444"}, before: later, uid: mine, kept: []string{tmpPrefix + "4444"}},
+		{
+			name: "a name no run makes", before: later, uid: mine,
+			files: []string{"other-1111/a", "drydock-snapshot/a", "x-" + stale + "/a", tmpPrefix + "demo/a", tmpPrefix + "12x/a", tmpPrefix + "/a", stale + ".bak/a"},
+			kept:  []string{"other-1111/a", "drydock-snapshot/a", "x-" + stale + "/a", tmpPrefix + "demo/a", tmpPrefix + "12x/a", tmpPrefix + "/a", stale + ".bak/a"},
+		},
+		{name: "one inside a subdirectory", files: []string{"sub/" + stale + "/a"}, before: later, uid: mine, kept: []string{"sub/" + stale + "/a"}},
+		{name: "a directory of another user", files: []string{stale + "/a"}, before: later, uid: mine + 1, kept: []string{stale + "/a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			for _, f := range tc.files {
+				write(t, tmp, map[string]string{f: "x"})
+			}
+			for link, target := range tc.links {
+				require.NoError(t, os.Symlink(target, filepath.Join(tmp, link)))
+			}
+			aged(t, tmp, tc.old...)
+			sweep(tmp, tc.before, tc.uid)
+			for _, p := range tc.gone {
+				assert.NoDirExists(t, filepath.Join(tmp, p))
+			}
+			for _, p := range tc.kept {
+				_, err := os.Lstat(filepath.Join(tmp, p))
+				assert.NoError(t, err, p)
+			}
+		})
+	}
+}
+
+func TestSweep_WhatItCannotReachIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	t.Run("an entry that cannot be removed does not stop the others", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		stuck, other := tmpPrefix+"1", tmpPrefix+"2"
+		write(t, tmp, map[string]string{stuck + "/shut/a": "x", stuck + "/b": "x", other + "/a": "x"})
+		shut := filepath.Join(tmp, stuck, "shut")
+		require.NoError(t, os.Chmod(shut, 0o500))                      //nolint:gosec // a directory nothing can be removed from
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(shut, 0o700)) }) //nolint:gosec // so the test can clean up
+		aged(t, tmp, stuck, other)
+		sweep(tmp, time.Now().Add(-staleAge), os.Geteuid())
+		assert.FileExists(t, filepath.Join(shut, "a"))
+		assert.NoFileExists(t, filepath.Join(tmp, stuck, "b"))
+		assert.NoDirExists(t, filepath.Join(tmp, other))
+	})
+	t.Run("a temporary directory that is not there", func(t *testing.T) {
+		t.Parallel()
+		tmp := filepath.Join(t.TempDir(), "absent")
+		sweep(tmp, time.Now(), os.Geteuid())
+		assert.NoDirExists(t, tmp)
+	})
+}
+
+// A directory that took the name after the check is not the one that was checked.
+func TestRemoveChecked_AnotherDirectoryUnderTheName(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	const name = tmpPrefix + "7"
+	write(t, tmp, map[string]string{name + "/first": "x", "second/kept": "x"})
+	root, err := os.OpenRoot(tmp)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+	checked, err := root.Lstat(name)
+	require.NoError(t, err)
+	require.NoError(t, root.Rename(name, "moved"))
+	for _, tc := range []struct {
+		name    string
+		replace func() error
+	}{
+		{"another directory", func() error { return root.Rename("second", name) }},
+		{"a link to another directory", func() error {
+			if err := root.Rename(name, "second"); err != nil {
+				return err
+			}
+			return root.Symlink("second", name)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, tc.replace())
+			removeChecked(root, name, checked)
+			assert.FileExists(t, filepath.Join(tmp, name, "kept"))
+			assert.FileExists(t, filepath.Join(tmp, "moved", "first"))
+		})
+	}
+}
+
+// A run removes what killed runs left, once it is an hour old.
+func TestTake_SweepsItsOwnDirectory(t *testing.T) {
+	tmp := privateTMPDIR(t)
+	parent := parentOf(tmp)
+	old, young := tmpPrefix+"1", tmpPrefix+"2"
+	write(t, parent, map[string]string{old + "/a": "x", young + "/a": "x"})
+	for name, age := range map[string]time.Duration{old: staleAge + time.Minute, young: staleAge - time.Minute} {
+		then := time.Now().Add(-age)
+		require.NoError(t, os.Chtimes(filepath.Join(parent, name), then, then))
+	}
+	take(t, folder(t, map[string]string{"a": "x"}))
+	assert.NoDirExists(t, filepath.Join(parent, old))
+	assert.DirExists(t, filepath.Join(parent, young))
+}
+
+// A run holds its copy for as long as it goes on, however old the directory looks.
+func TestSweep_ARunningCopyStays(t *testing.T) {
+	tmp := privateTMPDIR(t)
+	root := folder(t, map[string]string{"a": "x"})
+	s := take(t, root)
+	require.NotNil(t, s.lock)
+	require.Equal(t, parentOf(tmp), filepath.Dir(s.tmp))
+	aged(t, parentOf(tmp), filepath.Base(s.tmp))
+
+	take(t, root)
+	assert.FileExists(t, filepath.Join(s.tmp, "repo", ".git", "HEAD"))
+
+	require.NoError(t, s.lock.Close()) // as when a run ends and could not remove its copy
+	take(t, root)
+	assert.NoDirExists(t, s.tmp)
+}
+
+func TestClose_RemovesThenReleases(t *testing.T) {
+	tmp := privateTMPDIR(t)
+	s := take(t, folder(t, map[string]string{"a": "x"}))
+	require.NoError(t, s.Close())
+	requireEmpty(t, tmp)
+	info, err := os.Lstat(parentOf(tmp))
+	require.NoError(t, err, "the directory of the copies stays")
+	assert.Equal(t, os.ModeDir|0o700, info.Mode())
+	assert.ErrorIs(t, s.lock.Close(), os.ErrClosed)
+}
+
+func TestTake_RefusesADirectoryThatIsNotPrivate(t *testing.T) {
+	const left = tmpPrefix + "1"
+	// inside makes parent as a directory with a mode, with an old copy in it.
+	inside := func(mode os.FileMode) func(t *testing.T, parent string) string {
+		return func(t *testing.T, parent string) string {
+			t.Helper()
+			write(t, parent, map[string]string{left + "/a": "x"})
+			aged(t, parent, left)
+			require.NoError(t, os.Chmod(parent, mode))
+			return filepath.Join(parent, left, "a")
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, parent string) string // returns a file that has to stay
+	}{
+		{"writable by its group", inside(0o770)},
+		{"writable by others", inside(0o702)},
+		{"a link to a private directory", func(t *testing.T, parent string) string {
+			t.Helper()
+			target := t.TempDir()
+			kept := inside(0o700)(t, target)
+			require.NoError(t, os.Symlink(target, parent))
+			return kept
+		}},
+		{"a link to nothing", func(t *testing.T, parent string) string {
+			t.Helper()
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "absent"), parent))
+			return parent
+		}},
+		{"a file", func(t *testing.T, parent string) string {
+			t.Helper()
+			require.NoError(t, os.WriteFile(parent, []byte("x"), 0o600))
+			return parent
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := privateTMPDIR(t)
+			parent := parentOf(tmp)
+			kept := tc.prepare(t, parent)
+			before, err := os.Lstat(parent)
+			require.NoError(t, err)
+			refused(t, folder(t, map[string]string{"a": "x"}), quote(parent)+" must be a directory, not a link")
+			after, err := os.Lstat(parent)
+			require.NoError(t, err)
+			assert.Equal(t, before.Mode(), after.Mode())
+			assert.True(t, os.SameFile(before, after))
+			_, err = os.Lstat(kept)
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestPrivateDir(t *testing.T) {
+	t.Parallel()
+	mine := os.Geteuid()
+	for _, tc := range []struct {
+		name    string
+		path    string // below a fresh directory
+		mode    os.FileMode
+		uid     int
+		refused bool
+		fails   bool
+	}{
+		{name: "one that is not there", path: "d", uid: mine},
+		{name: "one that others can read", path: "d", mode: 0o755, uid: mine},
+		{name: "one of another user", path: "d", mode: 0o700, uid: mine + 1, refused: true},
+		{name: "one that cannot be made", path: "absent/d", uid: mine, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), filepath.FromSlash(tc.path))
+			if tc.mode != 0 {
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.Chmod(dir, tc.mode))
+			}
+			info, err := privateDir(dir, tc.uid)
+			var refusal *Refusal
+			switch {
+			case tc.refused:
+				require.ErrorAs(t, err, &refusal)
+			case tc.fails:
+				require.ErrorIs(t, err, os.ErrNotExist)
+				assert.NotErrorAs(t, err, &refusal)
+			default:
+				require.NoError(t, err)
+				assert.True(t, info.IsDir())
+				assert.Zero(t, info.Mode().Perm()&0o022)
+			}
+		})
+	}
+}
+
+func TestPrivateDir_MadeByTwoRunsAtOnce(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		dir := filepath.Join(t.TempDir(), "d")
+		errs := make([]error, 8)
+		start := make(chan struct{})
+		var all sync.WaitGroup
+		for i := range errs {
+			all.Go(func() {
+				<-start
+				_, errs[i] = privateDir(dir, os.Geteuid())
+			})
+		}
+		close(start)
+		all.Wait()
+		require.NoError(t, errors.Join(errs...))
+	}
+}
+
+func TestTake_RefusesAFolderAmongTheCopies(t *testing.T) {
+	const copyName = tmpPrefix + "12"
+	for _, tc := range []struct {
+		name string
+		path string // the folder that is named, below the directory of the copies
+		link bool
+	}{
+		{"the directory of the copies", ".", false},
+		{"a folder named as a copy is", copyName, false},
+		{"a folder further down", copyName + "/project", false},
+		{"a folder of another name", "mine", false},
+		{"a link to one", copyName, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := privateTMPDIR(t)
+			parent := parentOf(tmp)
+			write(t, parent, map[string]string{copyName + "/project/a": "x", "mine/a": "x"})
+			aged(t, parent, copyName, "mine")
+			named := filepath.Join(parent, filepath.FromSlash(tc.path))
+			if tc.link {
+				link := filepath.Join(t.TempDir(), "l")
+				require.NoError(t, os.Symlink(named, link))
+				named = link
+			}
+			refused(t, named, "where drydock-snapshot keeps its copies")
+			assert.FileExists(t, filepath.Join(parent, copyName, "project", "a"))
+			assert.FileExists(t, filepath.Join(parent, "mine", "a"))
+		})
+	}
+}
+
+func TestHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, dir string) string
+		held    bool
+	}{
+		{"a directory nobody holds", func(_ *testing.T, dir string) string { return dir }, true},
+		{"one that is held already", func(t *testing.T, dir string) string {
+			t.Helper()
+			first := hold(dir)
+			require.NotNil(t, first)
+			t.Cleanup(func() { assert.NoError(t, first.Close()) })
+			return dir
+		}, false},
+		{"one that is not there", func(_ *testing.T, dir string) string { return filepath.Join(dir, "absent") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := hold(tc.prepare(t, t.TempDir()))
+			assert.Equal(t, tc.held, got != nil)
+			if got != nil {
+				assert.NoError(t, got.Close())
+			}
+		})
+	}
+}
+
+// A program that a run starts, as git is, does not keep the lock once the run has let go of it.
+func TestHold_AStartedProgramDoesNotKeepTheLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first := hold(dir)
+	require.NotNil(t, first)
+	child := exec.CommandContext(t.Context(), "/bin/sleep", "600")
+	require.NoError(t, child.Start())
+	t.Cleanup(func() {
+		assert.NoError(t, child.Process.Kill())
+		_ = child.Wait()
+	})
+	require.NoError(t, first.Close())
+	// A program that another test is starting has every descriptor until it is running, so the lock can take a
+	// moment to come free. The one started here would keep it for as long as it runs.
+	require.Eventually(t, func() bool {
+		second := hold(dir)
+		if second == nil {
+			return false
+		}
+		return second.Close() == nil
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+func TestSweep_AtTheSameTime(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	var copies []string
+	for i := range 50 {
+		name := tmpPrefix + strconv.Itoa(i)
+		write(t, tmp, map[string]string{name + "/repo/a": "x", name + "/repo/b": "x", name + "/pack": "x"})
+		copies = append(copies, name)
+	}
+	aged(t, tmp, copies...)
+	var all sync.WaitGroup
+	for range 4 {
+		all.Go(func() { sweep(tmp, time.Now().Add(-staleAge), os.Geteuid()) })
+	}
+	all.Wait()
+	left, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	assert.Empty(t, left)
 }

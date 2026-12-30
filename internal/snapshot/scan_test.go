@@ -2,8 +2,10 @@ package snapshot
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -316,4 +318,87 @@ func TestScanStream_OnceForEachRuleAndLine(t *testing.T) {
 		got = append(got, rule+" "+strconv.Itoa(line))
 	}))
 	assert.ElementsMatch(t, []string{"private-key 1", "github-token 1", "github-token 2", "github-token 4", "github-token 5"}, got)
+}
+
+func TestTake_CredentialNames(t *testing.T) {
+	t.Parallel()
+	stopped := map[string]string{ //nolint:gosec // file names and rule names, not credentials
+		"infra/terraform.tfstate": "terraform-state-file", "infra/Terraform.TFSTATE.backup": "terraform-state-file",
+		"infra/prod.tfvars": "terraform-vars-file", "infra/PROD.TFVARS.JSON": "terraform-vars-file",
+		"keys/a.ppk": "keystore-file", "keys/STORE.JKS": "keystore-file", "app/debug.keystore": "keystore-file",
+		"vault.kdbx":        "keystore-file",
+		"home/.vault-token": "credential-file", "home/.ENVRC": "credential-file", "web/.htpasswd": "credential-file",
+		"cloud/credentials.json": "credential-file", "cloud/Service-Account.json": "credential-file",
+		"home/.config/hub":   "credential-file",
+		"cluster/KubeConfig": "kubeconfig-file",
+		"home/.ssh/id_ecdsa": "ssh-key-file", "home/ID_ED25519_SK": "ssh-key-file",
+		"home/_netrc": "netrc-file",
+	}
+	passed := []string{
+		"tfstate.md", "envrc.txt", "secrets/notes.md", "secrets/app.yaml", ".aws/readme.md", "ca.pem", "server.key",
+		"ssh/id_ecdsa.pub", "pkg/kubeconfig/loader.go", "a.ppk.d/notes.md", ".env.example", ".env.sample",
+		".env.template", ".env.dist", "certs/ca.b64",
+	}
+	certificate := "-----BEGIN " + "CERTIFICATE-----\n" + fill + "\n-----END " + "CERTIFICATE-----\n"
+	files := map[string]string{}
+	var want []Hit
+	for name, rule := range stopped {
+		files[name] = "x\n"
+		want = append(want, Hit{rule, name, 0})
+	}
+	for _, name := range passed {
+		files[name] = "x\n"
+	}
+	files["ca.pem"] = certificate
+	files["certs/ca.b64"] = base64.StdEncoding.EncodeToString([]byte(certificate))
+	slices.SortFunc(want, compareHits)
+	s := take(t, folder(t, files))
+	assert.Equal(t, want, s.Hits)
+	assert.Equal(t, len(want), s.HitCount)
+}
+
+func TestTake_PrivateKeys(t *testing.T) {
+	t.Parallel()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	certificate := "-----BEGIN " + "CERTIFICATE-----\n" + fill + "\n-----END " + "CERTIFICATE-----\n"
+	encode := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	key := encode(header + "\n" + fill + "\n")
+	wrapped := "  " + key[:20] + "\n  " + key[20:40] + "\n  " + key[40:] + "\n"
+	for _, tc := range []struct {
+		name, file, content string
+		line                int // 0 is no hit
+	}{
+		{"base64 in a kubeconfig", "admin.conf", "users:\n- user:\n    client-key-data: " + key + "\n", 3},
+		{"base64 in a Secret manifest", "deploy/tls-secret.yaml", "kind: Secret\ndata:\n  tls.crt: " + encode(certificate) + "\n  tls.key: " + key + "\n", 4},
+		{"wrapped base64", "deploy/values.yaml", "key: |\n" + wrapped, 2},
+		{"base64 of a certificate and then a key", "bundle.txt", encode(certificate + header + "\n" + fill), 1},
+		{"base64 in a binary file", "blob.bin", "\x00\xff\n\x00" + key + "\x00\xfe", 2},
+		{"base64 far into a file", "long.txt", strings.Repeat("0123456789\n", 40000) + "k: " + key, 40001},
+		{"base64 wrapped across two reads", "split.txt", strings.Repeat(".", scanOverlap+scanWindow-30) + "\n" + wrapped, 2},
+		{"escaped newlines in JSON", "account.json", "{\n  \"private_key\": \"" + header + `\n` + fill + `\n"` + "\n}\n", 2},
+		{"a PGP secret block in a string", "key.py", "K = '-----BEGIN PGP " + "SECRET KEY BLOCK-----" + `\n\n` + fill + "'\n", 1},
+		{"a header with lower-case words in a string", "key.js", `k = "-----BEGIN my_` + "PRIVATE KEY-----" + `\n` + fill + `"`, 1},
+		{"a header that lost its closing dashes", "cut.txt", "-----BEGIN " + "RSA PRIVATE" + " KEY", 1},
+		{"a public certificate", "ca.pem", certificate, 0},
+		{"base64 of a certificate", "tls.yaml", "tls.crt: " + encode(certificate+certificate) + "\n", 0},
+		{"base64 of a public key", "pub.yaml", "k: " + encode("-----BEGIN "+"PUBLIC KEY-----\n"+fill), 0},
+		{"a certificate in a JSON string", "ca.json", `{"ca": "-----BEGIN CERTIFICATE-----\n` + fill + `"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := take(t, folder(t, map[string]string{tc.file: tc.content}))
+			var want []Hit
+			if tc.line > 0 {
+				want = []Hit{{"private-key", tc.file, tc.line}}
+			}
+			assert.Equal(t, want, s.Hits)
+			assert.Equal(t, len(want), s.HitCount)
+			got := s.Summary()
+			assert.NotContains(t, got, key[:16], "neither the value nor part of it")
+			assert.NotContains(t, got, fill[:16])
+		})
+	}
+	t.Run("one value at two paths", func(t *testing.T) {
+		s := take(t, folder(t, map[string]string{"a.yaml": key, "b/c.yaml": key}))
+		assert.Equal(t, []Hit{{"private-key", "a.yaml", 1}, {"private-key", "b/c.yaml", 1}}, s.Hits)
+	})
 }

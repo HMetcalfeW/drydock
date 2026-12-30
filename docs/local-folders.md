@@ -195,32 +195,60 @@ Three size limits apply to the files as checked out:
 
 The command scans the files that would go in, and sends nothing while it finds one of these:
 
-- a private key in PEM form;
+- a private key header, PEM or PGP, wherever it stands in a file, such as in a JSON, YAML or source string with
+  escaped newlines, or in a comment;
+- a private key in base64, as in a Kubernetes Secret or the `client-key-data` of a kubeconfig, line-wrapped or
+  not. Only base64 that starts at a PEM header is decoded, so a certificate followed by a key in one value is
+  seen. At most 64 KiB of one value's base64 is decoded, and at most 4,096 values in one file: the next one is
+  reported as `private-key` without being decoded;
 - the shape of an AWS access key ID, or of a GitHub, GitLab personal (`glpat-`), Anthropic, OpenRouter,
   OpenAI, Slack, Stripe or Google key, or a token in `.npmrc`;
 - a `config.json`, in any directory, with an `auths` entry that holds an `auth`, `password`, `identitytoken` or
   `registrytoken` value, as Docker writes a login. A `config.json` that is not valid JSON or is over 1 MiB is
   checked only in a `.docker` directory, line by line;
 - a file named `.env` or `.env.*` (but not `.env.example`, `.env.sample`, `.env.template` or `.env.dist`),
-  `.netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, `.dockercfg`, `id_rsa`, `id_ed25519`, `*.p12` or `*.pfx`.
+  `.netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, `.dockercfg`, `id_rsa`, `id_ed25519`, `*.p12` or `*.pfx`;
+- a Terraform state or variables file (`*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`), a file named
+  `kubeconfig`, or a key store (`*.jks`, `*.keystore`, `*.kdbx`, `*.ppk`);
+- a file named `.boto`, `.dockerconfigjson`, `.envrc`, `.htpasswd`, `.my.cnf`, `.s3cfg`, `.terraformrc`,
+  `terraform.rc`, `.vault-token`, `_netrc`, `id_dsa`, `id_ecdsa`, `id_ecdsa_sk`, `id_ed25519_sk`,
+  `application_default_credentials.json`, `client_secret.json`, `credentials.json`, `credentials.tfrc.json`,
+  `secret.json`, `secrets.json`, `service-account.json`, `service_account.json` or `serviceaccount.json`, and a
+  file `.config/hub` or anything below a directory of that name.
 
-There is no override. It also stops on test keys. Remove the secret, or leave the file out with `--exclude`.
+A name counts in any letter case. A file is judged by its own name, not by the names of the directories above
+it (apart from `.config/hub`). There is no override. It also stops on test keys. Remove the secret, or leave the
+file out with `--exclude`.
 
 **It misses things.** It looks only for the shapes and names above. It does not see a password, a connection
 string, a JSON Web Token (JWT), an AWS secret access key without its ID, a token of another service, or a token
-in UTF-16 text or inside a file name. A file such as `prod.env` is not stopped for its name. A clean scan does
-not mean that the folder holds no secret. The scan runs on your computer only: the gateway does not scan.
+or key in UTF-16 text, inside a file name, or in a compressed file or archive. A key in base64 may not be seen when
+the encoded value does not start with a PEM header, when anything but spaces and line breaks splits the value
+(such as quotes or a written `\n`) before the key's header ends, when it is URL-safe base64 or encoded twice,
+or when it lies past the bounds above. A private key in binary (DER) form is seen only by a name above. A file
+such as `prod.env`, `*.pem` or `*.key` is not stopped for its name, and neither is a file for being in a
+directory such as `secrets`, `.ssh` or `.aws`. A clean scan does not mean that the folder holds no secret. The
+scan runs on your computer only: the gateway does not scan.
 
 ## Where the files are afterwards
 
 | Place | For how long | Who can read it |
 |---|---|---|
-| Your computer: a temporary copy | until the command ends | you |
+| Your computer: a temporary copy | until the command ends; see below for a command that is killed | you |
 | The snapshot store, on the disk of its pod | 60 minutes after the last upload of the same files (`orchestration.snapshotKeepMinutes`), or until the pod restarts, whichever is first | the run that names it; the cluster's operator |
 | The run's sandbox: a prepared copy for the agent | while its per-request Agent exists, up to 24 hours by default ([cleanup](orchestrator.md#cleanup)) | the runs on it; the operator |
 | Sessions and results | until the session expires, 25 hours after its last activity. A session continued late can last about 49 hours, and an unfinished task keeps it longer | you, through the gateway; the operator |
 | The model provider | under its terms. drydock cannot delete it | the provider |
 
+- The temporary copy is made in `drydock-snapshot.<uid>` (`<uid>` is your user ID), a directory in the temporary
+  directory (`TMPDIR`, else `/tmp`). It stays after a run. The command uses it only when it is a directory, not a
+  link, that you own and that only you can write to, and refuses to pack a folder inside it.
+- A command that is killed (`kill -9`, a power loss) cannot remove its temporary copy. A `drydock-snapshot-*`
+  directory with your files in it then stays in `drydock-snapshot.<uid>`. The next `drydock-snapshot` that uses the
+  same temporary directory removes it once it has not changed for an hour. A command that is still running holds a
+  lock (`flock`) on its copy, so another one leaves it, however long it runs. drydock removes a left copy in no
+  other way, and on a file system without `flock`, as some network file systems are, not at all. Delete it
+  yourself if you want it gone sooner.
 - The store has no backup and no delete command. To drop every snapshot at once, the operator restarts it:
   `kubectl -n kagent rollout restart deployment/drydock-snapshots`.
 - The gateway runs a snapshot only for the identity that uploaded it, and the store lists nothing. All your
@@ -302,6 +330,7 @@ Exit status 2 means that nothing left your computer. Status 1 is any other failu
 |---|---|
 | `refusing to pack ...`, `... is inside a .git directory`, `... is not a folder` | Name a project folder |
 | `the temporary directory is inside the folder` | Set `TMPDIR` to a directory outside it |
+| `... must be a directory, not a link, that you own ...` | Remove what is at that path, or set `TMPDIR` to another directory |
 | `no git 2.26 or newer starts in ...` | Install git in one of the listed directories |
 | `nothing to pack` | Check the folder and its `.gitignore` files |
 | `... over the limit of N MiB`, `packing the folder took longer than 10m0s` | Leave files out with `--exclude` or `.gitignore`, or raise `--max-mib` |

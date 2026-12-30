@@ -2,20 +2,20 @@ package prreview
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/HMetcalfeW/drydock/internal/secretrules"
 )
 
 func safeGitPath(name string) bool {
@@ -28,15 +28,14 @@ func sensitivePath(name string) bool {
 	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
 		switch part {
 		case "..", ".git", ".aws", ".ssh", ".gnupg", ".kube", ".docker", ".netrc", ".npmrc",
-			".pypirc", "credentials", "credentials.json", "kubeconfig", "id_rsa", "id_ed25519",
+			".pypirc", "credentials", "id_rsa", "id_ed25519",
 			"secrets", "secret.yml", "secret.yaml", "secrets.yml", "secrets.yaml":
 			return true
 		}
-		if strings.Contains(part, ".env.") || strings.HasSuffix(part, ".env") ||
+		if secretrules.NameRule(part) != "" ||
+			strings.Contains(part, ".env.") || strings.HasSuffix(part, ".env") ||
 			strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") ||
-			strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") ||
-			strings.HasSuffix(part, ".tfstate") || strings.HasSuffix(part, ".tfvars") ||
-			strings.Contains(part, ".tfstate.") {
+			strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") {
 			return true
 		}
 	}
@@ -51,26 +50,7 @@ func drydockConfigPath(name string) bool {
 
 // credentialPath reports whether a slash-separated path has a credential name that is refused only for
 // files about to be sent. Like drydockConfigPath, it is not part of sensitivePath.
-func credentialPath(name string) bool {
-	lower := strings.ToLower(name)
-	for part := range strings.SplitSeq(lower, "/") {
-		switch part {
-		case ".envrc", ".git-credentials", ".pgpass", ".htpasswd", ".vault-token", ".terraformrc",
-			"terraform.rc", "_netrc", ".boto", ".s3cfg", ".my.cnf", ".dockerconfigjson", "id_dsa",
-			"id_ecdsa", "id_ecdsa_sk", "id_ed25519_sk", "secret.json", "secrets.json",
-			"service-account.json", "service_account.json", "serviceaccount.json",
-			"application_default_credentials.json", "client_secret.json", "credentials.tfrc.json", ".dockercfg":
-			return true
-		}
-	}
-	// A suffix names a kind of file, so it counts on the last component only: a source directory may
-	// carry one.
-	switch path.Ext(lower) {
-	case ".jks", ".keystore", ".kdbx", ".ppk":
-		return true
-	}
-	return strings.HasSuffix(lower, ".tfvars.json") || strings.Contains("/"+lower+"/", "/.config/hub/")
-}
+func credentialPath(name string) bool { return secretrules.CredentialPath(name) }
 
 func plainText(value string) bool {
 	return utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
@@ -92,47 +72,10 @@ func containsPrivateKey(data []byte) bool {
 	return false
 }
 
-// privateKeyHeader is the pattern of the headers that open a private key.
-const privateKeyHeader = `-----BEGIN (?:PGP (?:PRIVATE|SECRET) KEY BLOCK|[A-Za-z0-9 _-]{0,64}PRIVATE KEY)-----`
-
-// embeddedPrivateKey matches a private key header anywhere that key-like text follows, as in a key kept
-// in a JSON, YAML or source string or in a comment. RE2 matches in linear time, however many headers a file holds.
-var embeddedPrivateKey = regexp.MustCompile(privateKeyHeader +
-	// Spacing, quotes, concatenation, comment marks and margins may stand before the key.
-	`(?:[\s"'+,#*;>|` + "`" + `-]|//` +
-	// An escaped line break or tab is taken whole, so that none of its letters counts as key text.
-	`|\\+(?:[nrt]|\r?\n|(?i:u000|x0)[9aAdD])` +
-	// So are a string prefix, as before Python bytes, and a join between quoted parts, as in PHP.
-	`|(?i:[rbuf]{1,2})["']|["']\s*\.\s*["'])*` +
-	`(?:[A-Za-z0-9+/]{20}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):)`)
-
-var (
-	decodedPrivateKey = regexp.MustCompile(privateKeyHeader)
-	leadingBase64     = regexp.MustCompile(`^[A-Za-z0-9+/]*`)
-)
-
-// encodedBegin is how the base64 form of a PEM header starts, as in a Kubernetes Secret or a kubeconfig.
-const encodedBegin = "LS0tLS1CRUdJTi"
-
-// encodedPrivateKey reports whether base64 text that starts at a PEM header holds a private key header,
-// there or further on. Line wrapping is removed first. Each run ends before the next marker, so no two
-// overlap and a value that follows another is decoded from its own start.
-func encodedPrivateKey(data []byte) bool {
-	parts := bytes.Split(bytes.Join(bytes.Fields(data), nil), []byte(encodedBegin))
-	for _, part := range parts[1:] {
-		// A run cut mid-group still decodes up to the cut.
-		decoded, _ := base64.RawStdEncoding.DecodeString(encodedBegin + string(leadingBase64.Find(part)))
-		if decodedPrivateKey.Match(decoded) {
-			return true
-		}
-	}
-	return false
-}
-
 // outgoingPrivateKey is the check for content about to be sent. Receipts apply only containsPrivateKey
 // to the reasoning that older runs saved.
 func outgoingPrivateKey(data []byte) bool {
-	return containsPrivateKey(data) || embeddedPrivateKey.Match(data) || encodedPrivateKey(data)
+	return containsPrivateKey(data) || secretrules.EmbeddedPrivateKey(data) || secretrules.EncodedPrivateKey(data)
 }
 
 var errCriteriaInConfig = errors.New("criteria file must not be in a .config/drydock directory")

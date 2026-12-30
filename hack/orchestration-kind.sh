@@ -364,7 +364,7 @@ check_gateway_test_files() {
   local extra
   command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that test/gatewayreview builds from tracked files only"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum test/gatewayreview internal/prreview internal/orchestration | tr '\0' '\n')" ||
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum test/gatewayreview internal/prreview internal/secretrules internal/orchestration | tr '\0' '\n')" ||
     die "git cannot list the files test/gatewayreview builds from; is $ROOT a git work tree?"
   [ -z "$extra" ] || die "the gateway acceptance test sources hold files git does not track (untracked or ignored); go test would compile them. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
