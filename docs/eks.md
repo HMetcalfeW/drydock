@@ -28,8 +28,9 @@ Checked without an AWS account:
 - Nobody has applied the module to a real AWS account, and `make eks-scan` has not run against one.
 - The two IAM policies below have never been used. They were written from the module's resources, and their actions,
   resources and conditions were compared with AWS's service authorization reference. The first real apply is their
-  first real use. Expect an `AccessDenied` or two, and read each one before you widen anything. The likeliest is
-  `ec2:RunInstances` when EKS makes a node group: AWS does not document what that check asks for.
+  first real use, and a missing right can stop it. Expect an `AccessDenied` or two, and read each one before you widen
+  anything. The likeliest is `ec2:RunInstances` when EKS makes a node group: AWS does not document what that check
+  asks for.
 - No script has signed in to a real cluster.
 - `make eks-setup`, `make install`, `make gateway` and `make profile` have not run on EKS. So it is not known
   that the pods start, that volumes are made, or that the network blocks what a NetworkPolicy forbids.
@@ -266,6 +267,11 @@ cluster's operator and caller roles.
                   "arn:aws:iam::<account-id>:role/aws-service-role/autoscaling.amazonaws.com/*"],
      "Condition": {"StringEquals": {"iam:AWSServiceName":
        ["eks.amazonaws.com", "eks-nodegroup.amazonaws.com", "autoscaling.amazonaws.com"]}}},
+    {"Sid": "ReadServiceLinkedRoles", "Effect": "Allow", "Action": "iam:GetRole",
+     "Resource": [
+       "arn:aws:iam::<account-id>:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+       "arn:aws:iam::<account-id>:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+       "arn:aws:iam::<account-id>:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"]},
     {"Sid": "AssumeClusterRoles", "Effect": "Allow", "Action": "sts:AssumeRole",
      "Resource": ["arn:aws:iam::<account-id>:role/<cluster-name>-operator",
                   "arn:aws:iam::<account-id>:role/<cluster-name>-caller"]},
@@ -468,10 +474,10 @@ own role in `--role-arn`.
 ```sh
 aws eks update-kubeconfig --kubeconfig ~/.config/drydock/eks-kubeconfig --name <cluster-name> --region <region> \
   --role-arn arn:aws:iam::<account-id>:role/<cluster-name>-operator --profile drydock
-k() { .bin/kubectl --kubeconfig ~/.config/drydock/eks-kubeconfig "$@"; }
+eksk() { .bin/kubectl --kubeconfig ~/.config/drydock/eks-kubeconfig "$@"; }
 ```
 
-The rest of this page uses `k` for that command.
+The rest of this page uses `eksk` for that command.
 
 ## A disposable cluster
 
@@ -480,8 +486,8 @@ profile, so no paid model and no stored key can reach it. The cluster must say t
 it yourself, and no script does it for you:
 
 ```sh
-uid=$(k get namespace kube-system -o jsonpath='{.metadata.uid}')
-k -n kube-system create configmap drydock-e2e-disposable \
+uid=$(eksk get namespace kube-system -o jsonpath='{.metadata.uid}')
+eksk -n kube-system create configmap drydock-e2e-disposable \
   --from-literal=mode=disposable --from-literal=cluster_uid="$uid"
 (umask 077 && .bin/jq --arg uid "$uid" '. + {cluster_uid: $uid}' ~/.config/drydock/cluster-trust.json \
   >~/.config/drydock/disposable-trust.json) &&
@@ -602,11 +608,11 @@ drydock's install makes two volume claims, and each claim made an EBS volume. Th
 them, so delete the claims while the cluster still runs. This erases drydock's sessions and sandbox snapshots.
 
 ```sh
-k -n ate-system scale deployment rustfs --replicas=0
-k -n kagent scale deployment kagent-postgresql --replicas=0
-k -n ate-system delete persistentvolumeclaim rustfs-data
-k -n kagent delete persistentvolumeclaim kagent-postgresql
-k get persistentvolume
+eksk -n ate-system scale deployment rustfs --replicas=0
+eksk -n kagent scale deployment kagent-postgresql --replicas=0
+eksk -n ate-system delete persistentvolumeclaim rustfs-data
+eksk -n kagent delete persistentvolumeclaim kagent-postgresql
+eksk get persistentvolume
 ```
 
 Wait until the last command no longer lists the two volumes.
@@ -647,7 +653,8 @@ It deletes nothing. It prints one line for each thing it finds:
 found <region> <kind> <identifier>
 ```
 
-One resource can be on two lines. Its exit status says what happened:
+One resource can be on two lines. Many identifiers are ARNs, which hold your account ID, so read the lines before
+you paste them anywhere. The exit status says what happened:
 
 | Status | Meaning |
 |---|---|

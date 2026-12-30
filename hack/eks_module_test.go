@@ -358,7 +358,8 @@ func TestEKSModuleClusterIsMadeAfterWhatItNeeds(t *testing.T) {
 
 func TestEKSModuleNodesAndAddonsAreMadeAfterWhatTheyNeed(t *testing.T) {
 	t.Parallel()
-	// A node that boots before its network add-ons, its policies or its route out never joins.
+	// A node that boots before its network add-ons, its policies or its route out never joins. A destroy that
+	// removes the NAT gateway's own route out first cuts that way out while nodes are still being removed.
 	node := []string{
 		"aws_eks_addon.vpc_cni", "aws_eks_addon.kube_proxy", "aws_iam_role_policy_attachment.node",
 		"aws_route.private", "aws_route_table_association.private",
@@ -371,6 +372,7 @@ func TestEKSModuleNodesAndAddonsAreMadeAfterWhatTheyNeed(t *testing.T) {
 		resource string
 		after    []string
 	}{
+		{resource: "aws_nat_gateway.main", after: []string{"aws_route.public", "aws_route_table_association.public"}},
 		{resource: "aws_eks_node_group.system", after: node},
 		{resource: "aws_eks_node_group.worker", after: node},
 		{resource: "aws_eks_addon.coredns", after: []string{"aws_eks_node_group.system"}},

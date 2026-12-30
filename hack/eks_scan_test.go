@@ -418,6 +418,22 @@ func TestEKSScanNeverReadsAFailureAsNothing(t *testing.T) {
 		assert.Contains(t, res.stderr, "AccessDeniedException", "what aws said")
 		assert.Contains(t, res.stderr, "error: the scan is incomplete\n")
 	})
+
+	t.Run("what aws said is printed without an account number", func(t *testing.T) {
+		t.Parallel()
+		said := func(caller, owner string) string {
+			return "An error occurred (AccessDeniedException) when calling the DescribeLogGroups operation: User: arn:aws:sts::" +
+				caller + ":assumed-role/eks-drydock-operator/drydock is not authorized on resource: arn:aws:logs:eu-west-1:" +
+				owner + ":log-group::log-stream:"
+		}
+		f := eksScanFixture(t, eksRule{match: inEU("logs"), rc: 254, err: "\n" + said(wsAccount, wsOtherAccount) + "\n"})
+		res := f.eksScan(t)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "eks-scan.sh: aws: "+said("<account-id>", "<account-id>")+"\n")
+		for _, account := range []string{wsAccount, wsOtherAccount} {
+			assert.NotContains(t, res.stdout+res.stderr, account)
+		}
+	})
 }
 
 // The AWS CLI follows the pages of a list by itself, unless an option tells it not to.

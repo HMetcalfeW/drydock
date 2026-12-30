@@ -75,7 +75,8 @@ failed() {
   log "could not read $1 in $2"
   while IFS= read -r line; do
     [ -z "$line" ] || {
-      log "aws: $line"
+      # AWS's message can hold the caller's ARN, and with it the account number.
+      log "aws: $(printf '%s\n' "$line" | sed -E 's/[0-9]{12}/<account-id>/g')"
       break
     }
   done <<<"$err"

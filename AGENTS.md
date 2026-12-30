@@ -507,9 +507,15 @@ is a shell variable (`REAL_HOME`) read only for the inputs that need it: the def
 `aws.tfvars` (`bedrock_account`), `eks.tfvars` (`eks_tfvars`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
-`hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep
-the user's real `HOME` (the profile's config and SSO cache; aws's CLI history file is in the scratch home), the
-other children get the scratch one. `hack/aws.sh` also checks its providers against the tracked lock file
+`hack/aws.sh`, the aws child of `put-aws-secret.sh` (`assume_invoke_role`), the aws of `hack/eks-scan.sh` and the aws
+of the EKS sign-in are the exceptions: tofu and aws keep the user's real `HOME` (the profile's config and SSO cache;
+aws's CLI history file is in the scratch home), the other children get the scratch one. The EKS sign-in is the `exec`
+entry that `hack/existing-admin.sh` writes (below), so there kubectl and helm start aws; it refuses an alias that
+replaces the CLI's `eks` command. `hack/eks-scan.sh` takes the account, region and cluster that it checks from
+`eks.tfvars` (`eks_tfvars`) and refuses an alias that replaces a command it runs: `sts`, `ec2`, `eks`, `logs`, `iam`,
+`resourcegroupstaggingapi` or `autoscaling` (`refuse_aws_alias`). `TestEKSScanRunsOnlyTheSystemAWS`,
+`TestEKSScanRefuses` and `TestEKSScanReadsTheClusterName` (`hack/eks_scan_test.go`) and `TestExistingAdminEKS`
+(`hack/existing_admin_eks_test.go`) cover this. `hack/aws.sh` also checks its providers against the tracked lock file
 (a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
 `hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
 not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81

@@ -49,7 +49,9 @@ resource "aws_nat_gateway" "main" {
 
   tags = { Name = "${var.cluster_name}-nat" }
 
-  depends_on = [aws_internet_gateway.main]
+  # The public subnet's route is the gateway's own way out. So a destroy keeps that route until the gateway
+  # is gone, and the gateway goes only after the nodes, which wait for the private route.
+  depends_on = [aws_internet_gateway.main, aws_route.public, aws_route_table_association.public]
 }
 
 resource "aws_route_table" "public" {

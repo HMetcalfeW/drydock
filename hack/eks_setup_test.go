@@ -2,6 +2,7 @@ package hack_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -520,6 +521,107 @@ type iamPolicy struct {
 	Statement []iamStatement
 }
 
+// eksStatements is every statement of the two policies of docs/eks.md by its ID, without its actions: its effect,
+// its resources and its whole condition block. TestEKSPolicies compares the document with it, so a statement that
+// is added, removed or loosened fails.
+func eksStatements() map[string]map[string]iamStatement {
+	type when = map[string]map[string]iamStrings
+	const (
+		ec2      = "arn:aws:ec2:<region>:<account-id>:"
+		eks      = "arn:aws:eks:<region>:<account-id>:"
+		role     = "arn:aws:iam::<account-id>:role/"
+		linked   = role + "aws-service-role/"
+		boundary = "arn:aws:iam::<account-id>:policy/DrydockEksBoundary"
+		managed  = "arn:aws:iam::aws:policy/"
+		logGroup = "arn:aws:logs:<region>:<account-id>:log-group:/aws/eks/<cluster-name>/cluster"
+		template = ec2 + "launch-template/*"
+	)
+	allow := func(condition when, resources ...string) iamStatement {
+		return iamStatement{Effect: "Allow", Resource: resources, Condition: condition}
+	}
+	deny := func(condition when, resources ...string) iamStatement {
+		return iamStatement{Effect: "Deny", Resource: resources, Condition: condition}
+	}
+	equals := func(key string, values ...string) when { return when{"StringEquals": {key: values}} }
+	inRegion := equals("aws:RequestedRegion", "<region>")
+	requestTag := equals("aws:RequestTag/drydock:cluster", "<cluster-name>")
+	resourceTag := equals("aws:ResourceTag/drydock:cluster", "<cluster-name>")
+	underBoundary := when{"ArnEquals": {"iam:PermissionsBoundary": {boundary}}}
+
+	return map[string]map[string]iamStatement{
+		eksProvisionerPolicy: {
+			"ReadsWithoutAResource": allow(nil, "*"),
+			"ReadCluster":           allow(nil, "arn:aws:eks:*:<account-id>:cluster/<cluster-name>"),
+			"ReadNetwork":           allow(inRegion, "*"),
+			"CreateTagged":          allow(requestTag, ec2+"*"),
+			"ChangeTagged":          allow(resourceTag, ec2+"*"),
+			"TagAtCreate": allow(equals("ec2:CreateAction", "CreateVpc", "CreateSubnet", "CreateInternetGateway",
+				"AllocateAddress", "CreateNatGateway", "CreateRouteTable", "CreateVpcEndpoint", "CreateLaunchTemplate",
+				"RunInstances"), ec2+"*"),
+			"TagDefaultGroup":  allow(requestTag, ec2+"security-group/*"),
+			"DetachOurAddress": allow(nil, ec2+"network-interface/*"),
+			"NodeGroupLaunchCheck": allow(when{"ArnLike": {"ec2:LaunchTemplate": {template}}},
+				ec2+"instance/*", ec2+"volume/*", ec2+"network-interface/*",
+				"arn:aws:ec2:<region>::image/*", "arn:aws:ec2:<region>::snapshot/*"),
+			"NodeGroupLaunchGroup": allow(when{
+				"StringEquals": {"aws:ResourceTag/aws:eks:cluster-name": {"<cluster-name>"}},
+				"ArnLike":      {"ec2:LaunchTemplate": {template}},
+			}, ec2+"security-group/*"),
+			"NeverLaunchFromYourOwnDisks": deny(equals("ec2:Owner", "<account-id>"),
+				"arn:aws:ec2:<region>::image/*", "arn:aws:ec2:<region>::snapshot/*"),
+			"CreateClusterTagged": allow(when{"StringEquals": {
+				"aws:RequestTag/drydock:cluster": {"<cluster-name>"}, "aws:RequestedRegion": {"<region>"},
+			}}, "*"),
+			"Cluster": allow(nil, eks+"cluster/<cluster-name>", eks+"nodegroup/<cluster-name>/*",
+				eks+"addon/<cluster-name>/*", eks+"access-entry/<cluster-name>/*",
+				eks+"podidentityassociation/<cluster-name>/*"),
+			"EntriesForTwoRoles": allow(when{"ArnEquals": {"eks:principalArn": {
+				role + "<cluster-name>-operator", role + "<cluster-name>-caller",
+			}}}, eks+"cluster/<cluster-name>"),
+			"ClusterAdminPolicyOnly": allow(when{"ArnEquals": {"eks:policyArn": {
+				"arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy",
+			}}}, eks+"access-entry/<cluster-name>/*"),
+			"ClusterLogGroup":           allow(nil, logGroup, logGroup+":*"),
+			"Roles":                     allow(nil, role+"<cluster-name>-*"),
+			"RolesOnlyUnderTheBoundary": allow(underBoundary, role+"<cluster-name>-*"),
+			"OnlyTheModulesPolicies": allow(when{"ArnEquals": {
+				"iam:PermissionsBoundary": {boundary},
+				"iam:PolicyARN": {
+					managed + "AmazonEKSClusterPolicy", managed + "AmazonEKSWorkerNodePolicy",
+					managed + "AmazonEC2ContainerRegistryPullOnly", managed + "AmazonEKS_CNI_Policy",
+					managed + "AmazonEBSCSIDriverPolicyV2",
+				},
+			}}, role+"<cluster-name>-*"),
+			"PassServiceRoles": allow(equals("iam:PassedToService", "eks.amazonaws.com", "ec2.amazonaws.com",
+				"pods.eks.amazonaws.com"),
+				role+"<cluster-name>-cluster", role+"<cluster-name>-node", role+"<cluster-name>-ebs-csi"),
+			"ServiceLinkedRoles": allow(equals("iam:AWSServiceName", "eks.amazonaws.com", "eks-nodegroup.amazonaws.com",
+				"autoscaling.amazonaws.com"),
+				linked+"eks.amazonaws.com/*", linked+"eks-nodegroup.amazonaws.com/*", linked+"autoscaling.amazonaws.com/*"),
+			"ReadServiceLinkedRoles": allow(nil, linked+"eks.amazonaws.com/AWSServiceRoleForAmazonEKS",
+				linked+"eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+				linked+"autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"),
+			"AssumeClusterRoles":       allow(nil, role+"<cluster-name>-operator", role+"<cluster-name>-caller"),
+			"NeverItselfOrTheBoundary": deny(nil, role+"drydock-provisioner", boundary),
+		},
+		eksBoundaryPolicy: {
+			"Reads":               allow(inRegion, "*"),
+			"NodeAndDriverSignIn": allow(nil, eks+"cluster/<cluster-name>"),
+			"RegistryToken":       allow(nil, "*"),
+			"PullImages":          allow(nil, "arn:aws:ecr:<region>:*:repository/*"),
+			"PodNetwork":          allow(nil, ec2+"*"),
+			"TagPodNetwork":       allow(nil, ec2+"network-interface/*"),
+			"TagClusterNodes": allow(when{
+				"StringEquals":           {"aws:ResourceTag/drydock:cluster": {"<cluster-name>"}},
+				"ForAnyValue:StringLike": {"aws:TagKeys": {"kubernetes.io/cluster/*"}},
+			}, ec2+"instance/*"),
+			"CreateClusterVolumes": allow(requestTag, ec2+"volume/*"),
+			"TagNewVolumes":        allow(equals("ec2:CreateAction", "CreateVolume"), ec2+"volume/*"),
+			"UseClusterVolumes":    allow(resourceTag, ec2+"volume/*", ec2+"instance/*"),
+		},
+	}
+}
+
 // eksPolicyText is the first json block of docs/eks.md under a heading that names the policy in backticks.
 func eksPolicyText(t *testing.T, name string) string {
 	t.Helper()
@@ -632,6 +734,35 @@ func TestEKSPolicies(t *testing.T) {
 		}
 	})
 
+	t.Run("neither policy allows an action that nothing needs", func(t *testing.T) {
+		t.Parallel()
+		allowed := func(name string) []string {
+			var out []string
+			for _, s := range eksPolicy(t, name).Statement {
+				if s.Effect == "Allow" {
+					out = append(out, s.Action...)
+				}
+			}
+			slices.Sort(out)
+			return slices.Compact(out)
+		}
+		needed := slices.Concat(slices.Collect(maps.Values(eksProvisionerActions))...)
+		needed = slices.AppendSeq(needed, maps.Values(eksScanIAM))
+		// What the provider reads or undoes beside the needs of one resource type, and the cluster's two roles.
+		needed = append(needed, "ec2:DeleteTags", "ec2:DescribeInstanceTypes", "iam:ListRoleTags", "sts:AssumeRole")
+		assert.Subset(t, needed, allowed(eksProvisionerPolicy))
+		assert.Equal(t, []string{
+			"autoscaling:DescribeAutoScalingGroups",
+			"ec2:AssignPrivateIpAddresses", "ec2:AttachNetworkInterface", "ec2:AttachVolume",
+			"ec2:CreateNetworkInterface", "ec2:CreateTags", "ec2:CreateVolume", "ec2:DeleteNetworkInterface",
+			"ec2:DeleteTags", "ec2:DeleteVolume", "ec2:Describe*", "ec2:DetachNetworkInterface", "ec2:DetachVolume",
+			"ec2:GetAwsNetworkPerformanceData", "ec2:ModifyNetworkInterfaceAttribute", "ec2:ModifyVolume",
+			"ec2:UnassignPrivateIpAddresses", "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage",
+			"ecr:BatchImportUpstreamImage", "ecr:GetAuthorizationToken", "ecr:GetDownloadUrlForLayer",
+			"eks-auth:AssumeRoleForPodIdentity", "eks:DescribeCluster",
+		}, allowed(eksBoundaryPolicy))
+	})
+
 	t.Run("the provisioner lists each read of the leftover scan by name, for every region", func(t *testing.T) {
 		t.Parallel()
 		p := eksPolicy(t, eksProvisionerPolicy)
@@ -681,12 +812,20 @@ func TestEKSPolicies(t *testing.T) {
 				}
 			})
 
+			t.Run("has the effects, resources and conditions of the table, statement by statement", func(t *testing.T) {
+				t.Parallel()
+				got := map[string]iamStatement{}
+				for _, s := range eksPolicy(t, name).Statement {
+					require.NotContains(t, got, s.Sid, "a statement ID used twice")
+					got[s.Sid] = iamStatement{Effect: s.Effect, Resource: s.Resource, Condition: s.Condition}
+				}
+				assert.Equal(t, eksStatements()[name], got)
+			})
+
 			t.Run("allows no action by a wildcard", func(t *testing.T) {
 				t.Parallel()
 				for _, s := range eksPolicy(t, name).Statement {
-					assert.Contains(t, []string{"Allow", "Deny"}, s.Effect, s.Sid)
 					assert.NotEmpty(t, s.Action, s.Sid)
-					assert.NotEmpty(t, s.Resource, s.Sid)
 					assert.NotContains(t, s.Action, "*", s.Sid)
 					if s.Effect != "Allow" {
 						continue
@@ -790,10 +929,7 @@ func TestEKSPolicies(t *testing.T) {
 		// eks:CreateCluster takes no resource, so a statement that names the cluster might never match it.
 		statements := eksPolicy(t, eksProvisionerPolicy).allowing("eks:CreateCluster")
 		require.Len(t, statements, 1)
-		assert.Equal(t, iamStrings{"*"}, statements[0].Resource)
-		assert.Equal(t, map[string]map[string]iamStrings{"StringEquals": {
-			"aws:RequestTag/drydock:cluster": {"<cluster-name>"}, "aws:RequestedRegion": {"<region>"},
-		}}, statements[0].Condition)
+		assert.Equal(t, "CreateClusterTagged", statements[0].Sid, "the table holds its resource and its condition")
 	})
 
 	t.Run("passes the service roles to their services and assumes the two roles of people", func(t *testing.T) {
@@ -811,6 +947,21 @@ func TestEKSPolicies(t *testing.T) {
 		}
 	})
 
+	t.Run("only creates and reads the service-linked roles", func(t *testing.T) {
+		t.Parallel()
+		p := eksPolicy(t, eksProvisionerPolicy)
+		var actions []string
+		for _, s := range p.Statement {
+			linked := func(r string) bool { return strings.Contains(r, ":role/aws-service-role/") }
+			if s.Effect == "Allow" && slices.ContainsFunc(s.Resource, linked) {
+				actions = append(actions, s.Action...)
+			}
+		}
+		assert.ElementsMatch(t, []string{"iam:CreateServiceLinkedRole", "iam:GetRole"}, actions)
+		// The read of the module's own roles is a right of its own, which the one above must not stand in for.
+		assert.Contains(t, sortedResources(p.allowing("iam:GetRole")), "arn:aws:iam::<account-id>:role/<cluster-name>-*")
+	})
+
 	t.Run("cannot change its own role or the boundary", func(t *testing.T) {
 		t.Parallel()
 		var denied []string
@@ -826,7 +977,6 @@ func TestEKSPolicies(t *testing.T) {
 	t.Run("the boundary gives no role any right in IAM or STS", func(t *testing.T) {
 		t.Parallel()
 		for _, s := range eksPolicy(t, eksBoundaryPolicy).Statement {
-			assert.Equal(t, "Allow", s.Effect, s.Sid)
 			for _, a := range s.Action {
 				assert.NotRegexp(t, `^(iam|sts|organizations|account):`, a, s.Sid)
 			}

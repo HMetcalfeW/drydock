@@ -331,11 +331,6 @@ materialise_module() {
   [ -f "$WORK_MODULE/.terraform.lock.hcl" ] || refuse "the module has no tracked .terraform.lock.hcl"
 }
 
-# git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
-git_plain() {
-  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" --work-tree="$ROOT" "$@"
-}
-
 # Copies the module as it is in the working tree, for lint and test: every file git lists as tracked or
 # as untracked and not ignored (ls-files runs no filter), byte for byte, so a modified module file or a
 # new test file is checked before it is committed. Ignored files (tfvars, .terraform/) are not copied.

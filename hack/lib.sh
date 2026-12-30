@@ -886,6 +886,11 @@ trusted_tool() {
   printf '%s\n' "$bin"
 }
 
+# git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
+git_plain() {
+  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" --work-tree="$ROOT" "$@"
+}
+
 # check_chart_files: exits when charts/drydock holds a file git does not track, ignored or not (a
 # templates/x.private.yaml that .gitignore hides would be rendered and applied all the same). Tracked
 # files that were modified are allowed: git status shows them. git runs with no attributes file, hook

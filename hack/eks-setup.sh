@@ -33,11 +33,6 @@ refuse() {
   exit 2
 }
 
-# git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
-git_plain() {
-  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" --work-tree="$ROOT" "$@"
-}
-
 [ -f "$ROOT/$MANIFEST" ] && [ ! -L "$ROOT/$MANIFEST" ] || refuse "$MANIFEST is missing or not a plain file"
 command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that $MANIFEST is the committed one"
 committed="$(git_plain rev-parse --verify --quiet "HEAD:$MANIFEST")" ||
