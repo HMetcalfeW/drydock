@@ -3,7 +3,8 @@
 # golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype) into .bin/, each verified against
 # install/checksums.txt. A tool is skipped when .bin/<tool> is a plain executable file, not a link, with
 # the sha256 install/binaries.sha256 holds for it on this platform; anything else there is fetched again
-# and replaced. No file in .bin is run: every program the script runs comes from the system directories
+# and replaced. It stops before it installs anything when a line of that file for this platform was made
+# from an asset other than the one pinned now (--update-binaries rewrites it). No file in .bin is run: every program the script runs comes from the system directories
 # (SYSTEM_PATH in lib.sh), whatever the caller's PATH holds. docker and go, which other targets need, are
 # only looked for on that PATH, outside .bin, and never run.
 #
@@ -121,12 +122,40 @@ fetch_cached() {
   fetch_verified "$url" "$dest" "$want"
 }
 
+# The line of install/binaries.sha256 for TOOL on PLAT, empty when it has none.
+binary_line() {
+  awk -v k="$2/$1" '$1 !~ /^#/ && $2 == k' "$BINARIES"
+}
+
+# True when LINE of install/binaries.sha256 was made from the asset with the sha256 ASSET_SHA.
+made_from() {
+  case "$1" in
+    *"  $2") return 0 ;;
+  esac
+  return 1
+}
+
+stale_line() {
+  printf '%s\n' "install/binaries.sha256: $1 was made from another asset than checksums.txt pins; run hack/tools.sh --update-binaries"
+}
+
+# Prints the binary digest install/binaries.sha256 holds for TOOL on PLAT. Dies when it holds none, or one
+# made from another asset than the one pinned now, as after a version bump and before --update-binaries.
+tracked_digest() {
+  local tool="$1" plat="$2" line want
+  [ -f "$BINARIES" ] || die "missing $BINARIES; run hack/tools.sh --update-binaries"
+  line="$(binary_line "$tool" "$plat")"
+  [ -n "$line" ] || die "install/binaries.sha256 has no hash for $plat/$tool; run hack/tools.sh --update-binaries"
+  resolve "$tool" "$plat"
+  want="$(checksum_for "$ASSET")"
+  made_from "$line" "$want" || die "$(stale_line "$plat/$tool")"
+  printf '%s\n' "${line%% *}"
+}
+
 # True when .bin/TOOL is the binary install/binaries.sha256 tracks for PLAT. The file is read, never run.
 installed() {
   local tool="$1" plat="$2" bin="$ROOT/.bin/$1" want
-  [ -f "$BINARIES" ] || die "missing $BINARIES; run hack/tools.sh --update-binaries"
-  want="$(awk -v k="$plat/$tool" '$1 !~ /^#/ && $2 == k { print $1 }' "$BINARIES")"
-  [ -n "$want" ] || die "install/binaries.sha256 has no hash for $plat/$tool; run hack/tools.sh --update-binaries"
+  want="$(tracked_digest "$tool" "$plat")" || exit 1
   [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] && [ "$(sha256_of "$bin")" = "$want" ]
 }
 
@@ -158,6 +187,8 @@ install_binary() {
     }
     src="$scratch/$member"
   fi
+  # install writes into a directory, or a link to one, left at this path, and mv would then move that.
+  rm -rf "$ROOT/.bin/.$tool.new"
   install -m 0755 "$src" "$ROOT/.bin/.$tool.new"
   mv -f "$ROOT/.bin/.$tool.new" "$dest"
   rm -rf "$scratch"
@@ -189,6 +220,10 @@ install_all() {
   check_prerequisites
   plat="$(platform)"
   mkdir -p "$ROOT/.cache"
+  # Every line first, so a stale or missing one installs nothing.
+  for tool in $TOOLS; do
+    tracked_digest "$tool" "$plat" >/dev/null
+  done
   for tool in $TOOLS; do
     if installed "$tool" "$plat"; then
       log "$tool already at the pinned version"
@@ -197,6 +232,7 @@ install_all() {
     resolve "$tool" "$plat"
     fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
     install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
+    installed "$tool" "$plat" || die ".bin/$tool is not the binary install/binaries.sha256 tracks for $plat/$tool"
     log "installed $tool -> .bin/$tool"
   done
 }
@@ -271,14 +307,11 @@ check_binaries() {
         failures=$((failures + 1))
         continue
       fi
-      line="$(awk -v k="$plat/$tool" '$1 !~ /^#/ && $2 == k' "$BINARIES")"
-      case "$line" in
-        *"  $want") ;;
-        *)
-          log "install/binaries.sha256: $plat/$tool was made from another asset than checksums.txt pins; run hack/tools.sh --update-binaries"
-          failures=$((failures + 1))
-          ;;
-      esac
+      line="$(binary_line "$tool" "$plat")"
+      if ! made_from "$line" "$want"; then
+        log "$(stale_line "$plat/$tool")"
+        failures=$((failures + 1))
+      fi
       if [ -z "$MEMBER" ] && [ "${line%% *}" != "$want" ]; then
         log "install/binaries.sha256: $plat/$tool is a bare binary, so its digest is its asset's"
         failures=$((failures + 1))

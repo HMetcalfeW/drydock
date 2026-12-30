@@ -3112,9 +3112,9 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		}
 	}
 	f.write(t, "install/checksums.txt", "# fixture\n"+strings.Join(lines, "\n")+"\n")
-	// The digests tools.sh keeps a tool by are those of the fake binaries.
+	// The digests tools.sh keeps a tool by are those of the fake binaries, made from the fake assets.
 	for _, tool := range allTools {
-		f.registerBinary(t, tool, tf.binaries[plat+"/"+tool])
+		tf.registerBinary(t, tool, tf.binaries[plat+"/"+tool])
 	}
 	f.stub(t, "curl", `out=""; url=""
 while [ "$#" -gt 0 ]; do
@@ -3128,6 +3128,41 @@ cp "$REC/serve/$key" "$out"`)
 		f.stub(t, prereq, "exit 0")
 	}
 	return tf
+}
+
+// registerBinary is fixture.registerBinary with the third column tools.sh requires: the sha256 that the
+// fixture's install/checksums.txt pins for the asset of NAME on this platform.
+func (tf *toolsFixture) registerBinary(t *testing.T, name, digest string) {
+	t.Helper()
+	tf.fixture.registerBinary(t, name, digest)
+	data, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
+	require.NoError(t, err)
+	want := expectedAsset(tf.pins, name, tf.plat)
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == want {
+			tf.setAssetColumn(t, tf.plat+"/"+name, fields[0])
+			return
+		}
+	}
+	require.Fail(t, "no checksum for "+want)
+}
+
+// setAssetColumn replaces the third column of the line of KEY (platform/tool) in install/binaries.sha256.
+func (tf *toolsFixture) setAssetColumn(t *testing.T, key, asset string) {
+	t.Helper()
+	path := filepath.Join(tf.root, "install", "binaries.sha256")
+	data, err := os.ReadFile(path) //nolint:gosec // fixture file
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	found := 0
+	for i, line := range lines {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[1] == key {
+			lines[i] = fields[0] + "  " + key + "  " + asset
+			found++
+		}
+	}
+	require.Equal(t, 1, found, "lines for %s", key)
+	writeFile(t, path, strings.Join(lines, "\n")+"\n", 0o600)
 }
 
 func (tf *toolsFixture) urls(t *testing.T) []string {
@@ -3272,6 +3307,7 @@ func TestToolsArchiveErrors(t *testing.T) {
 		asset := expectedAsset(tf.pins, "tofu", tf.plat)
 		writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "tofu", tf.plat))), content, 0o600)
 		tf.write(t, "install/checksums.txt", replaceDigest(t, tf, asset, sha(content)))
+		tf.registerBinary(t, "tofu", tf.binaries[tf.plat+"/tofu"])
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "could not extract tofu from")

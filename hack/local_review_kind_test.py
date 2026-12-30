@@ -84,7 +84,7 @@ class ChartFilesTest(unittest.TestCase):
     REFUSAL = (r"^charts/drydock holds files git does not track \(untracked or ignored\); helm would render them\. "
                r"Remove them or commit them:\n")
 
-    def test_a_chart_file_git_does_not_track_is_refused_before_anything_runs(self):
+    def test_a_chart_file_git_does_not_track_is_refused_before_anything_is_rendered_built_or_applied(self):
         cases = (("untracked", "charts/drydock/templates/_aa.tpl"),
                  ("ignored", "charts/drydock/templates/x.private.yaml"))
         for name, path in cases:

@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,6 +135,152 @@ func TestToolsDigestRefusals(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "kubectl"))
 		})
 	}
+}
+
+// TestToolsStaleAssetColumn: tools.sh stops before it installs anything when a line of
+// install/binaries.sha256 for this platform was made from an asset other than the one pinned now.
+func TestToolsStaleAssetColumn(t *testing.T) {
+	t.Parallel()
+	stale := func(tf *toolsFixture, tool string) string {
+		return "install/binaries.sha256: " + tf.plat + "/" + tool +
+			" was made from another asset than checksums.txt pins; run hack/tools.sh --update-binaries"
+	}
+	t.Run("a stale last line installs nothing", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		tool := allTools[len(allTools)-1]
+		tf.setAssetColumn(t, tf.plat+"/"+tool, strings.Repeat("0", 64))
+
+		res := tf.run(t, "tools.sh", nil)
+
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, stale(tf, tool))
+		assert.Empty(t, tf.urls(t), "nothing is downloaded")
+		assert.NoDirExists(t, filepath.Join(tf.root, ".bin"))
+	})
+	t.Run("a current line keeps the tool", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		require.Equal(t, 0, tf.run(t, "tools.sh", nil).code)
+		before := len(tf.urls(t))
+
+		res := tf.run(t, "tools.sh", nil)
+
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "helm already at the pinned version")
+		assert.Len(t, tf.urls(t), before, "no download")
+	})
+	t.Run("a version bump stops until --update-binaries", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		require.Equal(t, 0, tf.run(t, "tools.sh", nil).code)
+		bin := filepath.Join(tf.root, ".bin", "helm")
+		old, err := os.ReadFile(bin) //nolint:gosec // fixture file
+		require.NoError(t, err)
+
+		// Bump HELM_VERSION and checksums.txt, and serve the new release for every platform.
+		pins := maps.Clone(tf.pins)
+		pins["HELM_VERSION"] += "9"
+		env := filepath.Join(tf.root, "install", "versions.env")
+		data, err := os.ReadFile(env) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		from, to := "HELM_VERSION="+tf.pins["HELM_VERSION"]+"\n", "HELM_VERSION="+pins["HELM_VERSION"]+"\n"
+		require.Contains(t, string(data), from)
+		writeFile(t, env, strings.Replace(string(data), from, to, 1), 0o600)
+		sums, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
+		require.NoError(t, err)
+		var added strings.Builder
+		added.Write(sums)
+		var bumped string
+		for _, p := range allPlatforms {
+			inner := versionStub("v" + pins["HELM_VERSION"] + " " + p)
+			content := tarGz(t, expectedMember(pins, "helm", p), inner)
+			writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(pins, "helm", p))), content, 0o600)
+			added.WriteString(sha(content) + "  " + expectedAsset(pins, "helm", p) + "\n")
+			if p == tf.plat {
+				bumped = inner
+			}
+		}
+		tf.write(t, "install/checksums.txt", added.String())
+		before := len(tf.urls(t))
+
+		res := tf.run(t, "tools.sh", nil)
+
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, stale(tf, "helm"))
+		assert.NotContains(t, res.stderr, "already at the pinned version")
+		assert.Len(t, tf.urls(t), before, "nothing is downloaded")
+		kept, err := os.ReadFile(bin) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		assert.Equal(t, string(old), string(kept), "nothing is installed")
+
+		for _, mode := range []string{"--verify-all", "--update-binaries"} {
+			res = tf.run(t, "tools.sh", []string{mode})
+			require.Equal(t, 0, res.code, "%s: %s", mode, res.stderr)
+		}
+		for _, args := range [][]string{nil, {"--check-binaries"}, {"--verify-binaries"}} {
+			res = tf.run(t, "tools.sh", args)
+			require.Equal(t, 0, res.code, "%v: %s", args, res.stderr)
+		}
+		got, err := os.ReadFile(bin) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		assert.Equal(t, bumped, string(got), "make tools installs the new version")
+	})
+}
+
+// TestToolsInstallReachesBin: tools.sh logs an install only when .bin/<tool> ends up as the binary
+// install/binaries.sha256 tracks, whatever was at the temporary path it installs through.
+func TestToolsInstallReachesBin(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		// arrange puts something at tmp; dir is an empty directory outside .bin.
+		arrange func(t *testing.T, tmp, dir string)
+	}{
+		{"a directory at the temporary path is removed", func(t *testing.T, tmp, _ string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(tmp, 0o750))
+		}},
+		{"a link to a directory at the temporary path is removed", func(t *testing.T, tmp, dir string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Dir(tmp), 0o750))
+			require.NoError(t, os.Symlink(dir, tmp))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tf := newToolsFixture(t)
+			dir := filepath.Join(tf.rec, "dir")
+			require.NoError(t, os.Mkdir(dir, 0o750))
+			tc.arrange(t, filepath.Join(tf.root, ".bin", ".kubectl.new"), dir)
+
+			res := tf.run(t, "tools.sh", nil)
+
+			require.Equal(t, 0, res.code, res.stderr)
+			bin := filepath.Join(tf.root, ".bin", "kubectl")
+			info, err := os.Lstat(bin)
+			require.NoError(t, err)
+			require.True(t, info.Mode().IsRegular(), "a plain file, not %s", info.Mode())
+			data, err := os.ReadFile(bin) //nolint:gosec // fixture file
+			require.NoError(t, err)
+			assert.Equal(t, tf.binaries[tf.plat+"/kubectl"], sha(string(data)))
+			left, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			assert.Empty(t, left, "nothing is written through the link")
+		})
+	}
+	t.Run("a binary without the tracked digest is not reported as installed", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		tf.registerBinary(t, "kubectl", strings.Repeat("0", 64))
+
+		res := tf.run(t, "tools.sh", nil)
+
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, ".bin/kubectl is not the binary install/binaries.sha256 tracks for "+tf.plat+"/kubectl")
+		assert.NotContains(t, res.stderr, "installed kubectl")
+	})
 }
 
 // TestToolsLooksNothingUpInBin: tools.sh runs no file of .bin, one named bash or like a system tool
