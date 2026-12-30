@@ -292,8 +292,9 @@ sandbox reaches the inference gateway and the controller.
 ## What a build sandbox can still do
 
 The sandbox is gVisor, which gives the agent a kernel of its own, apart from the node's. The worker pods that
-hold the sandboxes run privileged. Inside the sandbox, assume the worst: a hostile file in the repository, or a
-hostile dependency, can take over the agent.
+hold the sandboxes are not privileged, but they run as root with powerful capabilities and a host path (row A4 of
+the [threat model](threat-model.md#manipulated-agent)). Inside the sandbox, assume the worst: a hostile file
+in the repository, or a hostile dependency, can take over the agent.
 
 - **It runs code from the repository and its dependencies,** including build scripts and tests.
 - **It can send whatever it holds to any origin on the list.** That is the checkout and your message. The list
