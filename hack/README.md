@@ -28,7 +28,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | File | What it does | Run by |
 |---|---|---|
 | `host-kubeconfig.sh` | Records a fingerprint of `~/.kube/config` before `make up` and checks that it is unchanged afterward. `make down` removes the record. | `make up`, `make down` |
-| `tools.sh` | Downloads the pinned tools into `.bin/` and verifies each one against `install/checksums.txt`. Its flags check and update `install/binaries.sha256`. | `make tools`. `make lint` and `make drift` call it with `--check-binaries` and `--verify-binaries`. |
+| `tools.sh` | Downloads the pinned tools into `.bin/` and verifies each one against `install/checksums.txt`. A tool already in `.bin/` is kept only when its sha256 matches `install/binaries.sha256`. Its flags check and update `install/binaries.sha256`. | `make tools`. `make lint` and `make drift` call it with `--check-binaries` and `--verify-binaries`. |
 | `install-metrics-server.sh` | Installs metrics-server into `kube-system` from the pinned, sha256-verified upstream manifest, so `kubectl top` and the resource-metrics API work on kind. | `make metrics-server` |
 | `install-kagent.sh` | Applies the `kagent` Namespace and the controller's deny-all base NetworkPolicy, then installs kagent and Agent Substrate with the pinned CLI and `install/kagent-config.yaml`. | `make install` |
 | `install-gateway.sh` | Installs the Gateway API CRDs and the agentgateway control plane. | `make gateway` |

@@ -1,7 +1,11 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, tflint,
 # golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype) into .bin/, each verified against
-# install/checksums.txt. A tool whose .bin/<tool> already reports the pinned version is skipped.
+# install/checksums.txt. A tool is skipped when .bin/<tool> is a plain executable file, not a link, with
+# the sha256 install/binaries.sha256 holds for it on this platform; anything else there is fetched again
+# and replaced. No file in .bin is run: every program the script runs comes from the system directories
+# (SYSTEM_PATH in lib.sh), whatever the caller's PATH holds. docker and go, which other targets need, are
+# only looked for on that PATH, outside .bin, and never run.
 #
 #   hack/tools.sh              install for this platform
 #   hack/tools.sh --verify-all download and verify all 36 assets without installing (version bumps)
@@ -9,12 +13,17 @@
 #   hack/tools.sh --check-binaries    offline: install/binaries.sha256 is complete and matches checksums.txt
 #   hack/tools.sh --verify-binaries   compare the binaries inside all 36 assets (every platform) with the file (make drift)
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "${BASH_SOURCE[0]%/*}/lib.sh"
 
 TOOLS="kubectl helm kind kagent jq gitleaks tflint golangci-lint shellcheck tofu tflint-ruleset-aws grype"
 PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
 CHECKSUMS="$ROOT/install/checksums.txt"
 BINARIES="$ROOT/install/binaries.sha256"
+
+# lib.sh and make both put .bin on PATH. It is ignored by git and can hold anything, so the programs this
+# script runs are looked up in the system directories only. CALLER_PATH is kept for require_host.
+CALLER_PATH="$PATH"
+use_system_path
 
 # Sets ASSET (name in checksums.txt), URL, and MEMBER (path inside the archive, empty for a bare
 # binary) for TOOL on PLATFORM.
@@ -112,65 +121,13 @@ fetch_cached() {
   fetch_verified "$url" "$dest" "$want"
 }
 
-# True when .bin/TOOL reports the pinned version.
-at_pinned_version() {
-  local tool="$1" bin="$ROOT/.bin/$1" out needle
-  [ -x "$bin" ] || return 1
-  case "$tool" in
-    kubectl)
-      needle="v$KUBECTL_VERSION"
-      out="$("$bin" version --client 2>&1)" || return 1
-      ;;
-    helm)
-      needle="v$HELM_VERSION"
-      out="$("$bin" version --short 2>&1)" || return 1
-      ;;
-    kind)
-      needle="v$KIND_VERSION"
-      out="$("$bin" version 2>&1)" || return 1
-      ;;
-    kagent)
-      needle="\"kagent_version\":\"$KAGENT_VERSION\""
-      out="$("$bin" version 2>&1)" || return 1
-      ;;
-    jq)
-      needle="jq-$JQ_VERSION"
-      out="$("$bin" --version 2>&1)" || return 1
-      ;;
-    gitleaks)
-      needle="$GITLEAKS_VERSION"
-      out="$("$bin" version 2>&1)" || return 1
-      ;;
-    tflint)
-      needle="version $TFLINT_VERSION"
-      out="$("$bin" --version 2>&1)" || return 1
-      ;;
-    golangci-lint)
-      needle="has version $GOLANGCI_LINT_VERSION "
-      out="$("$bin" --version 2>&1)" || return 1
-      ;;
-    shellcheck)
-      needle="version: $SHELLCHECK_VERSION"
-      out="$("$bin" --version 2>&1)" || return 1
-      ;;
-    tofu)
-      needle="OpenTofu v$OPENTOFU_VERSION"
-      out="$("$bin" version 2>&1)" || return 1
-      ;;
-    tflint-ruleset-aws)
-      # A tflint plugin cannot report its version, so the install leaves a stamp beside it.
-      needle="tflint-ruleset-aws $TFLINT_AWS_RULESET_VERSION"
-      out="$(cat "$ROOT/.bin/.tflint-ruleset-aws.version" 2>&1)" || return 1
-      ;;
-    grype)
-      needle="grype $GRYPE_VERSION"
-      out="$("$bin" --version 2>&1)" || return 1
-      ;;
-  esac
-  case "$out" in
-    *"$needle"*) return 0 ;;
-    *) return 1 ;;
-  esac
+# True when .bin/TOOL is the binary install/binaries.sha256 tracks for PLAT. The file is read, never run.
+installed() {
+  local tool="$1" plat="$2" bin="$ROOT/.bin/$1" want
+  [ -f "$BINARIES" ] || die "missing $BINARIES; run hack/tools.sh --update-binaries"
+  want="$(awk -v k="$plat/$tool" '$1 !~ /^#/ && $2 == k { print $1 }' "$BINARIES")"
+  [ -n "$want" ] || die "install/binaries.sha256 has no hash for $plat/$tool; run hack/tools.sh --update-binaries"
+  [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] && [ "$(sha256_of "$bin")" = "$want" ]
 }
 
 # Extracts MEMBER of the archive ARCHIVE (.zip or .tar.gz) into DEST.
@@ -187,8 +144,11 @@ extract() {
 
 # Installs the verified download CACHED as .bin/TOOL, extracting MEMBER from an archive.
 install_binary() {
-  local tool="$1" cached="$2" member="$3" scratch src
+  local tool="$1" cached="$2" member="$3" scratch src dest="$ROOT/.bin/$1"
   mkdir -p "$ROOT/.bin"
+  # mv would follow a link to a directory and leave the binary inside it.
+  [ ! -L "$dest" ] || rm -f "$dest"
+  [ ! -d "$dest" ] || die "refusing directory destination: $dest"
   scratch="$(mktemp -d "$ROOT/.cache/extract.XXXXXX")"
   src="$cached"
   if [ -n "$member" ]; then
@@ -199,13 +159,29 @@ install_binary() {
     src="$scratch/$member"
   fi
   install -m 0755 "$src" "$ROOT/.bin/.$tool.new"
-  mv -f "$ROOT/.bin/.$tool.new" "$ROOT/.bin/$tool"
+  mv -f "$ROOT/.bin/.$tool.new" "$dest"
   rm -rf "$scratch"
 }
 
+# require_host NAME HINT: NAME is an executable in a directory of CALLER_PATH other than .bin, however
+# that directory is spelled (-ef compares the directories themselves). It is looked for, never run: docker
+# and go are installed in many places.
+require_host() {
+  local name="$1" hint="$2" dir IFS=:
+  set -f
+  for dir in $CALLER_PATH; do
+    dir="${dir:-.}"
+    if [ ! "$dir" -ef "$ROOT/.bin" ] && [ -f "$dir/$name" ] && [ -x "$dir/$name" ]; then
+      set +f
+      return 0
+    fi
+  done
+  die "$name not found on PATH; $hint"
+}
+
 check_prerequisites() {
-  require_cmd docker "install Docker Desktop (brew install --cask docker) or docker.io (apt install docker.io)"
-  require_cmd go "brew install go, or apt install golang-go"
+  require_host docker "install Docker Desktop (brew install --cask docker) or docker.io (apt install docker.io)"
+  require_host go "brew install go, or apt install golang-go"
 }
 
 install_all() {
@@ -214,16 +190,13 @@ install_all() {
   plat="$(platform)"
   mkdir -p "$ROOT/.cache"
   for tool in $TOOLS; do
-    if at_pinned_version "$tool"; then
+    if installed "$tool" "$plat"; then
       log "$tool already at the pinned version"
       continue
     fi
     resolve "$tool" "$plat"
     fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
     install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
-    if [ "$tool" = tflint-ruleset-aws ]; then
-      printf 'tflint-ruleset-aws %s\n' "$TFLINT_AWS_RULESET_VERSION" >"$ROOT/.bin/.tflint-ruleset-aws.version"
-    fi
     log "installed $tool -> .bin/$tool"
   done
 }
