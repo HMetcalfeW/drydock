@@ -244,7 +244,7 @@ func TestClusterCheckSnapshotDNS(t *testing.T) {
 			}
 			res := f.run(t, "cluster-check.sh", nil, env...)
 			require.Equal(t, 0, res.code, res.stderr)
-			assert.True(t, strings.HasSuffix(res.stdout, "\nsnapshot dns: "+tc.want+"\n"), res.stdout)
+			assert.Contains(t, res.stdout, "\nsnapshot dns: "+tc.want+"\n")
 			assert.Empty(t, corednsWrites(t, f), "the check reads only")
 		})
 	}

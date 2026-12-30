@@ -2,7 +2,8 @@
 # Read-only cluster preflight check (make cluster-check).
 # Verifies cluster reachability (/readyz), Kubernetes server version (>= KUBERNETES_VERSION),
 # Linux node readiness and architecture, required core API groups, and reports the status of
-# drydock's namespaces and, where the release has a snapshot store, whether cluster DNS has the store's line,
+# drydock's namespaces, where the release has a snapshot store whether cluster DNS has the store's line, the
+# default StorageClass, the network policy setting and the labelled worker nodes,
 # without mutating the cluster or printing credentials.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
@@ -42,6 +43,78 @@ snapshot_dns() {
     other) echo "unexpected (another line of kube-system/coredns names $SNAPSHOT_DNS_NAME)" ;;
     *) echo "missing (the .:53 block of kube-system/coredns needs, after ready: $SNAPSHOT_DNS_LINE)" ;;
   esac
+}
+
+# default_storage_class: the answer of the "storage class" line, a report like snapshot_dns. The name and the
+# provisioner go to a terminal, so they are printed only when they hold no character such a name cannot have.
+default_storage_class() {
+  local classes answer unknown="unknown (could not list StorageClasses)"
+  classes="$("$KUBECTL" get storageclass -o json --request-timeout=10s 2>/dev/null)" || {
+    echo "$unknown"
+    return 0
+  }
+  # shellcheck disable=SC2016 # a jq program, not shell expansions
+  answer="$(printf '%s' "$classes" | "$JQ" -r '
+    def only($outside): type == "string" and length > 0 and (test($outside) | not);
+    if (.items | type) != "array" then error("no items") else . end
+    | [.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")]
+    | if length == 0 then "none (no StorageClass is marked default; a volume claim with no class stays Pending)"
+      elif length > 1 then "several (\(length) StorageClasses are marked default)"
+      elif .[0] | (.metadata.name | only("[^a-z0-9.-]")) and (.provisioner | only("[^A-Za-z0-9._/-]"))
+      then "default \(.[0].metadata.name) (\(.[0].provisioner))"
+      else "default (not shown: its name or provisioner has a character that such a name cannot have)"
+      end' 2>/dev/null)" || answer=""
+  echo "${answer:-$unknown}"
+}
+
+# network_policy: the answer of the "network policy" line, from the first known agent among the DaemonSets of
+# kube-system. aws-node is looked for last: most EKS clusters run it, so another agent beside it can enforce the
+# policies while aws-node's own setting is off. It reads a setting or a name and does not test that a policy blocks
+# traffic.
+network_policy() {
+  local sets agent setting unknown="unknown (could not list DaemonSets in kube-system)"
+  sets="$("$KUBECTL" -n kube-system get daemonsets -o json --request-timeout=10s 2>/dev/null)" || {
+    echo "$unknown"
+    return 0
+  }
+  # shellcheck disable=SC2016 # a jq program, not shell expansions
+  agent="$(printf '%s' "$sets" | "$JQ" -r '
+    if (.items | type) != "array" then error("no items") else . end
+    | [.items[].metadata.name] as $names
+    | first(("calico-node", "cilium", "kindnet", "aws-node") | select(. as $agent | any($names[]; . == $agent)))
+      // "none"' 2>/dev/null)" || agent=""
+  case "$agent" in
+    aws-node)
+      setting="$("$KUBECTL" -n kube-system get configmap amazon-vpc-cni -o json --request-timeout=10s 2>/dev/null |
+        "$JQ" -r '.data["enable-network-policy-controller"]' 2>/dev/null)" || setting=""
+      case "$setting" in
+        true) echo "on (aws-node, by its own setting; not proven)" ;;
+        false) echo "off (aws-node runs with network policy disabled)" ;;
+        *) echo "unknown (aws-node gives no network policy setting)" ;;
+      esac
+      ;;
+    calico-node | cilium | kindnet) echo "on ($agent; not proven)" ;;
+    none) echo "unknown (no known policy agent in kube-system)" ;;
+    *) echo "$unknown" ;;
+  esac
+}
+
+# worker_nodes: the answer of the "worker nodes" line: how many nodes carry the label ate.dev/sandboxClass and how
+# many of those are Ready. The label alone does not keep worker pods on those nodes: that takes a nodeSelector for
+# it on the WorkerPool.
+worker_nodes() {
+  local nodes answer unknown="unknown (could not list nodes)"
+  nodes="$("$KUBECTL" get nodes -l ate.dev/sandboxClass -o json --request-timeout=10s 2>/dev/null)" || {
+    echo "$unknown"
+    return 0
+  }
+  answer="$(printf '%s' "$nodes" | "$JQ" -r '
+    if (.items | type) != "array" then error("no items") else .items end
+    | if length == 0 then "none (no node carries the label ate.dev/sandboxClass)"
+      else "\(length) labelled ate.dev/sandboxClass, \([.[]
+        | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length) Ready"
+      end' 2>/dev/null)" || answer=""
+  echo "${answer:-$unknown}"
 }
 
 rc=0
@@ -199,3 +272,6 @@ print(f"namespaces: {ns_summary}")
 PY
 
 printf 'snapshot dns: %s\n' "$(snapshot_dns)"
+printf 'storage class: %s\n' "$(default_storage_class)"
+printf 'network policy: %s\n' "$(network_policy)"
+printf 'worker nodes: %s\n' "$(worker_nodes)"

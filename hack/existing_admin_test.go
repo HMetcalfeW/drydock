@@ -54,6 +54,30 @@ case "$*" in
     [ -z "${STUB_STORE-}" ] || echo deployment.apps/drydock-snapshots ;;
   "-n kube-system get configmap coredns -o json")
     cat "${STUB_COREDNS:-/nonexistent}" ;;
+  "get storageclass -o json --request-timeout=10s")
+    [ -z "${STUB_SC_FAIL-}" ] || exit 1
+    if [ -n "${STUB_SC_JSON+x}" ]; then
+      printf '%s\n' "$STUB_SC_JSON"
+    else
+      printf '%s\n' '{"items":[{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"rancher.io/local-path"}]}'
+    fi ;;
+  "-n kube-system get daemonsets -o json --request-timeout=10s")
+    [ -z "${STUB_DS_FAIL-}" ] || exit 1
+    if [ -n "${STUB_DS_JSON+x}" ]; then
+      printf '%s\n' "$STUB_DS_JSON"
+    else
+      printf '%s\n' '{"items":[{"metadata":{"name":"kube-proxy"}},{"metadata":{"name":"kindnet"}}]}'
+    fi ;;
+  "-n kube-system get configmap amazon-vpc-cni -o json --request-timeout=10s")
+    [ -n "${STUB_CNI_JSON+x}" ] || exit 1
+    printf '%s\n' "$STUB_CNI_JSON" ;;
+  "get nodes -l ate.dev/sandboxClass -o json --request-timeout=10s")
+    [ -z "${STUB_WORKERS_FAIL-}" ] || exit 1
+    if [ -n "${STUB_WORKERS_JSON+x}" ]; then
+      printf '%s\n' "$STUB_WORKERS_JSON"
+    else
+      printf '%s\n' '{"items":[]}'
+    fi ;;
   *)
     echo "unexpected kubectl call: $*" >&2
     exit 64 ;;
@@ -1716,6 +1740,10 @@ func TestClusterCheck(t *testing.T) {
 		assert.Contains(t, res.stdout, "kubernetes: v1.37.3")
 		assert.Contains(t, res.stdout, "nodes: 1/1 ready (linux/arm64)")
 		assert.Contains(t, res.stdout, "namespaces: kagent=present agentgateway-system=absent drydock-inference=present")
+		assert.Contains(t, res.stdout, "\nsnapshot dns: not needed (no snapshot store)\n"+
+			"storage class: default standard (rancher.io/local-path)\n"+
+			"network policy: on (kindnet; not proven)\n"+
+			"worker nodes: none (no node carries the label ate.dev/sandboxClass)\n")
 		for _, c := range f.callsTo(t, "kubectl") {
 			assert.NotContains(t, c, "apply")
 			assert.NotContains(t, c, "create")
