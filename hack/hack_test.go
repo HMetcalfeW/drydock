@@ -1376,9 +1376,9 @@ func TestInstallKagentRequiresCLI(t *testing.T) {
 const (
 	goModOK      = "module example.com/m\n\ngo 1.27.5\n"
 	dockerfileOK = "FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:abc AS build\nFROM scratch\n"
-	versionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
+	versionsTFOK = "terraform {\n  required_version = \"~> 1.13.14\"\n  required_providers {\n" +
 		"    kind = {\n      source  = \"tehcyx/kind\"\n      version = \"0.13.0\"\n    }\n  }\n}\n"
-	awsVersionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
+	awsVersionsTFOK = "terraform {\n  required_version = \"~> 1.13.14\"\n  required_providers {\n" +
 		"    aws = {\n      source  = \"hashicorp/aws\"\n      version = \"6.75.0\"\n    }\n  }\n}\n"
 	inferenceGatewayPath     = "charts/drydock/templates/inference/gateway.yaml"
 	orchestrationGatewayPath = "charts/drydock/templates/orchestration/gateway.yaml"
@@ -1431,8 +1431,8 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "kind opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
-			tf:       strings.Replace(versionsTFOK, "~> 1.13.11", "~> 1.12.0", 1),
-			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks '~> 1.13.11' (OPENTOFU_VERSION in versions.env)", "1 version mismatch"},
+			tf:       strings.Replace(versionsTFOK, "~> 1.13.14", "~> 1.12.0", 1),
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks '~> 1.13.14' (OPENTOFU_VERSION in versions.env)", "1 version mismatch"},
 		},
 		{
 			name: "kind provider differs", goMod: goModOK, dockerfile: dockerfileOK,
@@ -1446,8 +1446,8 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK,
-			aws:      strings.Replace(awsVersionsTFOK, "~> 1.13.11", "~> 1.12.0", 1),
-			wantCode: 1, wantStderr: []string{"infra/aws/bedrock/versions.tf lacks '~> 1.13.11' (OPENTOFU_VERSION in versions.env)", "1 version mismatch"},
+			aws:      strings.Replace(awsVersionsTFOK, "~> 1.13.14", "~> 1.12.0", 1),
+			wantCode: 1, wantStderr: []string{"infra/aws/bedrock/versions.tf lacks '~> 1.13.14' (OPENTOFU_VERSION in versions.env)", "1 version mismatch"},
 		},
 		{
 			name: "aws provider differs", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK,
@@ -1459,9 +1459,9 @@ func TestCheckVersions(t *testing.T) {
 			wantCode: 1, wantStderr: []string{
 				"go.mod has go",
 				"Dockerfile has no",
-				"infra/kind/versions.tf lacks '~> 1.13.11'",
+				"infra/kind/versions.tf lacks '~> 1.13.14'",
 				"infra/kind/versions.tf lacks kind provider version 0.13.0",
-				"infra/aws/bedrock/versions.tf lacks '~> 1.13.11'",
+				"infra/aws/bedrock/versions.tf lacks '~> 1.13.14'",
 				"infra/aws/bedrock/versions.tf lacks AWS provider version 6.75.0",
 				"6 version mismatch",
 			},

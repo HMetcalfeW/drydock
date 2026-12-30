@@ -1324,7 +1324,7 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 
-	t.Run("real Helm 4.3.2 auth guard accepts real kagent-export values and rejects tampered or missing auth before cluster contact", func(t *testing.T) {
+	t.Run("real Helm 4.3.3 auth guard accepts real kagent-export values and rejects tampered or missing auth before cluster contact", func(t *testing.T) {
 		t.Parallel()
 		repoExport := readRepoFile(t, "install", "kagent-export", "values", "kagent.yaml")
 		cases := []struct {
@@ -1356,7 +1356,7 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("real Helm 4.3.2 scope guard requires the controller's rights to stop at kagent before cluster contact", func(t *testing.T) {
+	t.Run("real Helm 4.3.3 scope guard requires the controller's rights to stop at kagent before cluster contact", func(t *testing.T) {
 		t.Parallel()
 		const auth = "config:\n  server:\n    auth:\n      mode: trusted-proxy\n      serviceAccount:\n        authority: drydock\n"
 		const scope = "global:\n  watchNamespaces: [kagent]\n"
