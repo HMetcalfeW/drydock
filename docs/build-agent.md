@@ -104,8 +104,9 @@ make orchestration
 
 While `build.enabled` is on, the chart adds the Harness `drydock-build`, the EgressPolicy `drydock-build` (where
 the sandbox may connect), one model setting for each model that a build agent uses (named `<model>.build`), and
-the rules for build agents in the admission policy. It also changes `bedrock` and `mock` models, so that they
-drop the `x-api-key` header from each request.
+the rules for build agents in the admission policy. It also changes the chat models of the `mock`, `bedrock`,
+`openrouter` and `selfhosted` providers, so that the gateway drops the `x-api-key` header from each request to
+them.
 
 ### Add your own build agent
 
@@ -132,7 +133,7 @@ agents:
   `drydock-patch`, and the prompt is what asks for that.
 - **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** The gateway
   names each repository run after the agent and its harness. After a switch, the agent's old runs are no longer
-  listed for it, and an old receipt starts a second run.
+  listed for it or continued, and an old receipt starts a second run.
 
 ## Run one
 
@@ -249,9 +250,24 @@ sandbox reaches the inference gateway and the controller.
   address.
 - **List public hostnames only.** The chart refuses names inside the cluster (`.svc`, `.local`, `.kagent` and the
   like), because such a name could open a service that relies on the sandbox not reaching it, such as the store of
-  [uploaded folders](local-folders.md). It cannot know a name of yours that points into the cluster.
-- `GOPROXY` and `GOSUMDB` are fixed to the two Go hosts above. Adding another proxy to the list does not make Go
-  use it.
+  [uploaded folders](local-folders.md). It cannot know every name of yours that points into the cluster:
+  `https://vault.monitoring`, which is `<service>.<namespace>` for a namespace of yours, passes, and so does a
+  name under a cluster domain of your own.
+- `GOSUMDB` is fixed to `sum.golang.org` and `GOPROXY` to `https://proxy.golang.org|direct`. Adding another proxy
+  to the list does not make Go use it.
+- **Some Go modules do not download.** The Go proxy answers some module zips with a redirect to
+  `storage.googleapis.com`, which is not on the default list. Go then fetches the module with `git` from the
+  module's own host, and still checks its sum with `sum.golang.org`. That needs a host on the list, so it works
+  for a module on `github.com`. It fails for one served from another domain, such as `google.golang.org/api` or
+  `k8s.io/kubernetes`. The error names that domain:
+
+  ```text
+  unrecognized import path "google.golang.org/api": https fetch: Get "https://google.golang.org/api?go-get=1": ...
+  ```
+
+  It names `storage.googleapis.com` instead where the repository sets a `GOPROXY` of its own without `direct`.
+  To fetch such modules, add `https://storage.googleapis.com` to `egressOrigins`, beside the default ones. The
+  cost: the sandbox can then reach every bucket there, and can send what it holds to one.
 - **The memory and CPU limits are bookings on one worker.** With the defaults, two build sandboxes fill kind's
   worker, or one build sandbox and five other agents. A run that finds no room waits about 60 seconds and is then
   refused ([sizing](architecture.md#worker-and-actor-sizing)). A sandbox larger than the worker has nowhere to
@@ -259,6 +275,8 @@ sandbox reaches the inference gateway and the controller.
 - **The memory limit does not cover files under `/data`:** the checkout, Go's module and build caches and Go's
   temporary files. They are on the worker node's disk, with no quota, so a build can fill that disk and disturb
   everything else on the node. `/tmp` is memory and stops at half of `memoryMiB`.
+- `commandMinutes` only sets Claude Code's own time limit for one command of its `Bash` tool. A program that runs
+  in the background, or that detaches, can outlive it. It is not a security control.
 - `maxPatchKiB` bounds what `drydock-patch` prints. A program in the sandbox can override it, so it is not a
   security control. Claude Code shows an output of about 30 KB or more only as a preview, which is why the range
   stops at 24.
@@ -291,8 +309,9 @@ hostile dependency, can take over the agent.
 ## Why it holds no credential and cannot push
 
 - **No provider key.** The key stays with the inference gateway, which adds it outside the sandbox. For its
-  model calls the agent uses an identity token of its own, made for that gateway. The gateway removes or
-  replaces it before a request leaves the cluster.
+  model calls the agent uses an identity token of its own, made for that gateway, which arrives in the header
+  `x-api-key`. The gateway drops that header before it passes a request on, and for an `anthropic` model it puts
+  the provider key there instead.
 - **No GitHub token.** The repository is public, so it is cloned with no credential. The gateway and the
   admission policy refuse a build run with a credential.
 - **No Kubernetes service account.**
@@ -311,6 +330,27 @@ gives it nothing to do that with. It cannot protect a secret that you put in the
 
 The chart then removes the Harness, the egress list and the build agents' rules. The image stays in the local
 registry until `make down`.
+
+A build run that has finished cannot be continued after this: a new message in its session is refused with
+`permission_denied`, and nothing is sent. `list_tasks` and `get_task` with its `session_id` still read its
+results, and [`list_runs`](orchestrator.md#list-your-runs) still lists it, under its `dd-run-` name, until the
+session expires.
+
+The run's Agent stays in `kagent` until the gateway removes it, 24 hours after it was created by default
+(`orchestration.runMaxAgeHours`), or sooner when there are many runs. To remove it earlier you need rights on
+the cluster, such as the kubeconfig that `make up` writes; a caller of the gateway cannot. This lists the Agents
+that are left:
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get agents.api.kagent.dev -o json |
+  .bin/jq -r '.items[] | select(.spec.harnessRef.name == "drydock-build") | .metadata.name'
+```
+
+Delete each with:
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent delete agents.api.kagent.dev <name>
+```
 
 ## Errors
 
@@ -333,6 +373,7 @@ From the gateway:
 | `this agent builds only a public github.com repository, not an uploaded folder` | or `not a listed private one`: use a public repository |
 | `this agent takes no effort; leave effort out` | remove `effort` |
 | `permission_denied` for a build agent that is declared, after an upgrade | the gateway's image is old. Run `make orchestration` |
+| `permission_denied` when you continue a session | the build agent was [switched off or changed](#turn-it-off). Nothing was sent. Read the results with `list_tasks` and `get_task` |
 | `workspace_preparing` | not ready yet, nothing was sent. Repeat the identical call |
 | `workspace_failed` | it never became ready. The commit may not be pushed, the repository may not be public, the worker may be full, or the image could not be pulled (if the registry's address changed, build and apply again). A person decides |
 | `outcome_unknown` | the worker may be full, or the reply was lost. Call `find_invocation`. Do not send again |

@@ -8,7 +8,7 @@
 {{- range $model := keys $models | sortAlpha }}
 ---
 # Provider Anthropic, so the sandbox's Claude Code sends Anthropic Messages. No Secret: its identity token
-# (actorJwt) is all it holds, and the gateway removes that before a request leaves the cluster.
+# (actorJwt) is all it holds, and the inference gateway removes or replaces it before it passes a request on.
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:

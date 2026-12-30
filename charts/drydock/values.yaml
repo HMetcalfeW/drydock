@@ -88,7 +88,8 @@ build:
   # The memory and CPU of one build sandbox. memoryMiB is 1024 to 30720, cpuMillicores 250 to 16000.
   memoryMiB: 2000
   cpuMillicores: 2000
-  # The longest one command of a build agent may run, 1 to 120 minutes.
+  # Claude Code's time limit for one command of its Bash tool, 1 to 120 minutes. A background or detached
+  # program can outlive it, so it is not a security control.
   commandMinutes: 20
   # The largest patch drydock-patch prints into the task's record, 4 to 24 KiB.
   maxPatchKiB: 24

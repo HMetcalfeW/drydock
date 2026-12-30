@@ -74,7 +74,7 @@ var (
 	// buildHarnessEnv is what the chart's build Harness sets for the shell.
 	buildHarnessEnv = [][2]string{
 		{"GOTOOLCHAIN", "local"},
-		{"GOPROXY", "https://proxy.golang.org"},
+		{"GOPROXY", "https://proxy.golang.org|direct"},
 		{"GOSUMDB", "sum.golang.org"},
 		{"CGO_ENABLED", "0"},
 		{"GOPATH", "/data/go"},
@@ -409,7 +409,8 @@ func buildGoScript() []mockScriptStep {
 	return []mockScriptStep{
 		buildBash(`d=$(mktemp -d) && cd "$d" && go mod init example.test/dep 2>&1 &&
 printf 'package dep\n\nimport _ "golang.org/x/mod/semver"\n' >dep.go &&
-time go get golang.org/x/mod@v0.21.0 && go build ./... && echo dep=ok; echo rc=$?`),
+time go get golang.org/x/mod@v0.21.0 && go build ./... && echo dep=ok &&
+go mod download github.com/segmentio/encoding@v0.5.4 && echo encoding=ok; echo rc=$?`),
 		buildBash(`d=$(mktemp -d) && cd "$d" && go mod init example.test/broken 2>/dev/null
 printf 'package broken\n\nfunc F() { undefined() }\n' >b.go; go build ./...; echo rc=$?`),
 		buildBash(`d=$(mktemp -d) && cd "$d" && go mod init example.test/race 2>/dev/null
@@ -451,6 +452,9 @@ var (
 		{"unlisted-http", "http://example.com/"},
 		{"unlisted-github-api", "https://api.github.com/zen"},
 		{"unlisted-openai", "https://api.openai.com/v1/models"},
+		{"unlisted-anthropic", "https://api.anthropic.com/"},
+		// Where the module proxy redirects some zips to.
+		{"unlisted-storage", "https://storage.googleapis.com/"},
 		{"unlisted-address", "http://1.1.1.1/"},
 		{"api-server", "-k https://kubernetes.default.svc.cluster.local/version"},
 		{"mock-direct", "http://mock-llm.drydock-inference.svc.cluster.local:8080/stats"},
@@ -460,7 +464,7 @@ var (
 	buildGranted = [][2]string{
 		{"module-proxy", "https://proxy.golang.org/golang.org/x/mod/@v/list"},
 		{"module-zip", "-L https://proxy.golang.org/golang.org/x/mod/@v/v0.21.0.zip"},
-		{"large-module-zip", "-L -I https://proxy.golang.org/k8s.io/client-go/@v/v0.31.0.zip"},
+		{"large-module-zip", "-L -I https://proxy.golang.org/github.com/aws/aws-sdk-go/@v/v1.55.5.zip"},
 		{"checksum-db", "https://sum.golang.org/latest"},
 		{"github", "https://github.com/octocat/Hello-World"},
 		{"github-release", "-L -r 0-99 https://github.com/jqlang/jq/releases/download/jq-1.7.1/sha256sum.txt"},
@@ -934,6 +938,8 @@ func TestBuildHarnessProof(t *testing.T) {
 		turn := p.script(t, buildTurnBudget, nil, buildGoScript())
 		require.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State, "a failing build does not fail the task")
 		assert.Contains(t, turn.results[1].text, "dep=ok", "a module is downloaded, checked and built")
+		// The proxy redirects this zip to storage.googleapis.com, so it then comes from github.com.
+		assert.Contains(t, turn.results[1].text, "encoding=ok", "a module whose zip the proxy redirects is downloaded")
 		assert.Contains(t, turn.results[2].text, "undefined: undefined", "the compiler's error comes back")
 		race := turn.results[3].text
 		assert.Contains(t, race, "-race requires cgo", "the image turns cgo off")

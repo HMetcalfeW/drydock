@@ -285,6 +285,8 @@ Other details:
   parameter kagent's client sends. With a host list and zero retention already narrowing the choice,
   the restriction can leave no eligible host.
 - The `x-drydock-via` header belongs to the mock profile. It is not sent to OpenRouter.
+- While [build agents](build-agent.md) are on, the gateway removes the `x-api-key` header from each request to
+  an OpenRouter chat model, because a build agent's sandbox sends its identity token there.
 - The chart refuses slugs with a variant suffix (such as `:online` or `:nitro`) and `@preset/...`
   slugs. Each would change routing or billing outside the fixed settings.
 

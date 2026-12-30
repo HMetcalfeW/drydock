@@ -496,8 +496,10 @@ spec:
   env:
     - name: GOTOOLCHAIN
       value: local
+    # The pipe makes Go try the module's own host after any error from the proxy, not only 404 and 410. The
+    # proxy redirects some module zips to storage.googleapis.com, which is not on the default list.
     - name: GOPROXY
-      value: https://proxy.golang.org
+      value: "https://proxy.golang.org|direct"
     - name: GOSUMDB
       value: sum.golang.org
     - name: CGO_ENABLED
@@ -528,7 +530,7 @@ spec:
 ---
 # Source: drydock/templates/build/modelconfig.yaml
 # Provider Anthropic, so the sandbox's Claude Code sends Anthropic Messages. No Secret: its identity token
-# (actorJwt) is all it holds, and the gateway removes that before a request leaves the cluster.
+# (actorJwt) is all it holds, and the inference gateway removes or replaces it before it passes a request on.
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:

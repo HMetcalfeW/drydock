@@ -158,6 +158,7 @@ var (
 	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 	failDelisted      = &workspaceFailure{"permission_denied", "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
+	failBuildChanged  = &workspaceFailure{"permission_denied", "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 )
 
 // failFailed is the failure of an Agent that was not Ready by its deadline. private is for a listed private
@@ -253,7 +254,8 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 }
 
 // present reads the per-request Agent for a continuation of its session. The failure says why nothing may be
-// sent: the Agent is gone, or its credential is not the one the operator's list gives now.
+// sent: the Agent is gone, its credential is not the one the operator's list gives now, or it is not on the
+// Harness that its template gets now.
 func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, error) {
 	cur, err := r.api.get(ctx, name)
 	switch {
@@ -265,6 +267,10 @@ func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, err
 		return failGone, nil
 	case !cur.credentialCurrent(r.private):
 		return failDelisted, nil
+	// An Agent made before the operator switched building off, or on, would keep the shell it had, or lack it.
+	// One of a shape the filter does not write shows no Harness, so it is refused too.
+	case cur.Spec.HarnessRef.Name != harnessName(r.build[cur.Spec.Template.Ref.Name]):
+		return failBuildChanged, nil
 	}
 	return nil, nil
 }

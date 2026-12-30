@@ -1390,8 +1390,8 @@ func (h *filter) ensureRun(ctx context.Context, id Identity, definition, message
 }
 
 // continuationGone refuses a send that continues a per-request session whose Agent is gone (or that a filter
-// with no Kubernetes client cannot confirm), or whose private repository is no longer listed as it was. Reads
-// never come here.
+// with no Kubernetes client cannot confirm), whose private repository is no longer listed as it was, or whose
+// build agent was switched off or changed. Reads never come here.
 func (h *filter) continuationGone(ctx context.Context, ref agentRef) (*mcp.CallToolResult, error) {
 	if !isRunRef(ref) {
 		return nil, nil

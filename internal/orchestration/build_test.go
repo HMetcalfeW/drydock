@@ -2,7 +2,9 @@ package orchestration
 
 import (
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -394,4 +396,74 @@ func TestBuildAgentRun(t *testing.T) {
 		assert.Equal(t, "per-request agent name conflict; nothing was sent", resultText(t, res))
 		e.assertNothingSentOrWritten()
 	})
+}
+
+// A finished run is not continued once its template gets another Harness: a build run's shell goes when the
+// operator switches building off, and a run made before its agent built has none of it.
+func TestContinuationAfterBuildSwitch(t *testing.T) {
+	t.Parallel()
+	const refusal = "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"
+	building := map[string]bool{"build": true}
+	for _, tc := range []struct {
+		name, template string
+		made           bool            // the Agent is on the build Harness
+		before, after  map[string]bool // the build agents at the first prepare and afterwards
+		sends          bool
+	}{
+		{"the build agent is switched off or leaves the list", "build", true, building, nil, false},
+		{"the agent starts to build", "sample", false, nil, map[string]bool{"sample": true}, false},
+		{"a build agent that still is one", "build", true, building, building, true},
+		{"an ordinary agent beside a change to another", "sample", false, building, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, buildAgents)
+			e.seedRunSession(false)
+			e.kube.put(testRunName, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
+				spec: thinSpec(tc.template, testRepoURL, testRepoCommit, "", tc.made)})
+			e.ctrl.reads.addTask(findTestTask{sessionID: "sess-run", taskID: "task-run", state: "TASK_STATE_COMPLETED",
+				items: []map[string]any{findUserItem(0, "m-1", "task-run", "sess-run", "q")}})
+			e.edge.runs.build = tc.before
+			s := e.session(testTokenA)
+			args := map[string]any{"session_id": "sess-run", "message": "and the tests?"}
+			first := e.call(s, "prepare_invoke", args)
+			require.False(t, first.IsError, "%s", toolText(first))
+			messageID := decodeStructured[prepareInvokeOutput](t, first).MessageID
+			e.edge.runs.build = tc.after
+
+			for _, caller := range []struct {
+				name, tool string
+				extra      map[string]any
+			}{
+				{"prepare", "prepare_invoke", nil},
+				{"asynchronous send", "invoke_agent", map[string]any{"message_id": messageID, "return_immediately": true}},
+				{"synchronous send", "invoke_agent", nil},
+			} {
+				call := maps.Clone(args)
+				maps.Copy(call, caller.extra)
+				res := e.call(s, caller.tool, call)
+				if !tc.sends {
+					assertFailure(t, res, "permission_denied")
+					assert.Equal(t, refusal, resultText(t, res), caller.name)
+				} else if caller.name != "synchronous send" {
+					assert.False(t, res.IsError, "%s: %s", caller.name, toolText(res))
+				}
+			}
+
+			_, paths := e.sent()
+			e.ctrl.reads.mu.Lock()
+			synchronous := slices.Contains(e.ctrl.reads.toolNames, "invoke_agent")
+			e.ctrl.reads.mu.Unlock()
+			assert.Equal(t, tc.sends, synchronous, "the synchronous send reaches the controller")
+			if tc.sends {
+				assert.Equal(t, []string{agentPathPrefix + testRunName}, paths)
+			} else {
+				assert.Empty(t, paths)
+			}
+			assert.Zero(t, e.writes(), "a continuation writes nothing")
+			// The refusal says the results stay readable.
+			assert.False(t, e.call(s, "list_tasks", map[string]any{"session_id": "sess-run", "page_size": findTasksPageSize}).IsError)
+			assert.False(t, e.call(s, "get_task", map[string]any{"session_id": "sess-run", "task_id": "task-run", "max_bytes": maxMCPResult}).IsError)
+		})
+	}
 }

@@ -477,9 +477,10 @@ A run that an agent started before and may no longer start can still be read: `l
 while its Agent exists, [`list_runs`](#list-your-runs) lists it, `list_tasks` and `get_task` work with its
 session ID, and `find_invocation` with its receipt finds it. A follow-up with its `session_id` also works
 while its Agent exists. A run on a [listed private repository](private-repos.md) whose entry has since been
-removed or changed is the exception: `list_sessions` does not list it and a follow-up is refused, while the
-reads by ID still work. `list_runs` still lists it, under its `dd-run-` name and without `workspace`. A new
-run is refused.
+removed or changed, and a run of a [build agent](build-agent.md#turn-it-off) that has since been switched off
+or changed, are the exceptions: `list_sessions` does not list them and a follow-up is refused, while the reads
+by ID still work. `list_runs` still lists them, under their `dd-run-` names and without `workspace`. A new run
+on such a repository is refused.
 
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
@@ -1017,7 +1018,7 @@ cluster's own message.
 | `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a `ref` for a [listed private repository](private-repos.md), a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes. For a [snapshot of a folder](local-folders.md), also a `ref`, or a `commit` that is not the last segment of its URL | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | No agent got the message, nothing was created and no `message_id` was minted. The decision model was asked, so its provider may have the message | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create. For a [build agent](build-agent.md#errors): no `workspace`, an uploaded folder or a listed private repository | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
-| `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
+| `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed, or of a run whose [build agent](build-agent.md#turn-it-off) was switched off or changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
 | `internal` | an Agent exists under that name with a different spec, for example after the operator changed [the Secret of a listed repository](private-repos.md#rotate-or-revoke), or listed a repository that was public | Nothing was sent | tell the operator. The gateway does not reuse it |
@@ -1033,7 +1034,8 @@ Continuing a per-request session (`session_id` in `prepare_invoke` or `invoke_ag
 Agent still exists, and answers `workspace_gone` if it does not. An Agent that is being deleted counts as
 gone for a continuation. A filter with no Kubernetes client treats every such session as gone. For a run on a
 private repository, the operator must also still list it with the same Secret name, or the answer is
-`permission_denied`. Reads (`list_tasks`, `get_task`) keep working in both cases, until the session expires.
+`permission_denied`. So is it for a run whose [build agent](build-agent.md#turn-it-off) was switched off or
+changed. Reads (`list_tasks`, `get_task`) keep working in all these cases, until the session expires.
 
 #### What leaves the cluster
 

@@ -364,6 +364,7 @@ func TestWorkspaceFailureTexts(t *testing.T) {
 		{failFailed(5*time.Minute, false), "workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"},
 		{failNotFound, "workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"},
 		{failGone, "workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"},
+		{failBuildChanged, "permission_denied", "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
@@ -959,6 +960,11 @@ func TestEnsureRunPresent(t *testing.T) {
 	}{
 		{"present", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, true)) }, nil, nil},
 		{"present and not Ready", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, false)) }, nil, nil},
+		{"of a shape that shows no Harness", func(e *ensureEnv) {
+			a := e.thinAgent(time.Hour, true)
+			a.spec = map[string]any{"harnessRef": map[string]any{"name": runHarness}, "other": true}
+			e.cluster.set(a)
+		}, failBuildChanged, nil},
 		{"absent", func(*ensureEnv) {}, failGone, nil},
 		{"an API error", func(e *ensureEnv) { e.cluster.getStatus = 500 }, nil, errBackend},
 		{"a refusal", func(e *ensureEnv) { e.cluster.getStatus = 403 }, nil, errAgentRefused},

@@ -223,7 +223,8 @@ It never calls your server when you apply. A wrong address, key or model name pa
 request.
 
 On each request the gateway accepts only `POST /v1/chat/completions` for the model, replaces the model name with
-yours and adds your key. With no `secretRef` it removes the caller's `Authorization` header. It has no other
+yours and adds your key. With no `secretRef` it removes the caller's `Authorization` header. While
+[build agents](build-agent.md) are on, it also removes the `x-api-key` header. It has no other
 model to fall back to. `inference.retry` and `inference.timeouts` apply as to any model (see
 [`resilience.md`](resilience.md)), so a retry sends the prompt to your server again.
 

@@ -171,11 +171,18 @@ spec:
     auth:
       secretRef:
         name: {{ $secret | quote }}
-{{- else }}
+{{- end }}
+{{- if or (not $secret) $.Values.build.enabled }}
     headers:
       request:
         remove:
+{{- if not $secret }}
           - authorization
+{{- end }}
+{{- if $.Values.build.enabled }}
+          # A build agent sends its identity token in x-api-key, which must not leave with the request.
+          - x-api-key
+{{- end }}
 {{- end }}
     authorization:
       action: Allow
@@ -195,6 +202,13 @@ spec:
     auth:
       secretRef:
         name: {{ $secret | quote }}
+{{- if $.Values.build.enabled }}
+    # A build agent sends its identity token in x-api-key, which must not leave with the request.
+    headers:
+      request:
+        remove:
+          - x-api-key
+{{- end }}
     authorization:
       action: Allow
       policy:
