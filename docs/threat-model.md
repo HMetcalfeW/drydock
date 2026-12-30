@@ -7,8 +7,8 @@ This page says what drydock protects, against whom, and which test shows it.
 
 It also says what no test shows. If a row has no test, read it as a claim and not as a fact.
 
-This page was last checked against commit `e139fc6`, with kagent 1.1.0, Agent Substrate 1.1.0 and
-agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e139fc6..HEAD`.
+This page was last checked against commit `b10eb5b`, with kagent 1.1.1, Agent Substrate 1.1.0 and
+agentgateway 1.8.1. To see what has changed since then, run `git log --oneline b10eb5b..HEAD`.
 
 ## In short
 
@@ -113,6 +113,12 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | Room to run | The node's disk and the worker, which all agents share |
 | The honesty of a result | Nowhere. No component can guarantee it |
 | Your workstation and its cluster credentials | Your machine |
+
+agentgateway's controller and Substrate's `k8s-credential-provider` fetch the Secrets above for the gateways,
+and their rights reach further than that job needs: the first can read every Secret in the cluster, and the
+second can read any Secret by name. Substrate's `ate-controller` can read any Secret too, through its right to
+create Deployments, and kagent's controller can read every Secret in `kagent`. See
+[what drydock does not defend against](#what-drydock-does-not-defend-against).
 
 ## Trust boundaries
 
@@ -245,7 +251,7 @@ your Claude plan.
 | A1 | No provider key is in a sandbox | drydock and Substrate | Partly proven | Render: `TestInvariants` (`charts/charts_test.go`) shows that no agent's model settings name a key. Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) stores a random key in the cluster and searches a sandbox for it: the environment and the directories where a key could have been put. It finds neither the key nor a Kubernetes service account. It cannot search `/root` at all, or a few single entries elsewhere. With the mock model nothing uses that key, so the test says nothing about a key in use |
 | A2 | A run on a public repository carries no Git credential. A run on a listed private repository carries only a reference to the Secret that the operator named for it | drydock | Proven in CI | Cluster: `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that both credential fields are refused for a repository that is not listed. `TestPrivateRepository` (`test/e2e/private_repository_test.go`) shows that a listed one is admitted only with its own Secret, that a caller cannot pass a credential, and that the run agent names exactly the listed Secret. That Secret does not exist in CI, so nothing is cloned. The address must match the list exactly: with other capital letters it counts as not listed |
 | A3 | A sandbox can connect to three destinations and no others: the inference gateway, the controller and `https://api.openai.com` | kagent and Substrate | Partly proven | The list of three is read in the code of kagent 1.1.1 and in drydock's chart. No test compares it with a running sandbox. Cluster: `TestSandboxNetworkFromInside` (`test/e2e/sandbox_inside_test.go`) turns a shell on for the length of the test and tries from inside. The controller answers. An outside name and the Kubernetes API's name do not resolve. Plain HTTP to one outside address and to the API's address is refused. HTTPS to an outside address is not tried, `api.openai.com` included. For HTTPS to the API's address, the test checks only that no successful answer comes back. Other services in the cluster are not tried. See [Where a sandbox can connect](#where-a-sandbox-can-connect) |
-| A4 | gVisor separates the agent from the node | Substrate | Partly proven | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the kernel version inside the sandbox. It is gVisor's and not the node's. No test tries to break out. Worker pods run privileged |
+| A4 | gVisor separates the agent from the node | Substrate | Partly proven | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the kernel version inside the sandbox. It is gVisor's and not the node's. No test tries to break out. Worker pods are not privileged, but run as root with powerful capabilities, a host path and no seccomp or AppArmor profile, so neither `baseline` nor `restricted` Pod Security admits them. That is read in the source of Substrate 1.1.0, not on a running pod |
 | A5 | A sandbox cannot pass itself off as a caller | Substrate and kagent | Partly proven | Cluster: `TestSandboxNetworkFromInside` (`test/e2e/sandbox_inside_test.go`) asks the controller for its list of sessions. With no credential the request is refused. With a made-up credential, Substrate puts the sandbox's own identity in its place: the list holds the session that runs in this sandbox, and not an earlier session of the same caller. The test does not send a real token of someone else, or a made-up one that names a Kubernetes account. It writes the header in one way only, and asks the controller for nothing else |
 | A6 | Only declared models can be called through the inference gateway | agentgateway, drydock config | Partly proven | Cluster: `TestGatewayRejectsUnknownModel` (`test/e2e/gateway_test.go`) tries four names that are not declared, as chat requests only. Other kinds of request are not tried. The list is for the whole gateway: it does not tie an agent to one model |
 | A7 | Agents cannot reach the decision model | drydock | Proven in CI | Cluster: `TestDecisionsListenerAdmitsOnlyTheFilter` (`test/e2e/security_test.go`) tries to connect from four pods. Only one gets through: a pod in the filter's namespace with the filter's label. A sandbox's traffic would arrive from the egress gateway. For that path the test reads the network rule, which does not admit it, and does not try to connect |
@@ -335,7 +341,7 @@ while `orchestration.snapshotImage` names its image.
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| N1 | Another pod cannot connect to the controller, the callers' gateway, the inference gateway, the filter or the mock, unless it is a host-network pod, a privileged pod or a pod with a trusted label | drydock | Proven in CI | Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. No test tries the three exceptions. The claim needs a cluster network that enforces NetworkPolicy. The inference gateway has no login of its own, so this rule is all that keeps other pods from using your provider key. See [Who can reach the controller](#who-can-reach-the-controller) |
+| N1 | Another pod cannot connect to the controller, the callers' gateway, the inference gateway, the filter or the mock, unless it is a host-network pod, a privileged pod or a pod with a trusted label | drydock | Proven in CI | Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. No test tries the three exceptions. The claim needs a cluster network that enforces NetworkPolicy. The inference gateway has no login of its own, so this rule is all that keeps other pods from using your provider key. Substrate's `ate-controller` has the right to change or delete these rules, which is read in its chart and not tested. See [Who can reach the controller](#who-can-reach-the-controller) |
 | N2 | The controller refuses a request with no credential, with a text that does not have the form of a token, or with a Kubernetes token made for another service | kagent, drydock config | Proven in CI | Cluster: `TestControllerRequiresAuthentication` (`test/e2e/security_test.go`). These are the only bad credentials it tries. The controller does accept a made-up token with no valid signature, so N1 is the real barrier. No test records that |
 | N3 | The bundled database and object store refuse strangers | kagent and Substrate | No test | We have not checked this. Both are development-grade, and no test tries to connect to them |
 | N4 | Before the drydock chart is installed, and after it is removed, no pod can reach the controller, unless it is a host-network or privileged pod | drydock | Proven in CI | Cluster: `TestControllerPolicySurvivesChartUninstall` (`test/e2e/uninstall_test.go`) removes the chart and tries to connect from an ordinary pod. Script: `TestInstallKagentBasePolicy` (`hack/install_kagent_policy_test.go`) shows that the rule is applied before kagent is installed. A controller pod that has just started may be open for a moment. See [Who can reach the controller](#who-can-reach-the-controller) |
@@ -361,9 +367,30 @@ The controller treats every caller that gets in as an administrator of kagent. S
   take over the node too. The rights to create such a pod, and to run a command in one that is already there,
   belong to administrators only. drydock sets up nothing that forbids these pods. Kubernetes can: its Pod
   Security level `baseline` refuses all three kinds in a namespace where you turn it on. Use it in your other
-  namespaces and not in the three above: the worker pods are privileged, so agents would stop working.
+  namespaces. Do not use it in `kagent` or `ate-system`, or agents would stop working. The worker pods in
+  `kagent` are not privileged, but they run as root with powerful capabilities (`SYS_ADMIN` and `NET_ADMIN`
+  among them), a `hostPath` volume and no seccomp or AppArmor profile, so neither `baseline` nor `restricted`
+  admits them. Substrate's `atelet` in `ate-system` mounts files of the node.
+  That is read in the source and chart of Substrate 1.1.0. No test checks it on a running pod.
+  You can turn `baseline` on in `drydock-inference` too, where the provider keys are. drydock sets no level
+  there. Its pods are written to pass the stricter `restricted`: `TestAgentgatewayHardening`
+  (`test/e2e/gateway_hardening_test.go`) dry-runs that level for the gateway pods, and `TestPodsMeetRestricted`
+  (`charts/pod_hardening_test.go`) checks the chart's Deployments. No test yet runs the namespace with a level
+  turned on.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
+- Some upstream parts hold such rights already. They are read in the pinned charts. A test checks one
+  part of them, named below:
+  - Substrate's `ate-controller` can create, change and delete any Deployment and any NetworkPolicy in the
+    cluster, so it can remove drydock's rules. The right to create Deployments is also a way to read any Secret,
+    because a Deployment can mount a Secret of its namespace, and to run a privileged pod where no Pod Security
+    level forbids it.
+  - agentgateway's controller can read and list every Secret in the cluster. In `kagent` and
+    `drydock-inference` it can also create, change and delete Secrets and Deployments.
+    `TestAgentgatewayHardening` (`test/e2e/gateway_hardening_test.go`) checks that the role with these rights is
+    bound in those two namespaces only. In its own namespace, `agentgateway-system`, the controller can also
+    create Secrets.
+  - Substrate's `k8s-credential-provider` can read any Secret in the cluster by name. It cannot list them.
 - The right to issue a token for a caller's account (`serviceaccounts/token`) lets someone call the gateway as
   that caller.
 - When a controller pod starts, the cluster network may need a moment to apply the rule. We have not measured
@@ -465,7 +492,12 @@ that something else has prepared.
   change every Secret in `kagent`. These include your Claude subscription token, the tokens of listed private
   repositories, the gateway's TLS key and the database connection settings, with the password if your database
   has one (the bundled database takes a certificate instead). The controller cannot read or change the provider
-  keys. Substrate can also read the GitHub tokens of listed private repositories.
+  keys. Other upstream parts can do more. agentgateway's controller can read every Secret in the cluster, the
+  provider keys included, and can change Secrets and Deployments in `kagent` and `drydock-inference`.
+  Substrate's `k8s-credential-provider` can read any Secret by name, so both the provider keys and the GitHub
+  tokens of listed private repositories are within its reach. Substrate's `ate-controller` can create, change
+  and delete any Deployment and any NetworkPolicy, drydock's rules included. Through its right to create
+  Deployments it can also read any Secret.
 - **Someone who can read traffic inside the cluster.** Callers' tokens and your prompts cross it as plain
   HTTP. With an `http` URL for a [self-hosted model](selfhosted.md#plain-http), your prompts, code and that
   server's key cross your network the same way.

@@ -248,8 +248,9 @@ bumped.
 - **One caller.** While the list is not empty, the chart refuses a second entry in
   `orchestration.allowedSubjects`. Whoever holds that identity can run on every listed repository.
 - **The token is a long-lived credential in a cluster Secret.** A cluster administrator, the kagent
-  controller and Substrate's credential provider can read it. A read-only token, few repositories and a short
-  expiry bound what it gives away.
+  controller, Substrate's credential provider, agentgateway's controller (it can read every Secret in the
+  cluster) and Substrate's `ate-controller` (through its right to create Deployments) can read it. A read-only
+  token, few repositories and a short expiry bound what it gives away.
 - **The clone step holds the grant while it handles the repository's content.** A flaw in git there could
   reach every repository the token covers. One token and Secret for each repository narrows that to one.
 - **The egress gateway's log records the owner and name** of each cloned repository.
