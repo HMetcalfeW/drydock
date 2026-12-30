@@ -4,6 +4,7 @@
 # holds every change that git does not ignore. The script stages nothing: it runs git add -A on a copy of
 # the index and never writes the repository's own index, after a patch or after a refusal. It changes no
 # file in the work tree. git add does store the content of changed files among the repository's objects.
+# The patch holds what git add would store: a line-ending rule or a clean filter has been applied.
 # It reads one setting, DRYDOCK_MAX_PATCH_KIB: the size limit of the patch in KiB, from 4 to 512, 24 when
 # unset.
 # Claude Code hands on a command's output of about 30 KB or more as a short preview, so a patch over the

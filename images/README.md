@@ -155,8 +155,10 @@ The image is built locally and is not published.
 - **`drydock-patch`.** Run in a git work tree, it prints every change that git does not ignore on stdout
   as one patch against `HEAD`, framed with the base commit, the length in bytes and the sha256. It stages
   nothing. It works on a copy of the index, so what was staged before stays as it was, after a patch and
-  after a refusal. It refuses a patch over 24 KiB, or over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces
-  a command's output of about 30 KB or more with a short preview, so a larger patch may not arrive whole.
+  after a refusal. The patch holds what `git add` would store, so a line-ending rule in `.gitattributes`, or a
+  clean filter set in the sandbox's git configuration, has been applied. It refuses a patch over 24 KiB, or
+  over `DRYDOCK_MAX_PATCH_KIB` (4 to 512). Claude Code replaces a command's output of about 30 KB or more with
+  a short preview, so a larger patch may not arrive whole.
 - **Claude Code's tools.** `managed-settings.json` leaves six: `Bash`, `Edit`, `NotebookEdit`, `Read`, `TaskStop`
   and `Write`. It removes web search and web fetch, subagents, skills, scheduled jobs and the tools that wait
   for a person. This limits what the agent is offered, not what the sandbox can reach: a program in the shell
