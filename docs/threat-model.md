@@ -114,8 +114,10 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline b
 | The honesty of a result | Nowhere. No component can guarantee it |
 | Your workstation and its cluster credentials | Your machine |
 
-More parts can read these Secrets than use them. agentgateway's controller can read every Secret in the
-cluster, and Substrate's `k8s-credential-provider` can read any Secret by name. See
+agentgateway's controller and Substrate's `k8s-credential-provider` fetch the Secrets above for the gateways,
+and their rights reach further than that job needs: the first can read every Secret in the cluster, and the
+second can read any Secret by name. Substrate's `ate-controller` can read any Secret too, through its right to
+create Deployments, and kagent's controller can read every Secret in `kagent`. See
 [what drydock does not defend against](#what-drydock-does-not-defend-against).
 
 ## Trust boundaries
@@ -365,12 +367,19 @@ The controller treats every caller that gets in as an administrator of kagent. S
   take over the node too. The rights to create such a pod, and to run a command in one that is already there,
   belong to administrators only. drydock sets up nothing that forbids these pods. Kubernetes can: its Pod
   Security level `baseline` refuses all three kinds in a namespace where you turn it on. Use it in your other
-  namespaces and not in the three above: the worker pods are privileged, so agents would stop working.
+  namespaces. Do not use it in `kagent` or `ate-system`: the worker pods in `kagent` are privileged, and
+  Substrate's `atelet` in `ate-system` mounts files of the node, so agents would stop working.
+  `drydock-inference` runs no privileged pod today, and drydock sets no Pod Security level on it.
+  `TestAgentgatewayHardening` (`test/e2e/gateway_hardening_test.go`) dry-runs `restricted` for its gateway
+  pods, and `TestPodsMeetRestricted` (`charts/pod_hardening_test.go`) checks the chart's Deployments. No test
+  yet shows that the whole namespace passes `restricted`.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
 - Some upstream parts hold such rights already:
   - Substrate's `ate-controller` can create, change and delete any Deployment and any NetworkPolicy in the
-    cluster, so it can remove drydock's rules.
+    cluster, so it can remove drydock's rules. The right to create Deployments is also a way to read any Secret,
+    because a Deployment can mount a Secret of its namespace, and to run a privileged pod where no Pod Security
+    level forbids it.
   - agentgateway's controller can read and list every Secret in the cluster. In `kagent` and
     `drydock-inference` it can also create, change and delete Secrets and Deployments.
   - Substrate's `k8s-credential-provider` can read any Secret in the cluster by name. It cannot list them.
@@ -479,7 +488,8 @@ that something else has prepared.
   provider keys included, and can change Secrets and Deployments in `kagent` and `drydock-inference`.
   Substrate's `k8s-credential-provider` can read any Secret by name, so both the provider keys and the GitHub
   tokens of listed private repositories are within its reach. Substrate's `ate-controller` can create, change
-  and delete any Deployment and any NetworkPolicy, drydock's rules included.
+  and delete any Deployment and any NetworkPolicy, drydock's rules included. Through its right to create
+  Deployments it can also read any Secret.
 - **Someone who can read traffic inside the cluster.** Callers' tokens and your prompts cross it as plain
   HTTP. With an `http` URL for a [self-hosted model](selfhosted.md#plain-http), your prompts, code and that
   server's key cross your network the same way.
