@@ -360,8 +360,9 @@ What a client does with a labelled task:
 2. Never resubmit on its own. A new `prepare_invoke` is a new, separately billed run that repeats the work.
 3. Show the person the label and the session. The person decides between waiting and continuing the same
    session (`invoke_agent` with `session_id`, a new message under per-call approval), and starting over.
-4. A per-request agent's session can be continued while its Agent exists. After the sweep removed it, the
-   continuation answers `workspace_gone`.
+4. A per-request agent's session can be continued while its Agent exists, is as the gateway made it and the
+   gateway still offers the agent that it runs. After the sweep removed it, the continuation answers
+   `workspace_gone`.
 
 A `from_item` greater than the task's `total_items` is `invalid_argument`, and the error states how many items
 the task has. A `from_item` equal to `total_items` succeeds with no items. Read `total_items` from an earlier
@@ -431,7 +432,11 @@ backend failure. It is logged at debug level, which the filter does not print. R
 are not logged: a tool error with `not_found`, `permission_denied`, `invalid_argument` or `already_exists`
 (except in the reconciliation scan of `find_invocation`), and a JSON-RPC error of the ownership check that says
 not found, not yours or not a usable ID. A JSON-RPC error that the gateway relays to an A2A caller is not logged
-either, because the caller receives it. The sweep's own lines carry the same `class` and `status`.
+either, because the caller receives it. An A2A caller gets the controller's error object as it is, because the
+gateway passes that protocol's reply through. A model reads an MCP tool result, so that one holds the gateway's
+own text and at most an error code that the gateway knows. The exception is the task's item count, which the
+refusal of a `from_item` past the last item takes from the controller's text. The sweep's own lines carry the
+same `class` and `status`.
 
 ### Run an agent on one repository (`workspace`)
 
@@ -475,6 +480,13 @@ while its Agent exists. A run on a [listed private repository](private-repos.md)
 removed or changed is the exception: `list_sessions` does not list it and a follow-up is refused, while the
 reads by ID still work. `list_runs` still lists it, under its `dd-run-` name and without `workspace`. A new
 run is refused.
+
+An agent that the gateway no longer offers at all, one that `list_agents` does not show, is another
+exception. A follow-up with the `session_id` of its repository or folder run is refused (`permission_denied`)
+and nothing is sent. `list_sessions` with the agent's name is refused, and so is `find_invocation` with the
+receipt of the run's first request, which names the agent itself. While the run's Agent exists, `list_runs`
+still lists the run under the agent's own name with `workspace`, so use it to find the session ID. `list_tasks`,
+`get_task` and `cancel_task` work with that ID, and `find_invocation` works with a follow-up's receipt.
 
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
@@ -1013,6 +1025,8 @@ cluster's own message.
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | No agent got the message, nothing was created and no `message_id` was minted. The decision model was asked, so its provider may have the message | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
+| `permission_denied` | you continue a session of a repository or folder run whose agent the gateway no longer offers | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
+| `internal` | you continue a session of a repository or folder run whose per-request Agent was changed after the gateway made it | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Tell the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
 | `internal` | an Agent exists under that name with a different spec, for example after the operator changed [the Secret of a listed repository](private-repos.md#rotate-or-revoke), or listed a repository that was public | Nothing was sent | tell the operator. The gateway does not reuse it |
@@ -1026,9 +1040,11 @@ never retries a create in the background and never mints a message ID outside `p
 
 Continuing a per-request session (`session_id` in `prepare_invoke` or `invoke_agent`) first checks that the
 Agent still exists, and answers `workspace_gone` if it does not. An Agent that is being deleted counts as
-gone for a continuation. A filter with no Kubernetes client treats every such session as gone. For a run on a
+gone for a continuation. A filter with no Kubernetes client treats every such session as gone. An Agent whose
+spec holds something that the gateway does not write, because it was changed, answers `internal`. For a run on a
 private repository, the operator must also still list it with the same Secret name, or the answer is
-`permission_denied`. Reads (`list_tasks`, `get_task`) keep working in both cases, until the session expires.
+`permission_denied`. The gateway must also still offer the run's agent, or the answer is `permission_denied`.
+Reads (`list_tasks`, `get_task`) keep working after each of these refusals, until the session expires.
 
 #### What leaves the cluster
 

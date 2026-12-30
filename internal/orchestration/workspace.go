@@ -158,6 +158,8 @@ var (
 	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 	failDelisted      = &workspaceFailure{"permission_denied", "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
+	failChanged       = &workspaceFailure{"internal", "this session's per-request agent was changed after the gateway made it; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"}
+	failNotOffered    = &workspaceFailure{"permission_denied", "this session's agent is no longer offered by the gateway; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 )
 
 // failFailed is the failure of an Agent that was not Ready by its deadline. private is for a listed private
@@ -251,8 +253,9 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 }
 
 // present reads the per-request Agent for a continuation of its session. The failure says why nothing may be
-// sent: the Agent is gone, or its credential is not the one the operator's list gives now.
-func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, error) {
+// sent: the Agent is gone, its spec is not the thin shape, its credential is not the one the operator's list
+// gives now, or the agent it runs is not in agents, those the gateway offers now.
+func (r *runs) present(ctx context.Context, name string, agents map[string]bool) (*workspaceFailure, error) {
 	cur, err := r.api.get(ctx, name)
 	switch {
 	case errors.Is(err, errAgentNotFound):
@@ -261,10 +264,21 @@ func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, err
 		return nil, err
 	case cur.Deleting:
 		return failGone, nil
+	case !cur.Thin:
+		return failChanged, nil
 	case !cur.credentialCurrent(r.private):
 		return failDelisted, nil
+	case !offered(cur.Spec.Template.Ref.Name, agents):
+		return failNotOffered, nil
 	}
 	return nil, nil
+}
+
+// offered says whether an AgentTemplate is one of an agent in agents: the agent's own, or "<agent>.<level>"
+// of a run at a chosen effort.
+func offered(template string, agents map[string]bool) bool {
+	i := strings.LastIndexByte(template, '.')
+	return agents[template] || i > 0 && effortLevel.MatchString(template[i+1:]) && agents[template[:i]]
 }
 
 // ensure makes the per-request Agent for these inputs exist and be Ready, creating it only when absent

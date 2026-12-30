@@ -334,6 +334,8 @@ Exit status 2 means that nothing left your computer. Status 1 is any other failu
 | `workspace_preparing` | Nothing was sent. Repeat the same call after about 15 seconds. If it never ends for a run that worked before, the snapshot expired and the agent changed: send the folder again |
 | `workspace_failed` | The run's agent never became ready and was removed. Nothing was sent. The snapshot may have expired, the worker pool may be full, or **the DNS line may be missing** (operator: `make cluster-check`). Send again, then prepare again |
 | `workspace_gone` | The run's agent was removed. Read its results with `list_tasks` and `get_task`, and start a new run |
+| `permission_denied` on a follow-up with `session_id` | The gateway no longer offers the run's agent. Nothing was sent. Read its results with `list_tasks` and `get_task`, and ask the operator |
+| `internal` on a follow-up with `session_id` | The run's agent was changed after the gateway made it. Nothing was sent. Read its results with `list_tasks` and `get_task`, and tell the operator |
 | `invalid_argument` | Copy `url` and `commit` exactly as `--send` printed them, with no `ref`. It is also the answer when there is no store |
 
 ### `make orchestration` and `make cluster-check`

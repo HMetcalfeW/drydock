@@ -949,8 +949,31 @@ func TestEnsureRunRefusesAnInvalidWorkspace(t *testing.T) {
 	}
 }
 
+// withUnknownKey is spec with one key that the gateway does not write.
+func withUnknownKey(t *testing.T, spec agentSpec) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(mustJSON(t, spec)), &out))
+	out["extra"] = true
+	return out
+}
+
 func TestEnsureRunPresent(t *testing.T) {
 	t.Parallel()
+	of := func(template string) func(*ensureEnv) {
+		return func(e *ensureEnv) {
+			a := e.thinAgent(time.Hour, true)
+			a.spec = thinSpec(template, testRepoURL, testRepoCommit, "")
+			e.cluster.set(a)
+		}
+	}
+	changed := func(secret string) func(*ensureEnv) {
+		return func(e *ensureEnv) {
+			a := e.thinAgent(time.Hour, true)
+			a.spec = withUnknownKey(t, thinSpec(testDefinition, testRepoURL, testRepoCommit, secret))
+			e.cluster.set(a)
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		setup func(*ensureEnv)
@@ -960,6 +983,11 @@ func TestEnsureRunPresent(t *testing.T) {
 		{"present", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, true)) }, nil, nil},
 		{"present and not Ready", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, false)) }, nil, nil},
 		{"absent", func(*ensureEnv) {}, failGone, nil},
+		{"with a spec that is not the thin shape", changed(""), failChanged, nil},
+		{"with a changed spec and a credential that is not listed", changed(testRefName), failChanged, nil},
+		{"at an effort level of an offered agent", of(testDefinition + ".high"), nil, nil},
+		{"of an agent that is not offered", of("review"), failNotOffered, nil},
+		{"at an effort level of an agent that is not offered", of("review.high"), failNotOffered, nil},
 		{"an API error", func(e *ensureEnv) { e.cluster.getStatus = 500 }, nil, errBackend},
 		{"a refusal", func(e *ensureEnv) { e.cluster.getStatus = 403 }, nil, errAgentRefused},
 	} {
@@ -967,7 +995,7 @@ func TestEnsureRunPresent(t *testing.T) {
 			t.Parallel()
 			e := newEnsureEnv(t, nil)
 			tc.setup(e)
-			got, err := e.runs.present(t.Context(), testRunName)
+			got, err := e.runs.present(t.Context(), testRunName, map[string]bool{testDefinition: true})
 			assert.Equal(t, tc.want, got)
 			if tc.err == nil {
 				require.NoError(t, err)
@@ -980,7 +1008,7 @@ func TestEnsureRunPresent(t *testing.T) {
 	t.Run("a release agent's name is never read", func(t *testing.T) {
 		t.Parallel()
 		e := newEnsureEnv(t, nil)
-		_, err := e.runs.present(t.Context(), "sample")
+		_, err := e.runs.present(t.Context(), "sample", nil)
 		require.ErrorIs(t, err, errNotRunAgent)
 		assert.Empty(t, e.events.list())
 	})
@@ -1123,7 +1151,7 @@ func TestEnsureRunNeverUsesADeletingAgent(t *testing.T) {
 		a := e.thinAgent(time.Hour, true)
 		a.deleting = true
 		e.cluster.set(a)
-		refused, err := e.runs.present(t.Context(), testRunName)
+		refused, err := e.runs.present(t.Context(), testRunName, map[string]bool{testDefinition: true})
 		require.NoError(t, err)
 		assert.Equal(t, failGone, refused)
 	})
