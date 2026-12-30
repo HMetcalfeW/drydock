@@ -637,7 +637,9 @@ Until you want the next version, keep `kubernetes_version` set to the one the cl
 - **Do not lower it to undo an upgrade.** EKS can go back one version within 7 days, but the nodes must go first, and
   the module changes the control plane first. Follow AWS's
   [Roll back a cluster](https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html), and then set
-  `kubernetes_version` to the version the cluster has.
+  `kubernetes_version` to the version the cluster has. Do this only while the older version has standard support. After
+  that, and so after every upgrade that EKS made by itself, stay on the new version: the older one needs extended
+  support, which costs more and which the module does not allow.
 
 Two things stay as they were made until you update them. Do both as an administrator of the account, because the
 provisioner policy cannot list the versions to choose from:
