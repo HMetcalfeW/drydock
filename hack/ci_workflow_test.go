@@ -485,9 +485,9 @@ func TestCIWorkflowE2EShards(t *testing.T) {
 	wf := loadCIWorkflow(t)
 	e2e := wf.Jobs["e2e"]
 
-	t.Run("seven shards, each running to the end whatever the others do", func(t *testing.T) {
+	t.Run("eight shards, each running to the end whatever the others do", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"main", "sweep", "cluster", "profiles", "failures", "runs", "tasks"}, ciShards(t, wf))
+		assert.Equal(t, []string{"main", "sweep", "cluster", "profiles", "failures", "runs", "tasks", "build"}, ciShards(t, wf))
 		require.NotNil(t, e2e.Strategy.FailFast, "fail-fast defaults to true")
 		assert.False(t, *e2e.Strategy.FailFast)
 		assert.Nil(t, e2e.ContinueOnError)

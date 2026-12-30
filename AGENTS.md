@@ -61,13 +61,14 @@ they did and passes only when all three succeeded. Each of the three has a Go ca
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
 saves caches, except the tool archives, which `static` saves in any run that misses them. In CI `go test`
 stops a hung test after 10 minutes, before the job's limit of 15 (`TEST_TIMEOUT`, 40 minutes by default). Job
-`e2e` is seven shards,
+`e2e` is eight shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
 which waits out a four-minute grace, with the hostile repository test beside it), `cluster`
 (`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
 `TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
-both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs` and `tasks`.
+both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks` and `build`
+(`TestBuildHarnessProof`, which runs the build agent's image in sandboxes; the shard builds the image first).
 Every shard but `main` fails unless each of its tests passed. The uninstall test uninstalls the chart, so it
 runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
 is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the
@@ -84,7 +85,7 @@ make test-unit # `make test` without ./hack: the tofu and Python tests, the race
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
@@ -474,7 +475,7 @@ can be put in it, and every script puts it first on `PATH`; the caller's environ
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`), and also `hack/build-image.sh`, which handles no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -503,7 +504,7 @@ runs simple recipe lines with its own `PATH` and the host's tools win over `.bin
 (`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
 the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
 (`hack/profile.sh anthropic`, `hack/profile.sh openrouter` or `hack/profile.sh anthropic,openrouter`) to keep make out of the path altogether.
-`DRYDOCK_PLATFORM` selects the admin target (`kind` by default, or `existing` / `disposable`). Local lifecycle targets (`up`, `down`, `cluster`, `metrics-server`, `image-load`, `subscription-image`, `orchestration`, `orchestrator`, `e2e`, `bedrock-live`, `bedrock-credentials`) and `kind`-only scripts refuse non-`kind` platforms at parse time / entry, `disposable` is mock-only (refusing paid profiles and `put-secret.sh` before consulting the keyring), and `hack/lib.sh` sets `KUBECONFIG=/dev/null/drydock-disabled` (`ENOTDIR` fail-closed) under `existing`/`disposable` until `use_cluster_kubeconfig` runs.
+`DRYDOCK_PLATFORM` selects the admin target (`kind` by default, or `existing` / `disposable`). Local lifecycle targets (`up`, `down`, `cluster`, `metrics-server`, `image-load`, `subscription-image`, `build-image`, `orchestration`, `orchestrator`, `e2e`, `bedrock-live`, `bedrock-credentials`) and `kind`-only scripts refuse non-`kind` platforms at parse time / entry, `disposable` is mock-only (refusing paid profiles and `put-secret.sh` before consulting the keyring), and `hack/lib.sh` sets `KUBECONFIG=/dev/null/drydock-disabled` (`ENOTDIR` fail-closed) under `existing`/`disposable` until `use_cluster_kubeconfig` runs.
 Under `kind`, `kubectl` and `helm` reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
@@ -546,7 +547,8 @@ certificate, whatever the Secret held.
 The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
 `go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`), and the snapshot store
 image only from tracked files in `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`
-(`check_snapshot_files`). A script that
+(`check_snapshot_files`). The build agent image builds only from tracked files in `images/build-agent`
+(`check_image_sources` in `hack/build-image.sh`). A script that
 builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
 (`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
 version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it

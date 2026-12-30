@@ -23,6 +23,8 @@ const (
 	maxScriptSteps     = 24
 	maxScriptArgBytes  = 4 << 10
 	maxScriptProbes    = 16
+	// maxScriptRoles bounds the role letters of a report.
+	maxScriptRoles = 64
 
 	roleSystem    = "system"
 	roleUser      = "user"
@@ -31,7 +33,7 @@ const (
 )
 
 var (
-	scriptToolName = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	scriptToolName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 	scriptProbeID  = regexp.MustCompile(`^[a-z0-9-]{1,24}$`)
 	// JSON holds each of these as itself or as a \u escape, which searchable writes out.
 	scriptLiteral = regexp.MustCompile(`^[A-Za-z0-9 ._:=+-]{4,128}$`)
@@ -40,7 +42,8 @@ var (
 
 // Fixed sentences: none of them echoes anything from the request.
 var (
-	errScriptForm = errors.New(scriptMarker + " must be the whole user message: `" + scriptMarker +
+	errScriptForm = errors.New(scriptMarker + " must be the whole user message, or its last text part and no other: `" +
+		scriptMarker +
 		` {"steps":[{"call":"<tool>","args":{}}],"probes":{"<id>":"<literal>"}}` + "`, within its bounds")
 	errScriptTool       = errors.New(scriptMarker + ": a step calls a tool this request does not offer")
 	errScriptResults    = errors.New(scriptMarker + ": more tool results than steps")
@@ -86,27 +89,54 @@ func readMessage(raw json.RawMessage) chatMessage {
 	return m
 }
 
-// scriptText returns the whole text of a user message (a string, or one text part), that text as the request
-// encodes it, and whether any of the message's text holds the marker. Another shape has no whole text.
-func scriptText(content json.RawMessage) (whole string, token json.RawMessage, marked bool) {
+// scriptMessage is what a user message holds of a script.
+type scriptMessage struct {
+	text   string          // the whole text that must be the script
+	token  json.RawMessage // that text as the request encodes it
+	beside []byte          // the message's other content parts, as sent
+	parts  int             // the number of content parts, 0 for a string
+	marked bool            // some text of the message holds the marker
+}
+
+// readScriptMessage takes a script from a string, or from the last text part of a message's content, as a
+// harness that puts its own parts first sends it. With the marker in any other part it is not clear which text
+// is meant, so there is no script text and the request is refused.
+func readScriptMessage(content json.RawMessage) scriptMessage {
 	var s string
 	if json.Unmarshal(content, &s) == nil {
-		return s, content, strings.Contains(s, scriptMarker)
+		return scriptMessage{text: s, token: content, marked: strings.Contains(s, scriptMarker)}
 	}
-	var parts []struct {
+	var raws []json.RawMessage
+	_ = json.Unmarshal(content, &raws)
+	parts := make([]struct {
 		Type string          `json:"type"`
 		Text json.RawMessage `json:"text"`
-	}
-	_ = json.Unmarshal(content, &parts)
-	for _, p := range parts {
-		var text string
-		_ = json.Unmarshal(p.Text, &text)
-		marked = marked || strings.Contains(text, scriptMarker)
-		if len(parts) == 1 && p.Type == "text" {
-			whole, token = text, p.Text
+	}, len(raws))
+	last := -1
+	for i, raw := range raws {
+		_ = json.Unmarshal(raw, &parts[i])
+		if parts[i].Type == "text" {
+			last = i
 		}
 	}
-	return whole, token, marked
+	m := scriptMessage{parts: len(raws)}
+	elsewhere := false
+	for i, p := range parts {
+		var text string
+		_ = json.Unmarshal(p.Text, &text)
+		holds := strings.Contains(text, scriptMarker)
+		m.marked = m.marked || holds
+		if i == last {
+			m.text, m.token = text, p.Text
+			continue
+		}
+		m.beside = append(append(m.beside, 0), raws[i]...)
+		elsewhere = elsewhere || holds
+	}
+	if elsewhere {
+		m.text, m.token = "", nil
+	}
+	return m
 }
 
 func parseScript(text string) (script, error) {
@@ -160,11 +190,11 @@ func nextScriptTurn(req *chatRequest) (*scriptTurn, error) {
 	if at < 0 {
 		return nil, nil
 	}
-	text, token, marked := scriptText(content)
-	if !marked {
+	found := readScriptMessage(content)
+	if !found.marked {
 		return nil, nil
 	}
-	sc, err := parseScript(text)
+	sc, err := parseScript(found.text)
 	if err != nil {
 		return nil, err
 	}
@@ -194,12 +224,12 @@ func nextScriptTurn(req *chatRequest) (*scriptTurn, error) {
 		// Numbered over the whole conversation: the harness pairs a call with its result by ID, across turns.
 		return &scriptTurn{call: &sc.Steps[done], callID: scriptCallIDPrefix + strconv.Itoa(total+1)}, nil
 	}
-	return &scriptTurn{content: scriptReport(req, sc, roles, at, token)}, nil
+	return &scriptTurn{content: scriptReport(req, sc, roles, at, found)}, nil
 }
 
-// scriptReport is the final reply. It holds counts, tool names, the caller's probe ids and region letters,
-// never a literal, an argument or any message text.
-func scriptReport(req *chatRequest, sc script, roles []string, at int, own json.RawMessage) string {
+// scriptReport is the final reply. It holds counts, tool names, the caller's probe ids, region letters and role
+// letters, never a literal, an argument or any message text.
+func scriptReport(req *chatRequest, sc script, roles []string, at int, found scriptMessage) string {
 	names, other := reportedTools(req.Tools)
 	stream := 0
 	if req.Stream {
@@ -208,11 +238,30 @@ func scriptReport(req *chatRequest, sc script, roles []string, at int, own json.
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s%s script=done calls=%d stream=%d tools=%s tools_other=%d",
 		replyMarker, req.Model, len(sc.Steps), stream, listOrDash(names), other)
-	seenIn := probeSearch(req, roles, at, own)
+	// A script in one part of several shows how a harness builds its requests.
+	if found.parts > 1 {
+		fmt.Fprintf(&b, " parts=%d roles=%s", found.parts, roleLetters(roles))
+	}
+	seenIn := probeSearch(req, roles, at, found)
 	for _, id := range slices.Sorted(maps.Keys(sc.Probes)) {
 		fmt.Fprintf(&b, " seen.%s=%s", id, listOrDash(seenIn([]byte(sc.Probes[id]))))
 	}
 	return b.String()
+}
+
+// roleLetters is one letter for each of the last maxScriptRoles messages: s, u, a, t, or o for another role.
+func roleLetters(roles []string) string {
+	roles = roles[max(0, len(roles)-maxScriptRoles):]
+	letters := make([]byte, len(roles))
+	for i, role := range roles {
+		switch role {
+		case roleSystem, roleUser, roleAssistant, roleTool:
+			letters[i] = role[0]
+		default:
+			letters[i] = 'o'
+		}
+	}
+	return string(letters)
 }
 
 // reportedTools splits the request's tools into the names the report shows and the count of the rest: an entry
@@ -252,10 +301,12 @@ func searchable(raw []byte) []byte {
 
 // probeSearch returns a function that lists where a literal occurs in the request: s system messages, d the
 // tools array, u user messages, a assistant messages, t<N> the Nth tool message, o anywhere else. o means the
-// body holds more matches than those places and the script's own text (own) account for. No region at all
+// body holds more matches than those places and the script's own text account for. No region at all
 // means the literal is not in the request as contiguous text: encoded (base64) or split text is not found.
-func probeSearch(req *chatRequest, roles []string, at int, own json.RawMessage) func(literal []byte) []string {
-	body, tools, script := searchable(req.body), searchable(req.Tools), searchable(own)
+func probeSearch(req *chatRequest, roles []string, at int, found scriptMessage) func(literal []byte) []string {
+	body, tools, script := searchable(req.body), searchable(req.Tools), searchable(found.token)
+	// The other parts of the script's message are the user's text too.
+	beside := searchable(found.beside)
 	messages := make([][]byte, len(req.Messages))
 	for i, raw := range req.Messages {
 		messages[i] = searchable(raw)
@@ -263,7 +314,7 @@ func probeSearch(req *chatRequest, roles []string, at int, own json.RawMessage) 
 	return func(literal []byte) []string {
 		inTools := bytes.Count(tools, literal)
 		explained := bytes.Count(script, literal) + inTools
-		found := map[string]bool{"tools": inTools > 0}
+		in := map[string]bool{"tools": inTools > 0}
 		var results []string
 		n := 0
 		for i, message := range messages {
@@ -271,14 +322,17 @@ func probeSearch(req *chatRequest, roles []string, at int, own json.RawMessage) 
 				n++
 			}
 			matches := bytes.Count(message, literal)
-			if i == at || matches == 0 {
+			if i == at {
+				matches = bytes.Count(beside, literal)
+			}
+			if matches == 0 {
 				continue
 			}
 			switch roles[i] {
 			case roleTool:
 				results = append(results, "t"+strconv.Itoa(n))
 			case roleSystem, roleUser, roleAssistant:
-				found[roles[i]] = true
+				in[roles[i]] = true
 			default:
 				continue
 			}
@@ -288,7 +342,7 @@ func probeSearch(req *chatRequest, roles []string, at int, own json.RawMessage) 
 		for _, r := range []struct{ key, letter string }{
 			{roleSystem, "s"}, {"tools", "d"}, {roleUser, "u"}, {roleAssistant, "a"},
 		} {
-			if found[r.key] {
+			if in[r.key] {
 				regions = append(regions, r.letter)
 			}
 		}

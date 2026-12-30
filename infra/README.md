@@ -14,7 +14,7 @@ One root module that creates one kind cluster and writes its kubeconfig to `.kub
 repository. The node image is `KIND_NODE_IMAGE` from `install/versions.env`.
 
 - `make cluster` runs `tofu init` and `tofu apply`. `make up` runs it as one step of the full stack.
-- `make down` runs `tofu destroy`, then removes the local subscription-image registry and the host
+- `make down` runs `tofu destroy`, then removes the local image registry and the host
   kubeconfig record.
 - The module outputs `kubeconfig_path`, `context_name` and `endpoint`.
 - The state is a local file that git ignores, because it holds the cluster's client key.

@@ -855,7 +855,7 @@ $(printf '%s\n' "$extra" | head -n 20)"
 }
 
 # check_image_sources WHAT PATH...: exits when a PATH, the build context of the image of WHAT, holds a file git
-# does not track, ignored or not: such a .go file would be compiled into it. git runs as in check_chart_files.
+# does not track, ignored or not: such a file could get into the image. git runs as in check_chart_files.
 check_image_sources() {
   local extra what="$1"
   shift
@@ -863,7 +863,7 @@ check_image_sources() {
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- "$@" | tr '\0' '\n')" ||
     die "git cannot list the files the $what builds from; is $ROOT a git work tree?"
-  [ -z "$extra" ] || die "the $what's sources hold files git does not track (untracked or ignored); docker would compile them into it. Remove them or commit them:
+  [ -z "$extra" ] || die "the $what's sources hold files git does not track (untracked or ignored); docker would build them into it. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
 }
 

@@ -60,7 +60,7 @@ $(error DRYDOCK_KAGENT_CONFIG is allowed only when DRYDOCK_PLATFORM=existing or 
 endif
 endif
 
-_drydock_kind_only_goals := up down cluster metrics-server image-load subscription-image orchestration orchestrator e2e bedrock-live bedrock-credentials task host-kubeconfig-before
+_drydock_kind_only_goals := up down cluster metrics-server image-load subscription-image build-image orchestration orchestrator e2e bedrock-live bedrock-credentials task host-kubeconfig-before
 ifneq ($(_drydock_platform),kind)
 ifneq ($(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS)),)
 $(error target(s) '$(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS))' require DRYDOCK_PLATFORM=kind (got $(_drydock_platform)))
@@ -91,7 +91,7 @@ TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.ku
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
+.PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image build-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
 	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins scan-published e2e diag ci-prep
 
 help: ## List the available targets
@@ -138,6 +138,9 @@ image-load: ## Build the mock image for the Docker server's arch and load it int
 subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, enable it in the chart
 	hack/subscription-image.sh
 
+build-image: ## Build the build agent's image and push it to the local registry (kind only); prints its reference by digest
+	hack/build-image.sh
+
 profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock|openrouter, or anthropic,openrouter; default mock)
 	hack/profile.sh "$$INFERENCE_PROFILE"
 
@@ -158,7 +161,7 @@ host-kubeconfig-before:
 up: host-kubeconfig-before tools cluster metrics-server install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, metrics-server, kagent, gateway, image, drydock chart, orchestration gateway
 	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
-down: ## Destroy the kind cluster and the local subscription-image registry
+down: ## Destroy the kind cluster and the local image registry
 	@if test -x "$(CURDIR)/.bin/tofu"; then \
 		tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
 		tofu -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
