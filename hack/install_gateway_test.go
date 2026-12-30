@@ -147,19 +147,23 @@ func TestInstallGateway(t *testing.T) {
 
 	assert.Equal(t, []string{wantCRDsHelm, wantAgentgatewayHelm}, f.callsTo(t, "helm"))
 
-	// Verify both pre-created Namespace manifests carry metadata.name ONLY (zero labels/annotations)
-	// so existing Pod Security Admission labels are preserved.
-	wantNamespaces := []string{"kagent", "drydock-inference"}
-	for i, wantNS := range wantNamespaces {
-		raw, err := os.ReadFile(filepath.Join(f.rec, "ns-"+strconv.Itoa(i+1)+".yaml"))
-		require.NoError(t, err)
-		var doc map[string]any
-		require.NoError(t, yaml.Unmarshal(raw, &doc))
-		assert.Equal(t, map[string]any{
-			"apiVersion": "v1",
-			"kind":       "Namespace",
-			"metadata":   map[string]any{"name": wantNS},
-		}, doc, "namespace %s manifest must contain only metadata.name", wantNS)
+	// kagent is applied by name only, so no label it has is touched; drydock-inference also gets the label that
+	// enforces the restricted Pod Security Standard. Neither manifest holds anything else.
+	wantNamespaces := []struct {
+		name string
+		want map[string]any
+	}{
+		{"kagent", map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "kagent"}}},
+		{"drydock-inference", inferenceNamespace()},
+	}
+	for i, ns := range wantNamespaces {
+		t.Run("namespace "+ns.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(f.rec, "ns-"+strconv.Itoa(i+1)+".yaml"))
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, yaml.Unmarshal(raw, &doc))
+			assert.Equal(t, ns.want, doc)
+		})
 	}
 
 	repoKubeconfig := filepath.Join(f.root, ".kube", "config")
