@@ -117,8 +117,10 @@ drop OpenTofu from the local kind path and keep it for cloud modules. M2 is not 
 on 8080. While a decision model exists, it has a second one, `decisions`, on 8081. agentgateway names the data-plane Service after the Gateway, so the URL in the contract
 table stays stable. `AgentgatewayParameters` `inference-gateway` keeps that Service type `ClusterIP`.
 The Service is reachable only inside the cluster and never through a cloud load balancer. Port 8080
-avoids a privileged port. A dedicated namespace keeps profile Secrets apart from the agentgateway
-control plane.
+avoids a privileged port. A dedicated namespace keeps profile Secrets out of reach of kagent's controller, which
+reads Secrets in `kagent` only. It does not separate them from upstream parts with cluster-wide rights:
+agentgateway's controller can read every Secret in the cluster
+([threat model](threat-model.md#what-drydock-does-not-defend-against)).
 
 **Three models, named by their Anthropic IDs.** drydock supports `claude-opus-5-6`,
 `claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`

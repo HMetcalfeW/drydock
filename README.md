@@ -162,8 +162,9 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
 - **No isolation between callers by default.** All shipped clients share one identity and can read each other's work.
 - **Results are untrusted text.** A repository can steer a model and, through its answer, your own assistant. An
   assistant that runs commands as you can reach the whole local cluster and the keys in it.
-- **Not for production.** The bundled database and object store are development-grade, the pods that hold the
-  sandboxes are privileged, and the upstream APIs are alpha.
+- **Not for production.** The bundled database and object store are development-grade, and the upstream APIs
+  are alpha. The pods that hold the sandboxes are not privileged, but run as root with powerful capabilities,
+  a host path and no seccomp or AppArmor profile, so neither `baseline` nor `restricted` Pod Security admits them.
 
 ## Status
 
