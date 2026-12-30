@@ -512,10 +512,20 @@ func TestImageScan(t *testing.T) {
 		for _, name := range []string{"accepted-vulnerabilities.json", "published-images.txt"} {
 			f.write(t, "install/"+name, readRepoFile(t, "install", name))
 		}
-		listed := regexp.MustCompile(`(?m)^ghcr\.io/`).FindAllString(readRepoFile(t, "install", "published-images.txt"), -1)
+		listed := regexp.MustCompile(`(?m)^ghcr\.io/.*$`).FindAllString(readRepoFile(t, "install", "published-images.txt"), -1)
 		require.NotEmpty(t, listed)
+		var want []string
+		for _, image := range listed {
+			want = append(want, "registry:"+image+" linux/amd64", "registry:"+image+" linux/arm64")
+		}
 		res := f.run(t, "image-scan.sh", []string{"--published"})
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Len(t, f.callsTo(t, "grype"), 2*len(listed))
+		var got []string
+		for _, call := range f.callsTo(t, "grype") {
+			args := strings.Split(call, "\t")
+			require.Len(t, args, 8)
+			got = append(got, args[3]+" "+args[5])
+		}
+		assert.Equal(t, want, got)
 	})
 }
