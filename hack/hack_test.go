@@ -1712,7 +1712,8 @@ func TestCheckVersionsBinTools(t *testing.T) {
 			stale[tool] = "0.0.1"
 			res := setup(t, stale).run(t, "check-versions.sh", nil)
 			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, ".bin/"+tool+" is '0.0.1', need "+version[tool]+" ("+envVar[tool]+" in versions.env); run: make tools")
+			assert.Contains(t, res.stderr, ".bin/"+tool+" is '0.0.1', need "+version[tool]+" ("+envVar[tool]+" in versions.env); run: make tools; if that keeps it, update install/checksums.txt, "+
+				"run hack/tools.sh --update-binaries, then make tools again")
 			assert.Contains(t, res.stderr, "1 version mismatch")
 		})
 		t.Run(tool+" prints nothing readable", func(t *testing.T) {
@@ -3199,7 +3200,7 @@ func TestToolsInstall(t *testing.T) {
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
 		assert.Len(t, tf.urls(t), before, "no download")
-		assert.Equal(t, len(allTools), strings.Count(again.stderr, "already at the pinned version"))
+		assert.Equal(t, len(allTools), strings.Count(again.stderr, "matches install/binaries.sha256"))
 	})
 
 	t.Run("a tool with another digest is replaced", func(t *testing.T) {
@@ -3272,7 +3273,7 @@ func TestToolsRulesetByDigest(t *testing.T) {
 	t.Run("the tracked binary is kept", func(t *testing.T) {
 		res := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, ruleset+" already at the pinned version")
+		assert.Contains(t, res.stderr, ruleset+" matches install/binaries.sha256")
 	})
 	t.Run("another binary is replaced", func(t *testing.T) {
 		writeFile(t, bin, versionStub("another plugin"), 0o700)

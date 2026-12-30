@@ -1,20 +1,27 @@
 #!/bin/bash -p
 # Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, tflint,
 # golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype) into .bin/, each verified against
-# install/checksums.txt. A tool is skipped when .bin/<tool> is a plain executable file, not a link, with
-# the sha256 install/binaries.sha256 holds for it on this platform; anything else there is fetched again
-# and replaced. It stops before it installs anything when a line of that file for this platform was made
-# from an asset other than the one pinned now (--update-binaries rewrites it). No file in .bin is run: every program the script runs comes from the system directories
-# (SYSTEM_PATH in lib.sh), whatever the caller's PATH holds. docker and go, which other targets need, are
-# only looked for on that PATH, outside .bin, and never run.
+# install/checksums.txt. A tool already in .bin is kept when .bin/<tool> is a plain executable file, not a
+# link, whose sha256 is the one install/binaries.sha256 tracks for this platform; anything else there is
+# fetched again and replaced. A bump changes install/versions.env, install/checksums.txt and then
+# install/binaries.sha256 (--verify-all, then --update-binaries) before make tools installs the new
+# version. make tools stops before it installs anything when install/checksums.txt names an asset digest
+# that this platform's line of install/binaries.sha256 was not made from. No file in .bin is run: every
+# program the script runs comes from the system directories (SYSTEM_PATH in lib.sh), whatever the caller's
+# PATH holds. docker and go, which other targets need, are only looked for on that PATH, outside .bin, and
+# never run.
 #
 #   hack/tools.sh              install for this platform
 #   hack/tools.sh --verify-all download and verify all 36 assets without installing (version bumps)
 #   hack/tools.sh --update-binaries   write install/binaries.sha256 from the verified assets (version bumps)
 #   hack/tools.sh --check-binaries    offline: install/binaries.sha256 is complete and matches checksums.txt
 #   hack/tools.sh --verify-binaries   compare the binaries inside all 36 assets (every platform) with the file (make drift)
+set -euo pipefail
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "${BASH_SOURCE[0]%/*}/lib.sh"
+. "$_here/lib.sh"
+unset _here
 
 TOOLS="kubectl helm kind kagent jq gitleaks tflint golangci-lint shellcheck tofu tflint-ruleset-aws grype"
 PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
@@ -226,7 +233,7 @@ install_all() {
   done
   for tool in $TOOLS; do
     if installed "$tool" "$plat"; then
-      log "$tool already at the pinned version"
+      log "$tool matches install/binaries.sha256"
       continue
     fi
     resolve "$tool" "$plat"

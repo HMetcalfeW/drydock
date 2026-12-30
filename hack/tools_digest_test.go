@@ -80,7 +80,7 @@ func TestToolsKeepsByDigest(t *testing.T) {
 			assert.True(t, info.Mode().IsRegular(), "a plain file")
 			if tc.kept {
 				assert.Len(t, tf.urls(t), before, "no download")
-				assert.Equal(t, len(allTools), strings.Count(res.stderr, "already at the pinned version"))
+				assert.Equal(t, len(allTools), strings.Count(res.stderr, "matches install/binaries.sha256"))
 				return
 			}
 			assert.Equal(t, []string{expectedURL(tf.pins, "kind", tf.plat)}, tf.urls(t)[before:])
@@ -167,7 +167,7 @@ func TestToolsStaleAssetColumn(t *testing.T) {
 		res := tf.run(t, "tools.sh", nil)
 
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "helm already at the pinned version")
+		assert.Contains(t, res.stderr, "helm matches install/binaries.sha256")
 		assert.Len(t, tf.urls(t), before, "no download")
 	})
 	t.Run("a version bump stops until --update-binaries", func(t *testing.T) {
@@ -179,14 +179,7 @@ func TestToolsStaleAssetColumn(t *testing.T) {
 		require.NoError(t, err)
 
 		// Bump HELM_VERSION and checksums.txt, and serve the new release for every platform.
-		pins := maps.Clone(tf.pins)
-		pins["HELM_VERSION"] += "9"
-		env := filepath.Join(tf.root, "install", "versions.env")
-		data, err := os.ReadFile(env) //nolint:gosec // fixture file
-		require.NoError(t, err)
-		from, to := "HELM_VERSION="+tf.pins["HELM_VERSION"]+"\n", "HELM_VERSION="+pins["HELM_VERSION"]+"\n"
-		require.Contains(t, string(data), from)
-		writeFile(t, env, strings.Replace(string(data), from, to, 1), 0o600)
+		pins := tf.bumpPin(t, "HELM_VERSION")
 		sums, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
 		require.NoError(t, err)
 		var added strings.Builder
@@ -208,7 +201,7 @@ func TestToolsStaleAssetColumn(t *testing.T) {
 
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, stale(tf, "helm"))
-		assert.NotContains(t, res.stderr, "already at the pinned version")
+		assert.NotContains(t, res.stderr, "matches install/binaries.sha256")
 		assert.Len(t, tf.urls(t), before, "nothing is downloaded")
 		kept, err := os.ReadFile(bin) //nolint:gosec // fixture file
 		require.NoError(t, err)
@@ -225,6 +218,84 @@ func TestToolsStaleAssetColumn(t *testing.T) {
 		got, err := os.ReadFile(bin) //nolint:gosec // fixture file
 		require.NoError(t, err)
 		assert.Equal(t, bumped, string(got), "make tools installs the new version")
+	})
+	t.Run("a bump of versions.env alone keeps a tool with an unversioned asset name", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		require.Equal(t, 0, tf.run(t, "tools.sh", nil).code)
+		bin := filepath.Join(tf.root, ".bin", "kubectl")
+		old, err := os.ReadFile(bin) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		tf.bumpPin(t, "KUBECTL_VERSION")
+		// With no cached asset, a reinstall would have to download.
+		require.NoError(t, os.RemoveAll(filepath.Join(tf.root, ".cache")))
+		before := len(tf.urls(t))
+
+		res := tf.run(t, "tools.sh", nil)
+
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "kubectl matches install/binaries.sha256")
+		assert.NotContains(t, res.stderr, "already at the pinned version")
+		assert.Len(t, tf.urls(t), before, "no download")
+		kept, err := os.ReadFile(bin) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		assert.Equal(t, string(old), string(kept), "the installed binary stays")
+	})
+}
+
+// bumpPin appends 9 to the version of key in the fixture's install/versions.env alone, and returns the
+// pins as they are then.
+func (tf *toolsFixture) bumpPin(t *testing.T, key string) map[string]string {
+	t.Helper()
+	pins := maps.Clone(tf.pins)
+	pins[key] += "9"
+	env := filepath.Join(tf.root, "install", "versions.env")
+	data, err := os.ReadFile(env) //nolint:gosec // fixture file
+	require.NoError(t, err)
+	from, to := key+"="+tf.pins[key]+"\n", key+"="+pins[key]+"\n"
+	require.Contains(t, string(data), from)
+	writeFile(t, env, strings.Replace(string(data), from, to, 1), 0o600)
+	return pins
+}
+
+// TestToolsRunFromHack: bash tools.sh, with hack/ as the working directory, sources the lib.sh beside it,
+// and stops when it cannot.
+func TestToolsRunFromHack(t *testing.T) {
+	t.Parallel()
+	fromHack := func(t *testing.T, tf *toolsFixture) result {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", "tools.sh")
+		cmd.Dir = filepath.Join(tf.root, "hack")
+		cmd.Env = tf.env()
+		tf.writeTestEnv(t, cmd.Env)
+		return tf.finish(t, "tools.sh", cmd)
+	}
+	t.Run("it installs the tools", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+
+		res := fromHack(t, tf)
+
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, tf.urls(t), len(allTools))
+		for _, tool := range allTools {
+			data, err := os.ReadFile(filepath.Join(tf.root, ".bin", tool)) //nolint:gosec // fixture file
+			require.NoError(t, err)
+			assert.Equal(t, tf.binaries[tf.plat+"/"+tool], sha(string(data)), tool)
+		}
+	})
+	t.Run("a missing lib.sh stops the script", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		require.NoError(t, os.Remove(filepath.Join(tf.root, "hack", "lib.sh")))
+
+		res := fromHack(t, tf)
+
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, "./lib.sh: No such file or directory")
+		assert.NotContains(t, res.stderr, "command not found", "nothing after the source runs")
+		assert.Empty(t, tf.urls(t), "nothing is downloaded")
+		assert.NoDirExists(t, filepath.Join(tf.root, ".cache"))
 	})
 }
 
