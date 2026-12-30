@@ -488,7 +488,7 @@ func TestContinuationAfterBuildSwitch(t *testing.T) {
 		before, after  map[string]bool // the build agents at the first prepare and afterwards
 		sends          bool
 	}{
-		{"the build agent is switched off or leaves the list", "build", true, building, nil, false},
+		{"the build agent is switched off", "build", true, building, nil, false},
 		{"the agent starts to build", "sample", false, nil, map[string]bool{"sample": true}, false},
 		{"a build agent that still is one", "build", true, building, building, true},
 		{"an ordinary agent beside a change to another", "sample", false, building, nil, true},
@@ -497,8 +497,9 @@ func TestContinuationAfterBuildSwitch(t *testing.T) {
 			t.Parallel()
 			e := newWSEnv(t, buildAgents)
 			e.seedRunSession(false)
-			e.kube.put(testRunName, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
-				spec: thinSpec(tc.template, testRepoURL, testRepoCommit, "", tc.made)})
+			run := runAgentName(fingerprintA, tc.template, testRepoURL, testRepoCommit, tc.made)
+			e.sessionOn(run)
+			e.putAgent(run, thinSpec(tc.template, testRepoURL, testRepoCommit, "", tc.made))
 			e.ctrl.reads.addTask(findTestTask{sessionID: "sess-run", taskID: "task-run", state: "TASK_STATE_COMPLETED",
 				items: []map[string]any{findUserItem(0, "m-1", "task-run", "sess-run", "q")}})
 			e.edge.runs.build = tc.before
@@ -534,7 +535,7 @@ func TestContinuationAfterBuildSwitch(t *testing.T) {
 			e.ctrl.reads.mu.Unlock()
 			assert.Equal(t, tc.sends, synchronous, "the synchronous send reaches the controller")
 			if tc.sends {
-				assert.Equal(t, []string{agentPathPrefix + testRunName}, paths)
+				assert.Equal(t, []string{agentPathPrefix + run}, paths)
 			} else {
 				assert.Empty(t, paths)
 			}
@@ -542,6 +543,57 @@ func TestContinuationAfterBuildSwitch(t *testing.T) {
 			// The refusal says the results stay readable.
 			assert.False(t, e.call(s, "list_tasks", map[string]any{"session_id": "sess-run", "page_size": findTasksPageSize}).IsError)
 			assert.False(t, e.call(s, "get_task", map[string]any{"session_id": "sess-run", "task_id": "task-run", "max_bytes": maxMCPResult}).IsError)
+		})
+	}
+}
+
+// After an agent became a build agent, or stopped being one, list_sessions no longer lists the runs it started
+// before, and list_runs lists them under the run Agent's name and without the repository.
+func TestListedRunsAfterBuildSwitch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		made  bool // the run's Agent is on the build Harness
+		build bool // the agent builds now
+	}{
+		{"an ordinary agent", false, false},
+		{"a build agent", true, true},
+		{"the agent became a build agent", false, true},
+		{"the agent stopped being one", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			build := map[string]bool{"sample": tc.build}
+			run := runAgentName(fingerprintA, "sample", testRepoURL, testRepoCommit, tc.made)
+			agent := func(now time.Time) *clusterAgent {
+				return &clusterAgent{uid: "uid-run", created: now, ready: true,
+					spec: thinSpec("sample", testRepoURL, testRepoCommit, "", tc.made)}
+			}
+			same := tc.made == tc.build
+
+			sessions := newRunsEnv(t)
+			sessions.edge.runs.build = build
+			sessions.kube.put(run, agent(sessions.clock.now()))
+			sessions.addRunSession(testTokenA, run, "sess-run", ready)
+			ids := sessions.list(testTokenA, nil).runIDs(t)
+
+			all := newListRunsEnv(t)
+			all.edge.runs.build = build
+			all.kube.put(run, agent(all.clock.now()))
+			all.add(testTokenA, "sess-run", agentNamespace+"/"+run, 1, "TASK_STATE_COMPLETED")
+			rows := all.listRuns(testTokenA).list.Runs
+			require.Len(t, rows, 1, "list_runs keeps the run")
+			assert.Equal(t, "sess-run", rows[0].SessionID)
+
+			if same {
+				assert.Equal(t, []string{"sess-run"}, ids)
+				assert.Equal(t, agentRef{agentNamespace, "sample"}, rows[0].Agent)
+				assert.Equal(t, &workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, rows[0].Workspace)
+				return
+			}
+			assert.Empty(t, ids)
+			assert.Equal(t, agentRef{agentNamespace, run}, rows[0].Agent)
+			assert.Nil(t, rows[0].Workspace)
 		})
 	}
 }

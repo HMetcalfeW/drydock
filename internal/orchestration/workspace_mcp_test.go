@@ -682,7 +682,7 @@ func TestWorkspaceInvokeRefusals(t *testing.T) {
 
 // seedRunSession gives caller A a session on the per-request Agent and, with present, the Agent itself.
 func (e *wsEnv) seedRunSession(present bool) {
-	const run = testRunName
+	run := testOwnRun
 	e.ctrl.reads.addSession(findTestSession{
 		id: "sess-run", ownerToken: testTokenA, agent: "kagent/" + run, state: "RUNTIME_STATE_READY", createdAt: wsNow.Format(time.RFC3339),
 	})
@@ -710,7 +710,7 @@ func (e *wsEnv) seedRunSession(present bool) {
 }
 
 func TestWorkspaceContinuation(t *testing.T) {
-	const run = testRunName
+	run := testOwnRun
 	cont := func(extra map[string]any) map[string]any {
 		args := map[string]any{"session_id": "sess-run", "message": "and the tests?"}
 		for k, v := range extra {
@@ -1077,7 +1077,7 @@ func TestWorkspaceDeletingAgentIsNotUsed(t *testing.T) {
 	t.Run("a continuation is gone", func(t *testing.T) {
 		e := newWSEnv(t)
 		e.seedRunSession(true)
-		e.kube.agents[testRunName].deleting = true
+		e.kube.agents[testOwnRun].deleting = true
 		assertFailure(t, e.call(e.session(testTokenA), "prepare_invoke", map[string]any{"session_id": "sess-run", "message": wsMessage}), "workspace_gone")
 		assert.Zero(t, e.ctrl.sends.sendCount.Load())
 	})

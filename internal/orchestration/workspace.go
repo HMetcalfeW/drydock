@@ -138,6 +138,27 @@ func runAgentName(fingerprint, definition, url, commit string, build bool) strin
 	return runNamePrefix + hex.EncodeToString(sum[:])[:20]
 }
 
+// asMade reports whether s is exactly the Agent that the gateway makes for the caller with this fingerprint from
+// s's own template, repository and commit, with the credential Secret named secret ("" for none), on buildHarness
+// when build is set and on runHarness otherwise: its spec is the thin shape and its name recomputes.
+func (s agentState) asMade(fingerprint, secret string, build bool) bool {
+	if s.Spec.Workspace == nil || len(s.Spec.Workspace.Repositories) != 1 {
+		return false
+	}
+	repo, template := s.Spec.Workspace.Repositories[0], s.Spec.Template.Ref.Name
+	return s.matches(template, repo.URL, repo.Ref, secret, build) &&
+		s.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref, build)
+}
+
+// credentialName is the Secret that the Agent's one repository names, or "".
+func (s agentState) credentialName() string {
+	ws := s.Spec.Workspace
+	if ws == nil || len(ws.Repositories) != 1 || ws.Repositories[0].CredentialRef == nil {
+		return ""
+	}
+	return ws.Repositories[0].CredentialRef.Name
+}
+
 // workspaceScope is the bind scope of a workspace request, beside "fresh" and "session:<id>".
 func workspaceScope(in workspaceInput, d Definition) string {
 	return strings.Join([]string{"workspace", in.URL, in.Commit, d.Model, d.Provider}, "\x00")
@@ -159,6 +180,8 @@ var (
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 	failDelisted      = &workspaceFailure{"permission_denied", "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 	failBuildChanged  = &workspaceFailure{"permission_denied", "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
+	failChanged       = &workspaceFailure{"internal", "this session's per-request agent is no longer as the gateway made it for you; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"}
+	failNotOffered    = &workspaceFailure{"permission_denied", "this session's agent is no longer offered by the gateway; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 )
 
 // failFailed is the failure of an Agent that was not Ready by its deadline. private is for a listed private
@@ -254,9 +277,10 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 }
 
 // present reads the per-request Agent for a continuation of its session. The failure says why nothing may be
-// sent: the Agent is gone, its credential is not the one the operator's list gives now, or it is not on the
-// Harness that its template gets now.
-func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, error) {
+// sent: the Agent is gone, it is not as the gateway made it for the caller with this fingerprint, its credential
+// is not the one the operator's list gives now, the agent it runs is not in agents, those the gateway offers now,
+// or it is not on the Harness that its template gets now.
+func (r *runs) present(ctx context.Context, name, fingerprint string, agents map[string]bool) (*workspaceFailure, error) {
 	cur, err := r.api.get(ctx, name)
 	switch {
 	case errors.Is(err, errAgentNotFound):
@@ -265,14 +289,24 @@ func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, err
 		return nil, err
 	case cur.Deleting:
 		return failGone, nil
+	case !cur.asMade(fingerprint, cur.credentialName(), cur.Spec.HarnessRef.Name == buildHarness):
+		return failChanged, nil
 	case !cur.credentialCurrent(r.private):
 		return failDelisted, nil
+	case !offered(cur.Spec.Template.Ref.Name, agents):
+		return failNotOffered, nil
 	// An Agent made before the operator switched building off, or on, would keep the shell it had, or lack it.
-	// One of a shape the filter does not write shows no Harness, so it is refused too.
 	case cur.Spec.HarnessRef.Name != harnessName(r.build[cur.Spec.Template.Ref.Name]):
 		return failBuildChanged, nil
 	}
 	return nil, nil
+}
+
+// offered says whether an AgentTemplate is one of an agent in agents: the agent's own, or "<agent>.<level>"
+// of a run at a chosen effort.
+func offered(template string, agents map[string]bool) bool {
+	i := strings.LastIndexByte(template, '.')
+	return agents[template] || i > 0 && effortLevel.MatchString(template[i+1:]) && agents[template[:i]]
 }
 
 // ensure makes the per-request Agent for these inputs exist and be Ready, creating it only when absent

@@ -508,7 +508,7 @@ func TestKubernetesFailuresAreLogged(t *testing.T) {
 
 			g, goneBuf := loggingFilter(t, &http.Client{})
 			g.runs = f.runs
-			_, err = g.continuationGone(ctx, agentRef{agentNamespace, testRunName})
+			_, err = g.continuationGone(callerContext(ctx, t), agentRef{agentNamespace, testRunName})
 			assert.Equal(t, errBackend, err)
 			assertLines(t, goneBuf, logLine{Func: "continuationGone", Op: "agent_present", Class: tc.class, Status: tc.status})
 		})

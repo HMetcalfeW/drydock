@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -469,6 +470,8 @@ type fakeCluster struct {
 	createStatus int
 	createBody   string
 	racing       *clusterAgent
+	// name is the Agent that GET serves; "" is testRunName.
+	name         string
 	getStatus    int
 	deleteStatus int
 	deletedUID   string
@@ -525,7 +528,7 @@ func (c *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		c.agent = &clusterAgent{uid: "uid-created", created: c.clock.now().Truncate(time.Second), spec: obj.Spec}
 		write(http.StatusCreated, `{}`)
-	case r.Method == http.MethodGet && r.URL.Path == agentsPath+"/"+testRunName:
+	case r.Method == http.MethodGet && r.URL.Path == agentsPath+"/"+cmp.Or(c.name, testRunName):
 		c.events.add("get")
 		switch {
 		case c.getStatus != 0:
@@ -533,7 +536,7 @@ func (c *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case c.agent == nil:
 			write(http.StatusNotFound, statusBody(404, "NotFound", "not found"))
 		default:
-			write(http.StatusOK, agentObjectWith(testRunName, c.agent.uid, c.agent.created, c.agent.changed, c.agent.deleting, c.agent.everReady || c.agent.ready, &c.agent.ready, c.agent.spec))
+			write(http.StatusOK, agentObjectWith(cmp.Or(c.name, testRunName), c.agent.uid, c.agent.created, c.agent.changed, c.agent.deleting, c.agent.everReady || c.agent.ready, &c.agent.ready, c.agent.spec))
 		}
 	case r.Method == http.MethodDelete && r.URL.Path == agentsPath+"/"+testRunName:
 		var opts struct {
@@ -950,8 +953,39 @@ func TestEnsureRunRefusesAnInvalidWorkspace(t *testing.T) {
 	}
 }
 
+// withUnknownKey is spec with one key that the gateway does not write.
+func withUnknownKey(t *testing.T, spec agentSpec) map[string]any {
+	t.Helper()
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(mustJSON(t, spec)), &out))
+	out["extra"] = true
+	return out
+}
+
 func TestEnsureRunPresent(t *testing.T) {
 	t.Parallel()
+	const private = "https://github.com/example-org/private-repo"
+	// on puts the Agent that the gateway makes for testFingerprint from these values, under its own name, and
+	// of one that does not build.
+	on := func(template, url, secret string, build bool) func(*ensureEnv) {
+		return func(e *ensureEnv) {
+			a := e.thinAgent(time.Hour, true)
+			a.spec = thinSpec(template, url, testRepoCommit, secret, build)
+			e.cluster.name = runAgentName(testFingerprint, template, url, testRepoCommit, build)
+			e.cluster.set(a)
+		}
+	}
+	of := func(template, url, secret string) func(*ensureEnv) { return on(template, url, secret, false) }
+	as := func(spec any) func(*ensureEnv) {
+		return func(e *ensureEnv) {
+			a := e.thinAgent(time.Hour, true)
+			a.spec = spec
+			e.cluster.set(a)
+		}
+	}
+	changed := func(secret string) func(*ensureEnv) {
+		return as(withUnknownKey(t, thinSpec(testDefinition, testRepoURL, testRepoCommit, secret, false)))
+	}
 	for _, tc := range []struct {
 		name  string
 		setup func(*ensureEnv)
@@ -964,8 +998,17 @@ func TestEnsureRunPresent(t *testing.T) {
 			a := e.thinAgent(time.Hour, true)
 			a.spec = map[string]any{"harnessRef": map[string]any{"name": runHarness}, "other": true}
 			e.cluster.set(a)
-		}, failBuildChanged, nil},
+		}, failChanged, nil},
 		{"absent", func(*ensureEnv) {}, failGone, nil},
+		{"with a spec that is not the thin shape", changed(""), failChanged, nil},
+		{"with a changed spec and a credential that is not listed", changed(testRefName), failChanged, nil},
+		{"under a name that its spec does not give", as(thinSpec("review", testRepoURL, testRepoCommit, "", false)), failChanged, nil},
+		{"with a credential that is not listed", of(testDefinition, private, testRefName), failDelisted, nil},
+		{"at an effort level of an offered agent", of(testDefinition+".high", testRepoURL, ""), nil, nil},
+		{"of an agent that is not offered", of("review", testRepoURL, ""), failNotOffered, nil},
+		{"at an effort level of an agent that is not offered", of("review.high", testRepoURL, ""), failNotOffered, nil},
+		{"of an agent that no longer builds", on(testDefinition, testRepoURL, "", true), failBuildChanged, nil},
+		{"of a build agent that is not offered", on("review", testRepoURL, "", true), failNotOffered, nil},
 		{"an API error", func(e *ensureEnv) { e.cluster.getStatus = 500 }, nil, errBackend},
 		{"a refusal", func(e *ensureEnv) { e.cluster.getStatus = 403 }, nil, errAgentRefused},
 	} {
@@ -973,7 +1016,8 @@ func TestEnsureRunPresent(t *testing.T) {
 			t.Parallel()
 			e := newEnsureEnv(t, nil)
 			tc.setup(e)
-			got, err := e.runs.present(t.Context(), testRunName)
+			name := cmp.Or(e.cluster.name, testRunName)
+			got, err := e.runs.present(t.Context(), name, testFingerprint, map[string]bool{testDefinition: true})
 			assert.Equal(t, tc.want, got)
 			if tc.err == nil {
 				require.NoError(t, err)
@@ -986,7 +1030,7 @@ func TestEnsureRunPresent(t *testing.T) {
 	t.Run("a release agent's name is never read", func(t *testing.T) {
 		t.Parallel()
 		e := newEnsureEnv(t, nil)
-		_, err := e.runs.present(t.Context(), "sample")
+		_, err := e.runs.present(t.Context(), "sample", testFingerprint, nil)
 		require.ErrorIs(t, err, errNotRunAgent)
 		assert.Empty(t, e.events.list())
 	})
@@ -1129,7 +1173,7 @@ func TestEnsureRunNeverUsesADeletingAgent(t *testing.T) {
 		a := e.thinAgent(time.Hour, true)
 		a.deleting = true
 		e.cluster.set(a)
-		refused, err := e.runs.present(t.Context(), testRunName)
+		refused, err := e.runs.present(t.Context(), testRunName, testFingerprint, map[string]bool{testDefinition: true})
 		require.NoError(t, err)
 		assert.Equal(t, failGone, refused)
 	})

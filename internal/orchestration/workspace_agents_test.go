@@ -139,7 +139,7 @@ func TestNoWorkspaceAgents(t *testing.T) {
 		send := e.call(s, "invoke_agent", args)
 		require.False(t, send.IsError, "%+v", send)
 		_, paths := e.sent()
-		assert.Equal(t, []string{agentPathPrefix + testRunName}, paths)
+		assert.Equal(t, []string{agentPathPrefix + testOwnRun}, paths)
 		assert.Zero(t, e.writes())
 	})
 }
