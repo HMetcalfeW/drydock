@@ -40,9 +40,10 @@ else
 fi
 
 # redact_stream: streams stdin to stdout while scrubbing Authorization/Basic/Bearer headers,
-# x-api-key headers, bare JWTs, provider keys, AWS credentials/assignments, single-line JSON
-# and stateful K8s YAML env name/value pairs (including block scalars), prefixed RustFS keys,
-# and PEM private key blocks (including tail-truncated orphan END blocks).
+# x-api-key headers, bare JWTs, provider keys, AWS credentials/assignments, the account ID of an ARN
+# and of an ECR registry host, single-line JSON and stateful K8s YAML env name/value pairs (including
+# block scalars), prefixed RustFS keys, and PEM private key blocks (including tail-truncated orphan
+# END blocks).
 redact_stream() {
   /usr/bin/python3 -I -B -c '
 import re
@@ -84,6 +85,10 @@ RULES = [
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]+"), "[REDACTED:ANTHROPIC_KEY]"),
     (re.compile(r"\bsk-or-(?:v1-)?[A-Za-z0-9_-]+"), "[REDACTED:OPENROUTER_KEY]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED:AWS_ACCESS_KEY_ID]"),
+    # The account of an ARN (its fifth field) and of an ECR registry host, classic, dual-stack or FIPS.
+    # Other numbers of twelve digits stay: timestamps and counters have them.
+    (re.compile(r"(?i)(arn:(?:[^:\s]*:){3})[0-9]{12}(?![0-9])"), r"\1[REDACTED:AWS_ACCOUNT_ID]"),
+    (re.compile(r"(?i)(?<![0-9])[0-9]{12}(?=\.dkr[.-]ecr)"), "[REDACTED:AWS_ACCOUNT_ID]"),
     (re.compile(r"\bddrustfs_ak_[A-Za-z0-9_-]+"), "[REDACTED:RUSTFS_AK]"),
     (re.compile(r"\bddrustfs_sk_[A-Za-z0-9_-]+"), "[REDACTED:RUSTFS_SK]"),
     (

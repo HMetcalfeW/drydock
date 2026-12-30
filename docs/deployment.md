@@ -527,6 +527,20 @@ use both selections, keep `providers.openrouter` and everything that uses it (mo
 `orchestration.decisionModel`) in a second file, and list both files under `bedrock,openrouter`. See
 [`bedrock.md`](bedrock.md#the-private-file).
 
+## What `make cluster-check` says about your cluster
+
+`make cluster-check` reads the cluster that `DRYDOCK_PLATFORM` selects (`kind` by default) and changes
+nothing. Three of its lines describe what the cluster offers. They never make the check fail, so read them:
+
+| Line | What it means |
+|---|---|
+| `storage class` | The StorageClass marked as default, with its provisioner. `none`: a volume claim that names no class stays Pending. `several`: more than one is marked default. `not shown`: the name or the provisioner holds a character that it cannot have, so it is not printed |
+| `network policy` | `on` or `off`, from the network agent in `kube-system`; `aws-node`, which most EKS clusters run, counts only when no other known agent is there. An agent in another namespace is not seen, for example Calico installed by its operator, which runs in `calico-system`. `on (... not proven)` means that the check read a setting, or found the agent by its name, and did not test that a policy blocks traffic. drydock needs a network that enforces NetworkPolicy |
+| `worker nodes` | How many nodes carry the label `ate.dev/sandboxClass`, and how many of those are Ready. The label alone does not keep worker pods on those nodes: that takes a nodeSelector for it on the WorkerPool |
+
+`unknown` means that the check could not tell: it could not read the answer, or, for `network policy`, it
+found no setting or no agent that it knows.
+
 ## Upgrading from an earlier version
 
 ### Every declared agent is now callable
