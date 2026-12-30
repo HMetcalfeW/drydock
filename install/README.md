@@ -37,6 +37,8 @@ With your own config (`DRYDOCK_KAGENT_CONFIG`, on an existing or disposable clus
 - A `version` must be the one in `versions.env`, or left out.
 - Your values files replace `values/kagent.yaml`. The controller and worker images still come from
   `oci-digests.txt` unless your files name others.
+- The PostgreSQL pin is not inherited: set `install.bundledPostgresImage` to `POSTGRES_IMAGE`, or the CLI's
+  own image runs.
 - Name every image of your own by digest. An image left by tag stops the install: name its digest, or turn
   its component off.
 

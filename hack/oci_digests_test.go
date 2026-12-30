@@ -185,6 +185,11 @@ func assertLocalCharts(t *testing.T, f *fixture, call, chartDir string) {
 		if key == "defaultModelProvider" {
 			continue
 		}
+		if key == "bundledPostgresImage" {
+			want := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))["POSTGRES_IMAGE"]
+			assert.JSONEq(t, `"`+want+`"`, string(value), "%s: the config keeps the PostgreSQL image", call)
+			continue
+		}
 		var s installedSection
 		require.NoError(t, json.Unmarshal(value, &s), key)
 		switch key {

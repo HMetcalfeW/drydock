@@ -1535,15 +1535,25 @@ func TestCheckVersionsDockerfiles(t *testing.T) {
 func TestCheckVersionsKagentConfig(t *testing.T) {
 	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
-	sub := pins["SUBSTRATE_VERSION"]
-	cfg := func(substrate string) string {
-		return "install:\n  defaultModelProvider: Ollama\n  kagent:\n    version: \"" + sub + "x\"\n" + substrate
+	sub, pg := pins["SUBSTRATE_VERSION"], pins["POSTGRES_IMAGE"]
+	require.NotEmpty(t, pg)
+	name, _, ok := strings.Cut(pg, "@")
+	require.True(t, ok, "POSTGRES_IMAGE has a digest")
+	// config holds the given lines of the install block; cfg adds the pinned PostgreSQL image to them.
+	config := func(postgres, substrate string) string {
+		return "install:\n  defaultModelProvider: Ollama\n" + postgres + "  kagent:\n    version: \"" + sub + "x\"\n" + substrate
 	}
+	cfg := func(substrate string) string {
+		return config("  bundledPostgresImage: \""+pg+"\"\n", substrate)
+	}
+	pinned := "  substrate:\n    version: \"" + sub + "\"\n"
+	otherDigestImage := name + "@sha256:" + strings.Repeat("a", 64)
 	tests := []struct {
 		name       string
 		config     string
 		wantCode   int
 		wantStderr string
+		wantKey    string // the key a failure names; empty means install.substrate.version
 	}{
 		{name: "match, quoted", config: cfg("  substrate:\n    version: \"" + sub + "\"\n    valuesFiles: [v.yaml]\n"), wantStderr: "versions consistent"},
 		{name: "match, unquoted", config: cfg("  substrate:\n    valuesFiles: [v.yaml]\n    version: " + sub + "\n"), wantStderr: "versions consistent"},
@@ -1558,6 +1568,25 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 		{
 			name: "version under the next key, not substrate", config: cfg("  substrate:\n    valuesFiles: [v.yaml]\n  atelet:\n    version: \"" + sub + "\"\n"),
 			wantCode: 1, wantStderr: "install.substrate.version '<none>'",
+		},
+		{name: "PostgreSQL image unquoted", config: config("  bundledPostgresImage: "+pg+"\n", pinned), wantStderr: "versions consistent"},
+		{
+			name: "PostgreSQL image of another digest", config: config("  bundledPostgresImage: \""+otherDigestImage+"\"\n", pinned),
+			wantCode: 1, wantStderr: "install.bundledPostgresImage '" + otherDigestImage + "', versions.env POSTGRES_IMAGE is '" + pg + "'",
+			wantKey: "install.bundledPostgresImage",
+		},
+		{
+			name: "PostgreSQL image by tag only", config: config("  bundledPostgresImage: "+name+"\n", pinned),
+			wantCode: 1, wantStderr: "install.bundledPostgresImage '" + name + "', versions.env POSTGRES_IMAGE is",
+			wantKey: "install.bundledPostgresImage",
+		},
+		{
+			name: "no PostgreSQL image", config: config("", pinned),
+			wantCode: 1, wantStderr: "install.bundledPostgresImage '<none>'", wantKey: "install.bundledPostgresImage",
+		},
+		{
+			name: "PostgreSQL image outside the install block", config: config("", pinned) + "other:\n  bundledPostgresImage: " + pg + "\n",
+			wantCode: 1, wantStderr: "install.bundledPostgresImage '<none>'", wantKey: "install.bundledPostgresImage",
 		},
 	}
 	// Each file is changed alone: the other keeps the committed version.
@@ -1581,7 +1610,8 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 				assert.Equal(t, tc.wantCode, res.code, res.stderr)
 				assert.Contains(t, res.stderr, tc.wantStderr)
 				if tc.wantCode != 0 {
-					assert.Contains(t, res.stderr, rel+" has install.substrate.version", "the message names the file")
+					assert.Contains(t, res.stderr, rel+" has "+cmp.Or(tc.wantKey, "install.substrate.version"), "the message names the file")
+					assert.Contains(t, res.stderr, "1 version mismatch", "the other file still agrees")
 				}
 			})
 		}
@@ -1595,9 +1625,62 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 	}
 }
 
+// POSTGRES_IMAGE has a tag and a digest. Both config files restate each value, so only its form can fail.
+func TestCheckVersionsPostgresImage(t *testing.T) {
+	t.Parallel()
+	hex64 := strings.Repeat("a", 64)
+	tests := []struct {
+		name  string
+		image string
+		bad   bool
+	}{
+		{name: "tag and digest", image: "postgres:18.7-alpine@sha256:" + hex64},
+		{name: "a registry with a port", image: "registry.example.test:5000/library/postgres:18@sha256:" + hex64},
+		{name: "tag only", image: "postgres:18.7-alpine", bad: true},
+		{name: "digest only", image: "postgres@sha256:" + hex64, bad: true},
+		{name: "a port and no tag", image: "registry.example.test:5000/postgres@sha256:" + hex64, bad: true},
+		{name: "short digest", image: "postgres:18@sha256:" + hex64[:63], bad: true},
+		{name: "long digest", image: "postgres:18@sha256:" + hex64 + "a", bad: true},
+		{name: "uppercase digest", image: "postgres:18@sha256:" + strings.Repeat("A", 64), bad: true},
+		{name: "empty", image: "", bad: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
+			f.writeEKSModule(t)
+			// The later assignment wins.
+			path := filepath.Join(f.root, "install", "versions.env")
+			base, err := os.ReadFile(path) //nolint:gosec // temp dir
+			require.NoError(t, err)
+			f.write(t, "install/versions.env", string(base)+"POSTGRES_IMAGE="+tc.image+"\n")
+			for _, rel := range []string{"install/kagent-config.yaml", "install/kagent-config-eks.yaml"} {
+				f.write(t, rel, "install:\n  bundledPostgresImage: \""+tc.image+"\"\n  substrate:\n    version: \""+
+					parseEnvFile(t, path)["SUBSTRATE_VERSION"]+"\"\n")
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			if !tc.bad {
+				assert.Equal(t, 0, res.code, res.stderr)
+				return
+			}
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "is not <name>:<tag>@sha256:<64 lowercase hex>")
+		})
+	}
+}
+
 func TestCheckVersionsKubernetes(t *testing.T) {
 	t.Parallel()
 	// Each case appends to the fixture's copy of versions.env, so the later assignment wins.
+	patched := func(version, patched string) string {
+		return "KIND_NODE_IMAGE=kindest/node:v" + version + "\nKUBERNETES_VERSION=" + version +
+			"\nKUBERNETES_PATCHED_VERSION=" + patched + "\n"
+	}
 	tests := []struct {
 		name       string
 		override   string
@@ -1607,8 +1690,9 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 	}{
 		{name: "match", wantStderr: "versions consistent"},
 		{
-			name:     "match with a digest-free tag",
-			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\n", eksDefault: "1.40", wantStderr: "versions consistent",
+			name:       "match with a digest-free tag",
+			override:   "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\nKUBERNETES_PATCHED_VERSION=1.40.2\n",
+			eksDefault: "1.40", wantStderr: "versions consistent",
 		},
 		{
 			name:     "mismatch",
@@ -1631,6 +1715,32 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 		{
 			name: "KIND_NODE_IMAGE is unset", override: "unset KIND_NODE_IMAGE\n",
 			wantCode: 1, wantStderr: "KIND_NODE_IMAGE '<unset>' has no tag vX.Y.Z",
+		},
+		{name: "patched version equal", override: patched("1.40.8", "1.40.8"), eksDefault: "1.40", wantStderr: "versions consistent"},
+		{name: "patched version higher", override: patched("1.40.8", "1.40.10"), eksDefault: "1.40", wantStderr: "versions consistent"},
+		{
+			name: "patched version lower", override: patched("1.40.10", "1.40.9"), eksDefault: "1.40",
+			wantCode: 1, wantStderr: "KUBERNETES_PATCHED_VERSION '1.40.9' is lower than KUBERNETES_VERSION '1.40.10'",
+		},
+		{
+			name: "patched version of a later minor", override: patched("1.40.2", "1.41.3"), eksDefault: "1.40",
+			wantCode: 1, wantStderr: "KUBERNETES_PATCHED_VERSION '1.41.3' is not of the same minor",
+		},
+		{
+			name: "patched version of an earlier minor", override: patched("1.40.2", "1.39.3"), eksDefault: "1.40",
+			wantCode: 1, wantStderr: "KUBERNETES_PATCHED_VERSION '1.39.3' is not of the same minor",
+		},
+		{
+			name: "patched version with two parts", override: patched("1.40.2", "1.40"), eksDefault: "1.40",
+			wantCode: 1, wantStderr: "KUBERNETES_PATCHED_VERSION '1.40' is not X.Y.Z",
+		},
+		{
+			name: "patched version with a v prefix", override: patched("1.40.2", "v1.40.3"), eksDefault: "1.40",
+			wantCode: 1, wantStderr: "KUBERNETES_PATCHED_VERSION 'v1.40.3' is not X.Y.Z",
+		},
+		{
+			name: "patched version is unset", override: "unset KUBERNETES_PATCHED_VERSION\n",
+			wantCode: 1, wantStderr: "KUBERNETES_PATCHED_VERSION '<unset>' is not X.Y.Z",
 		},
 	}
 	for _, tc := range tests {
