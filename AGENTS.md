@@ -78,13 +78,13 @@ test results and calls these `make` targets, and every tool they need is the pin
 local run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools)
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
 make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
-make image    # docker build for amd64 and arm64
+make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
 make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
@@ -395,7 +395,8 @@ that builds with golang, `install/kagent-config.yaml` for `install.substrate.ver
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
 they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
+(run `make tools`; when that keeps the tool, finish the bump with step 2 below), when
+`KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
 `AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
@@ -408,10 +409,13 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    A chart or image that a release adds goes into `oci_references` in `hack/check-versions.sh`; `make install`
    stops on a Substrate image line that `pin_substrate_images` in `hack/install-kagent.sh` cannot pin, and on
    any image it would install by tag.
-2. If a downloaded tool changed, update `install/checksums.txt` and run
+2. If a downloaded tool changed, the bump changes `install/versions.env`, `install/checksums.txt` and then
+   `install/binaries.sha256`: update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
-   fails when it is stale), then `make tools` to install the new version into `.bin/`.
+   fails when it is stale), then `make tools` to install the new version into `.bin/`. A tool already in
+   `.bin/` is kept when its sha256 is the tracked one, and `make tools` stops when `install/checksums.txt`
+   names an asset digest the tracked line was not made from.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`. After a kagent or Substrate bump, also repeat by hand
    the checks of a private repository's token
@@ -477,12 +481,16 @@ variables from their environment (and strips `DRYDOCK_KUBECONFIG` and `DRYDOCK_K
 non-admin recipes).
 
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
-`gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
+`gitleaks git` over every commit in history, so a secret committed and later deleted still fails. The working
+tree scan uses `.gitleaks-dir.toml`, which extends `.gitleaks.toml` and skips the local state git ignores
+(`.bin/`, `.cache/`, `.kube/`, `.terraform/`, `*.tfstate`); the history scan uses `.gitleaks.toml`, so it scans
+such a path once git has committed it. An allowlist for one rule goes under that rule (`[[rules.allowlists]]`):
+gitleaks drops one that names `targetRules` when another file extends the config.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `static` so the scan sees the whole history.
 
 Secret paths use only hash-verified tools and a clean environment. `.bin/` is ignored by git, so anything
-can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
+can be put in it, and every script puts it first on `PATH` (`hack/tools.sh`, which fills it, then replaces `PATH` with the system directories); the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
@@ -537,8 +545,8 @@ tool that asked. drydock never reads it, stores it or passes it on. That `eks` o
 `cluster_name`, `region`, `role_arn`, `aws_profile` and `certificate_authority_data`, takes the place of the
 supplied kubeconfig under `existing` and `disposable`, and nothing else is asked of the cluster until
 `kubectl auth whoami` has named that role. `profile.sh`,
-`subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
-(`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
+`subscription-image.sh`, `local-gateway.sh` and `hack/local-review-kind.py` refuse a `charts/drydock` that holds a file git does not track, ignored or not
+(`check_chart_files`; tracked edits are allowed), or a `charts` or `charts/drydock` that is a link. `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
 `lint` and `test` run the working tree's module (so they gate uncommitted edits), with no credential
 reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test

@@ -292,7 +292,7 @@ check_bin_tool() {
   [ -x "$ROOT/.bin/$tool" ] || return 0
   got="$(bin_version "$tool" || true)"
   [ "$got" = "$want" ] ||
-    fail ".bin/$tool is '${got:-<unreadable>}', need $want ($var in versions.env); run: make tools"
+    fail ".bin/$tool is '${got:-<unreadable>}', need $want ($var in versions.env); run: make tools; if that keeps it, update install/checksums.txt, run hack/tools.sh --update-binaries, then make tools again"
 }
 
 if [ "${1-}" = --oci-references ]; then

@@ -902,9 +902,13 @@ git_plain() {
 # templates/x.private.yaml that .gitignore hides would be rendered and applied all the same). Tracked
 # files that were modified are allowed: git status shows them. git runs with no attributes file, hook
 # or filesystem monitor from configuration, ls-files runs no filter, and --work-tree outranks a
-# core.worktree in .git/config that would point the check at an empty directory.
+# core.worktree in .git/config that would point the check at an empty directory. charts and charts/drydock
+# must not be links: helm follows one, and git lists nothing below it.
 check_chart_files() {
-  local extra
+  local extra dir
+  for dir in charts charts/drydock; do
+    [ ! -L "$ROOT/$dir" ] || die "$dir is a link; helm would follow it and render files git does not track. Replace it with a directory."
+  done
   command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that charts/drydock holds only tracked files"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- charts/drydock | tr '\0' '\n')" ||

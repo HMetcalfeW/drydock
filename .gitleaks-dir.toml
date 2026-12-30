@@ -1,0 +1,18 @@
+# The config of the working tree scan (gitleaks dir): .gitleaks.toml, without the local state that git
+# ignores. The history scan (gitleaks git) does not use this file, so such a path is scanned there once
+# git tracks it. gitleaks resolves extend.path against its working directory: run it from the repository
+# root.
+title = "drydock gitleaks config for the working tree"
+
+[extend]
+path = ".gitleaks.toml"
+
+[[allowlists]]
+description = "gitignored local state"
+paths = [
+  '''(^|/)\.bin/''',
+  '''(^|/)\.cache/''',
+  '''(^|/)\.kube/''',
+  '''(^|/)\.terraform/''',
+  '''\.tfstate(\..*)?$''',
+]
