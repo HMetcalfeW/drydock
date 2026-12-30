@@ -402,7 +402,8 @@ for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-version
 they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
 (run `make tools`; when that keeps the tool, finish the bump with step 2 below), when
-`KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
+`KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when `KUBERNETES_PATCHED_VERSION` is not of
+the same minor as `KUBERNETES_VERSION` or is lower, when
 `AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters.
@@ -435,15 +436,16 @@ To bump:
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
    such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
    (`make drift` checks it). `make lint` checks its Go builder tag against `GO_VERSION`, as in every Dockerfile
-   that builds with golang.
+   that builds with golang. `POSTGRES_IMAGE` replaces the PostgreSQL image that the CLI has built in, and no gate
+   compares the two: check that the new CLI still uses the same PostgreSQL major, and move the pin if it does not.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
    `cr.agentgateway.dev/controller:v$AGENTGATEWAY_VERSION` and
    `cr.agentgateway.dev/agentgateway:v$AGENTGATEWAY_VERSION` and updating
    `AGENTGATEWAY_CONTROLLER_DIGEST`, `AGENTGATEWAY_PROXY_DIGEST`, and both gateway templates. A
-   Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together (on a new minor, the
-   `kubernetes_version` default in `infra/aws/eks/variables.tf` too), and
+   Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together (on a new minor,
+   `KUBERNETES_PATCHED_VERSION` and the `kubernetes_version` default in `infra/aws/eks/variables.tf` too), and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
    `v$KUBERNETES_VERSION` directory; then `make lint`. On an `AGENTGATEWAY_VERSION` bump, also check whether
    the pinned catalog now has a name in `$untagged` of `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`),
