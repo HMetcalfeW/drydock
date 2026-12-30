@@ -7,8 +7,8 @@ This page says what drydock protects, against whom, and which test shows it.
 
 It also says what no test shows. If a row has no test, read it as a claim and not as a fact.
 
-This page was last checked against commit `e139fc6`, with kagent 1.1.0, Agent Substrate 1.1.0 and
-agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e139fc6..HEAD`.
+This page was last checked against commit `b10eb5b`, with kagent 1.1.1, Agent Substrate 1.1.0 and
+agentgateway 1.8.1. To see what has changed since then, run `git log --oneline b10eb5b..HEAD`.
 
 ## In short
 
@@ -113,6 +113,10 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | Room to run | The node's disk and the worker, which all agents share |
 | The honesty of a result | Nowhere. No component can guarantee it |
 | Your workstation and its cluster credentials | Your machine |
+
+More parts can read these Secrets than use them. agentgateway's controller can read every Secret in the
+cluster, and Substrate's `k8s-credential-provider` can read any Secret by name. See
+[what drydock does not defend against](#what-drydock-does-not-defend-against).
 
 ## Trust boundaries
 
@@ -335,7 +339,7 @@ while `orchestration.snapshotImage` names its image.
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| N1 | Another pod cannot connect to the controller, the callers' gateway, the inference gateway, the filter or the mock, unless it is a host-network pod, a privileged pod or a pod with a trusted label | drydock | Proven in CI | Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. No test tries the three exceptions. The claim needs a cluster network that enforces NetworkPolicy. The inference gateway has no login of its own, so this rule is all that keeps other pods from using your provider key. See [Who can reach the controller](#who-can-reach-the-controller) |
+| N1 | Another pod cannot connect to the controller, the callers' gateway, the inference gateway, the filter or the mock, unless it is a host-network pod, a privileged pod or a pod with a trusted label | drydock | Proven in CI | Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. No test tries the three exceptions. The claim needs a cluster network that enforces NetworkPolicy. The inference gateway has no login of its own, so this rule is all that keeps other pods from using your provider key. Substrate's `ate-controller` has the right to change or delete these rules. See [Who can reach the controller](#who-can-reach-the-controller) |
 | N2 | The controller refuses a request with no credential, with a text that does not have the form of a token, or with a Kubernetes token made for another service | kagent, drydock config | Proven in CI | Cluster: `TestControllerRequiresAuthentication` (`test/e2e/security_test.go`). These are the only bad credentials it tries. The controller does accept a made-up token with no valid signature, so N1 is the real barrier. No test records that |
 | N3 | The bundled database and object store refuse strangers | kagent and Substrate | No test | We have not checked this. Both are development-grade, and no test tries to connect to them |
 | N4 | Before the drydock chart is installed, and after it is removed, no pod can reach the controller, unless it is a host-network or privileged pod | drydock | Proven in CI | Cluster: `TestControllerPolicySurvivesChartUninstall` (`test/e2e/uninstall_test.go`) removes the chart and tries to connect from an ordinary pod. Script: `TestInstallKagentBasePolicy` (`hack/install_kagent_policy_test.go`) shows that the rule is applied before kagent is installed. A controller pod that has just started may be open for a moment. See [Who can reach the controller](#who-can-reach-the-controller) |
@@ -364,6 +368,12 @@ The controller treats every caller that gets in as an administrator of kagent. S
   namespaces and not in the three above: the worker pods are privileged, so agents would stop working.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
+- Some upstream parts hold such rights already:
+  - Substrate's `ate-controller` can create, change and delete any Deployment and any NetworkPolicy in the
+    cluster, so it can remove drydock's rules.
+  - agentgateway's controller can read and list every Secret in the cluster. In `kagent` and
+    `drydock-inference` it can also create, change and delete Secrets and Deployments.
+  - Substrate's `k8s-credential-provider` can read any Secret in the cluster by name. It cannot list them.
 - The right to issue a token for a caller's account (`serviceaccounts/token`) lets someone call the gateway as
   that caller.
 - When a controller pod starts, the cluster network may need a moment to apply the rule. We have not measured
@@ -465,7 +475,11 @@ that something else has prepared.
   change every Secret in `kagent`. These include your Claude subscription token, the tokens of listed private
   repositories, the gateway's TLS key and the database connection settings, with the password if your database
   has one (the bundled database takes a certificate instead). The controller cannot read or change the provider
-  keys. Substrate can also read the GitHub tokens of listed private repositories.
+  keys. Other upstream parts can do more. agentgateway's controller can read every Secret in the cluster, the
+  provider keys included, and can change Secrets and Deployments in `kagent` and `drydock-inference`.
+  Substrate's `k8s-credential-provider` can read any Secret by name, so both the provider keys and the GitHub
+  tokens of listed private repositories are within its reach. Substrate's `ate-controller` can create, change
+  and delete any Deployment and any NetworkPolicy, drydock's rules included.
 - **Someone who can read traffic inside the cluster.** Callers' tokens and your prompts cross it as plain
   HTTP. With an `http` URL for a [self-hosted model](selfhosted.md#plain-http), your prompts, code and that
   server's key cross your network the same way.
