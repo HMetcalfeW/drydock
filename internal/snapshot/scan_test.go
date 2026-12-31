@@ -2,8 +2,10 @@ package snapshot
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -316,4 +318,180 @@ func TestScanStream_OnceForEachRuleAndLine(t *testing.T) {
 		got = append(got, rule+" "+strconv.Itoa(line))
 	}))
 	assert.ElementsMatch(t, []string{"private-key 1", "github-token 1", "github-token 2", "github-token 4", "github-token 5"}, got)
+}
+
+func TestTake_CredentialNames(t *testing.T) {
+	t.Parallel()
+	stopped := map[string]string{ //nolint:gosec // file names and rule names, not credentials
+		"infra/terraform.tfstate": "terraform-state-file", "infra/Terraform.TFSTATE.backup": "terraform-state-file",
+		"infra/prod.tfvars": "terraform-vars-file", "infra/PROD.TFVARS.JSON": "terraform-vars-file",
+		"keys/a.ppk": "keystore-file", "keys/STORE.JKS": "keystore-file", "app/debug.keystore": "keystore-file",
+		"vault.kdbx":        "keystore-file",
+		"home/.vault-token": "credential-file", "home/.ENVRC": "credential-file", "web/.htpasswd": "credential-file",
+		"cloud/credentials.json": "credential-file", "cloud/Service-Account.json": "credential-file",
+		"home/.config/hub":   "credential-file",
+		"cluster/KubeConfig": "kubeconfig-file",
+		"home/.ssh/id_ecdsa": "ssh-key-file", "home/ID_ED25519_SK": "ssh-key-file",
+		"home/_netrc": "netrc-file",
+	}
+	passed := []string{
+		"tfstate.md", "envrc.txt", "secrets/notes.md", "secrets/app.yaml", ".aws/readme.md", "ca.pem", "server.key",
+		"ssh/id_ecdsa.pub", "pkg/kubeconfig/loader.go", "a.ppk.d/notes.md", ".env.example", ".env.sample",
+		".env.template", ".env.dist", "certs/ca.b64",
+	}
+	certificate := "-----BEGIN " + "CERTIFICATE-----\n" + fill + "\n-----END " + "CERTIFICATE-----\n"
+	files := map[string]string{}
+	var want []Hit
+	for name, rule := range stopped {
+		files[name] = "x\n"
+		want = append(want, Hit{rule, name, 0})
+	}
+	for _, name := range passed {
+		files[name] = "x\n"
+	}
+	files["ca.pem"] = certificate
+	files["certs/ca.b64"] = base64.StdEncoding.EncodeToString([]byte(certificate))
+	slices.SortFunc(want, compareHits)
+	s := take(t, folder(t, files))
+	assert.Equal(t, want, s.Hits)
+	assert.Equal(t, len(want), s.HitCount)
+}
+
+func TestTake_PrivateKeys(t *testing.T) {
+	t.Parallel()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	certificate := "-----BEGIN " + "CERTIFICATE-----\n" + fill + "\n-----END " + "CERTIFICATE-----\n"
+	encode := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	key := encode(header + "\n" + fill + "\n")
+	wrapped := "  " + key[:20] + "\n  " + key[20:40] + "\n  " + key[40:] + "\n"
+	for _, tc := range []struct {
+		name, file, content string
+		line                int // 0 is no hit
+	}{
+		{"base64 in a kubeconfig", "admin.conf", "users:\n- user:\n    client-key-data: " + key + "\n", 3},
+		{"base64 in a Secret manifest", "deploy/tls-secret.yaml", "kind: Secret\ndata:\n  tls.crt: " + encode(certificate) + "\n  tls.key: " + key + "\n", 4},
+		{"wrapped base64", "deploy/values.yaml", "key: |\n" + wrapped, 2},
+		{"base64 of a certificate and then a key", "bundle.txt", encode(certificate + header + "\n" + fill), 1},
+		{"base64 in a binary file", "blob.bin", "\x00\xff\n\x00" + key + "\x00\xfe", 2},
+		{"base64 far into a file", "long.txt", strings.Repeat("0123456789\n", 40000) + "k: " + key, 40001},
+		{"base64 wrapped across two reads", "split.txt", strings.Repeat(".", scanOverlap+scanWindow-30) + "\n" + wrapped, 2},
+		{"escaped newlines in JSON", "account.json", "{\n  \"private_key\": \"" + header + `\n` + fill + `\n"` + "\n}\n", 2},
+		{"a PGP secret block in a string", "key.py", "K = '-----BEGIN PGP " + "SECRET KEY BLOCK-----" + `\n\n` + fill + "'\n", 1},
+		{"a header with lower-case words in a string", "key.js", `k = "-----BEGIN my_` + "PRIVATE KEY-----" + `\n` + fill + `"`, 1},
+		{"a header that lost its closing dashes", "cut.txt", "-----BEGIN " + "RSA PRIVATE" + " KEY", 1},
+		{"a public certificate", "ca.pem", certificate, 0},
+		{"base64 of a certificate", "tls.yaml", "tls.crt: " + encode(certificate+certificate) + "\n", 0},
+		{"base64 of a public key", "pub.yaml", "k: " + encode("-----BEGIN "+"PUBLIC KEY-----\n"+fill), 0},
+		{"a certificate in a JSON string", "ca.json", `{"ca": "-----BEGIN CERTIFICATE-----\n` + fill + `"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := take(t, folder(t, map[string]string{tc.file: tc.content}))
+			var want []Hit
+			if tc.line > 0 {
+				want = []Hit{{"private-key", tc.file, tc.line}}
+			}
+			assert.Equal(t, want, s.Hits)
+			assert.Equal(t, len(want), s.HitCount)
+			got := s.Summary()
+			assert.NotContains(t, got, key[:16], "neither the value nor part of it")
+			assert.NotContains(t, got, fill[:16])
+		})
+	}
+	t.Run("one value at two paths", func(t *testing.T) {
+		s := take(t, folder(t, map[string]string{"a.yaml": key, "b/c.yaml": key}))
+		assert.Equal(t, []Hit{{"private-key", "a.yaml", 1}, {"private-key", "b/c.yaml", 1}}, s.Hits)
+	})
+}
+
+// A line with a header and a key in base64 is one hit, whichever of the two is read first.
+func TestScanBlob_OnceForEachLine(t *testing.T) {
+	t.Parallel()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	certificate := "-----BEGIN " + "CERTIFICATE-----\n" + fill + "\n"
+	key := base64.StdEncoding.EncodeToString([]byte(header + "\n" + fill + "\n"))
+	token := "gh" + "p_" + fill[:36]
+	// A value of several windows, with a key at its start.
+	long := base64.StdEncoding.EncodeToString([]byte(header + "\n" + strings.Repeat(certificate, 3000)))
+	require.Greater(t, len(long), 3*scanWindow)
+	both := header + ` "` + key + `"`
+	lines := func(n int) []int {
+		var all []int
+		for i := range n {
+			all = append(all, i+1)
+		}
+		return all
+	}
+	for _, tc := range []struct {
+		name, text string
+		keys       []int
+		tokens     int
+	}{
+		{name: "a header, then base64", text: both, keys: []int{1}},
+		{name: "base64, then a header", text: key + " " + header, keys: []int{1}},
+		{name: "two of each on one line", text: both + " " + both, keys: []int{1}},
+		{name: "each on a line of its own", text: header + "\n" + key + "\n" + header, keys: []int{1, 2, 3}},
+		{name: "another rule on the line", text: both + " " + token, keys: []int{1}, tokens: 1},
+		{name: "many lines of both", text: strings.Repeat(both+"\n", 20_000), keys: lines(20_000)},
+		{name: "many lines of both, base64 first", text: strings.Repeat(key+" "+header+"\n", 20_000), keys: lines(20_000)},
+		{name: "many lines of each", text: strings.Repeat(header+"\n"+key+"\n", 10_000), keys: lines(20_000)},
+		{name: "a header in front of a value of several windows", text: header + " " + long + "\n", keys: []int{1}},
+		{name: "a header behind a value of several windows", text: long + " " + header + "\n", keys: []int{1}},
+		{name: "headers on both sides of one", text: "x\n" + header + " " + long + " " + header + "\n" + header, keys: []int{2, 3}},
+		{name: "a header before spacing of several windows", text: header + " " + key[:20] + strings.Repeat(" ", 3*scanWindow) + key[20:], keys: []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var keys []int
+			tokens := 0
+			require.NoError(t, scanBlob(strings.NewReader(tc.text), contentRules, func(rule string, line int) {
+				if rule == "private-key" {
+					keys = append(keys, line)
+				} else {
+					tokens++
+				}
+			}))
+			slices.Sort(keys)
+			assert.Equal(t, tc.keys, keys)
+			assert.Equal(t, tc.tokens, tokens)
+		})
+	}
+	t.Run("a read error is not a clean scan", func(t *testing.T) {
+		err := scanBlob(iotest.ErrReader(errors.New("broken")), contentRules, func(string, int) {})
+		assert.ErrorContains(t, err, "broken")
+	})
+}
+
+// The hits are counted and ordered as if only one of the two had found each line.
+func TestTake_PrivateKeyOfBothKinds(t *testing.T) {
+	t.Parallel()
+	header := "-----BEGIN " + "PRIVATE KEY-----"
+	key := base64.StdEncoding.EncodeToString([]byte(header + "\n" + fill + "\n"))
+	content := "x\n" + header + " " + key + "\n" + key + "\n" + header + "\n" + key + " " + header + "\n"
+	s := take(t, folder(t, map[string]string{"a": content, "b": content}))
+	var want []Hit
+	for _, name := range []string{"a", "b"} {
+		for line := 2; line <= 5; line++ {
+			want = append(want, Hit{"private-key", name, line})
+		}
+	}
+	assert.Equal(t, want, s.Hits)
+	assert.Equal(t, len(want), s.HitCount)
+}
+
+func TestLinesOnce(t *testing.T) {
+	t.Parallel()
+	var once linesOnce
+	for line := 1; line <= 1000; line++ {
+		require.True(t, once.first(plainKeys, line))
+		require.False(t, once.first(encodedKeys, line))
+		once.passed(plainKeys, line+1)
+		once.passed(encodedKeys, line+1)
+		require.Empty(t, once.held[plainKeys], "what neither source can name again is not held")
+		require.Empty(t, once.held[encodedKeys])
+	}
+	require.True(t, once.first(encodedKeys, 2000))
+	require.True(t, once.first(encodedKeys, 2001))
+	once.passed(plainKeys, 2001)
+	assert.Equal(t, []int{2001}, once.held[encodedKeys], "a line that may still come from the other is held")
+	assert.False(t, once.first(plainKeys, 2001))
 }

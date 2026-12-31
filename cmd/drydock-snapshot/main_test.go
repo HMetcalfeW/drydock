@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -30,12 +32,26 @@ const (
 	header = `{"Authorization":"Bearer ` + bearer + `"}` + "\n"
 )
 
-// TestMain lets a test run this binary as the command itself, to signal it.
+// TestMain lets a test run this binary as the command itself, to signal it. The tests get a temporary
+// directory of their own: the command removes old copies from the one it uses.
 func TestMain(m *testing.M) {
 	if os.Getenv("DRYDOCK_SNAPSHOT_TEST_RUN_MAIN") == "1" {
 		main()
 	}
-	os.Exit(m.Run())
+	os.Exit(inPrivateTMPDIR(m))
+}
+
+func inPrivateTMPDIR(m *testing.M) int {
+	tmp, err := os.MkdirTemp("", "drydock-snapshot-test-")
+	if err == nil {
+		defer func() { _ = os.RemoveAll(tmp) }()
+		err = os.Setenv("TMPDIR", tmp)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return m.Run()
 }
 
 type gateway struct {
@@ -157,9 +173,7 @@ func TestPreviewThenSend(t *testing.T) {
 	assert.Equal(t, int32(1), g.posts.Load())
 	t.Logf("send:\n%s", r.stdout)
 
-	left, err := filepath.Glob(filepath.Join(tmp, "drydock-snapshot-*"))
-	require.NoError(t, err)
-	assert.Empty(t, left)
+	assert.Empty(t, copies(t, tmp))
 }
 
 func TestPreviewOpensNoConnection(t *testing.T) {
@@ -374,8 +388,7 @@ func TestInterruptRemovesTheTemporaryDirectory(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("the upload never arrived")
 			}
-			held, err := filepath.Glob(filepath.Join(tmp, "drydock-snapshot-*"))
-			require.NoError(t, err)
+			held := copies(t, tmp)
 			require.Len(t, held, 1)
 			require.NoError(t, cmd.Process.Signal(signal))
 			var exit *exec.ExitError
@@ -429,5 +442,204 @@ func TestAClosedOutputLeavesNoTemporaryDirectory(t *testing.T) {
 	assert.Empty(t, stderr.String())
 	left, err := os.ReadDir(tmp)
 	require.NoError(t, err)
-	assert.Empty(t, left)
+	require.Len(t, left, 1, "only the directory of the copies is left")
+	assert.Equal(t, filepath.Base(parentOf(tmp)), left[0].Name())
+	assert.Empty(t, copies(t, tmp))
+}
+
+// parentOf is the directory in tmp that the command makes its copies in.
+func parentOf(tmp string) string {
+	return filepath.Join(tmp, "drydock-snapshot."+strconv.Itoa(os.Geteuid()))
+}
+
+// copies lists what that directory holds.
+func copies(t *testing.T, tmp string) []string {
+	t.Helper()
+	held, err := filepath.Glob(filepath.Join(parentOf(tmp), "*"))
+	require.NoError(t, err)
+	return held
+}
+
+// oldFolder makes a directory with a file in it, last changed twelve hours ago.
+func oldFolder(t *testing.T, dir string) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "repo"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "repo", "a"), []byte("x"), 0o600))
+	then := time.Now().Add(-12 * time.Hour)
+	require.NoError(t, os.Chtimes(dir, then, then))
+	return dir
+}
+
+// leftBehind makes what a killed run leaves in tmp. name is digits, as the command's own names end.
+func leftBehind(t *testing.T, tmp, name string) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(parentOf(tmp), 0o700))
+	return oldFolder(t, filepath.Join(parentOf(tmp), "drydock-snapshot-"+name))
+}
+
+func TestOldCopiesAreRemoved(t *testing.T) {
+	root := folder(t, map[string]string{"a": "x"})
+	commit := preview(t, root)
+	g := newGateway(t, http.StatusOK, nil)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"a preview", []string{root}},
+		{"a list", []string{"--list", root}},
+		{"a send", []string{"--send", commit, root}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			old := leftBehind(t, tmp, "1")
+			young := filepath.Join(parentOf(tmp), "drydock-snapshot-2")
+			require.NoError(t, os.Mkdir(young, 0o700))
+			foreign := oldFolder(t, filepath.Join(parentOf(tmp), "drydock-snapshot-demo"))
+			r := invoke(t, g.env, strings.NewReader(header), tc.args...)
+			require.Equal(t, 0, r.status, r.stderr)
+			assert.Empty(t, r.stderr)
+			assert.NoDirExists(t, old)
+			assert.Equal(t, []string{young, foreign}, copies(t, tmp))
+		})
+	}
+}
+
+// A folder of yours in the temporary directory stays, whatever its name, when it is packed and when another is.
+func TestAFolderInTheTemporaryDirectoryStays(t *testing.T) {
+	other := folder(t, map[string]string{"a": "x"})
+	for _, name := range []string{"drydock-snapshot-demo", "drydock-snapshot-2024"} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			mine := oldFolder(t, filepath.Join(tmp, name))
+			preview(t, mine)
+			require.FileExists(t, filepath.Join(mine, "repo", "a"))
+			preview(t, other)
+			assert.FileExists(t, filepath.Join(mine, "repo", "a"))
+		})
+	}
+}
+
+func TestADirectoryOfCopiesThatIsNotPrivate(t *testing.T) {
+	root := folder(t, map[string]string{"a": "x"})
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, tmp string) string // returns what has to stay
+	}{
+		{"writable by others", func(t *testing.T, tmp string) string {
+			t.Helper()
+			old := leftBehind(t, tmp, "1")
+			require.NoError(t, os.Chmod(parentOf(tmp), 0o777)) //nolint:gosec // what the command must refuse
+			return old
+		}},
+		{"a link", func(t *testing.T, tmp string) string {
+			t.Helper()
+			target := t.TempDir()
+			old := oldFolder(t, filepath.Join(target, "drydock-snapshot-1"))
+			require.NoError(t, os.Symlink(target, parentOf(tmp)))
+			return old
+		}},
+		{"a file", func(t *testing.T, tmp string) string {
+			t.Helper()
+			require.NoError(t, os.WriteFile(parentOf(tmp), []byte("x"), 0o600))
+			return parentOf(tmp)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			kept := tc.prepare(t, tmp)
+			r := invoke(t, nil, unread{t}, root)
+			assert.Equal(t, 2, r.status)
+			assert.Empty(t, r.stdout)
+			assert.Contains(t, r.stderr, parentOf(tmp))
+			assert.Contains(t, r.stderr, "must be a directory, not a link")
+			_, err := os.Lstat(kept)
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestAFolderAmongTheCopiesIsRefused(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	mine := leftBehind(t, tmp, "1")
+	r := invoke(t, nil, unread{t}, mine)
+	assert.Equal(t, 2, r.status)
+	assert.Contains(t, r.stderr, "where drydock-snapshot keeps its copies")
+	assert.FileExists(t, filepath.Join(mine, "repo", "a"))
+}
+
+// The run goes on, and says nothing, when an old copy cannot be removed or the copies cannot be listed.
+func TestAnOldCopyThatStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes and lists everything")
+	}
+	root := folder(t, map[string]string{"a": "x"})
+	for _, tc := range []struct {
+		name string
+		shut func(tmp, old string) string // the directory that loses a permission
+		mode os.FileMode
+	}{
+		{"it cannot be removed", func(_, old string) string { return filepath.Join(old, "repo") }, 0o500},
+		{"the copies cannot be listed", func(tmp, _ string) string { return parentOf(tmp) }, 0o300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			old := leftBehind(t, tmp, "4141")
+			shut := tc.shut(tmp, old)
+			require.NoError(t, os.Chmod(shut, tc.mode))
+			t.Cleanup(func() { assert.NoError(t, os.Chmod(shut, 0o700)) }) //nolint:gosec // so the test can clean up
+			r := invoke(t, nil, unread{t}, root)
+			assert.Equal(t, 0, r.status, r.stderr)
+			assert.Empty(t, r.stderr)
+			assert.NotContains(t, r.stdout, "4141")
+			assert.FileExists(t, filepath.Join(old, "repo", "a"))
+		})
+	}
+}
+
+// A run whose upload has gone on keeps its copy, however old it looks. One that was killed leaves it, and a
+// later run removes it.
+func TestACopyStaysWhileItsRunLives(t *testing.T) {
+	root := folder(t, map[string]string{"a": "x"})
+	commit := preview(t, root)
+	arrived := make(chan struct{})
+	g := newGateway(t, http.StatusOK, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(arrived)
+		<-r.Context().Done()
+	})
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "--send", commit, root) //nolint:gosec // this test binary
+	cmd.Env = []string{"DRYDOCK_SNAPSHOT_TEST_RUN_MAIN=1", "TMPDIR=" + tmp, "HOME=" + t.TempDir(), "GOCOVERDIR=" + t.TempDir()}
+	for name, value := range g.env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	cmd.Stdin = strings.NewReader(header)
+	require.NoError(t, cmd.Start())
+	select {
+	case <-arrived:
+	case <-ctx.Done():
+		t.Fatal("the upload never arrived")
+	}
+	held := copies(t, tmp)
+	require.Len(t, held, 1)
+	then := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(held[0], then, then))
+
+	preview(t, root)
+	assert.DirExists(t, held[0], "the run is alive")
+
+	require.NoError(t, cmd.Process.Kill())
+	var exit *exec.ExitError
+	require.ErrorAs(t, cmd.Wait(), &exit)
+	require.DirExists(t, held[0], "a killed run removes nothing")
+	preview(t, root)
+	assert.NoDirExists(t, held[0])
 }
