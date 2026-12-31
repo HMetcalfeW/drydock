@@ -536,18 +536,28 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Empty(t, f.callsTo(t, "make"))
 	})
 
-	t.Run("an untracked file in test/gatewayreview is refused before tokens are minted", func(t *testing.T) {
+	t.Run("an untracked file in the acceptance test's sources is refused before tokens are minted", func(t *testing.T) {
 		t.Parallel()
-		f := newKindFixture(t)
-		seedOwnedCluster(t, f)
-		f.write(t, "test/gatewayreview/planted_test.go", "package gatewayreview\n")
-		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
-		require.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "the gateway acceptance test sources hold files git does not track")
-		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
-		assert.Empty(t, f.callsTo(t, "kubectl"), "no tokens are minted")
-		assert.Empty(t, f.callsTo(t, "go"))
-		assert.Empty(t, f.callsTo(t, "make"))
+		for _, tc := range []struct{ planted, content string }{
+			{"test/gatewayreview/planted_test.go", "package gatewayreview\n"},
+			{"internal/prreview/planted.go", "package prreview\n"},
+			{"internal/secretrules/planted.go", "package secretrules\n"},
+		} {
+			t.Run(tc.planted, func(t *testing.T) {
+				t.Parallel()
+				f := newKindFixture(t)
+				seedOwnedCluster(t, f)
+				f.write(t, tc.planted, tc.content)
+				res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
+				require.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "the gateway acceptance test sources hold files git does not track")
+				assert.Contains(t, res.stderr, tc.planted)
+				assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
+				assert.Empty(t, f.callsTo(t, "kubectl"), "no tokens are minted")
+				assert.Empty(t, f.callsTo(t, "go"))
+				assert.Empty(t, f.callsTo(t, "make"))
+			})
+		}
 	})
 
 	t.Run("refuses history check when renewed owner token matches initial or other token", func(t *testing.T) {
