@@ -12,7 +12,7 @@ CHART=oci://ghcr.io/kagent-dev/kagent/helm/kagent
 require_cmd helm "run hack/tools.sh"
 # The chart is read by the digest install/oci-digests.txt records, like the one make install pulls.
 digest="$(oci_digest "${CHART#oci://}:$KAGENT_VERSION")"
-rendered="$(helm template kagent "$CHART@$digest" --version "$KAGENT_VERSION" --show-only templates/controller-configmap.yaml)" ||
+rendered="$(helm template kagent "$CHART@$digest" --show-only templates/controller-configmap.yaml)" ||
   die "helm template of kagent $KAGENT_VERSION failed"
 
 # check_base IMAGE HARNESS REPOSITORY: the last FROM of images/IMAGE/Dockerfile, the stage that ships, is

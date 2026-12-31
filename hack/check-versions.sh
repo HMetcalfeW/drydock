@@ -79,6 +79,21 @@ check_kagent_config() {
   ' "$file")"
   [ "$got" = "$SUBSTRATE_VERSION" ] ||
     fail "$rel has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
+  # The bundledPostgresImage: key of the install block, without which the CLI's own image runs.
+  got="$(awk '
+    /^install:/ { ins = 1; next }
+    ins && /^[^ #]/ { ins = 0 }
+    ins && /^  bundledPostgresImage:/ { gsub(/"/, "", $2); print $2; exit }
+  ' "$file")"
+  { [ -n "$got" ] && [ "$got" = "${POSTGRES_IMAGE:-}" ]; } ||
+    fail "$rel has install.bundledPostgresImage '${got:-<none>}', versions.env POSTGRES_IMAGE is '${POSTGRES_IMAGE:-<unset>}'"
+}
+
+# The tag says which release the image is, and the digest fixes its bytes.
+check_postgres_image() {
+  local re='^[^[:space:]@]+:[A-Za-z0-9_][A-Za-z0-9._-]*@sha256:[0123456789abcdef]{64}$'
+  [[ "${POSTGRES_IMAGE:-}" =~ $re ]] ||
+    fail "POSTGRES_IMAGE '${POSTGRES_IMAGE:-<unset>}' is not <name>:<tag>@sha256:<64 lowercase hex> (versions.env)"
 }
 
 # KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
@@ -92,6 +107,19 @@ check_kubernetes_version() {
   }
   [ "${KUBERNETES_VERSION:-}" = "$tag" ] ||
     fail "KUBERNETES_VERSION '${KUBERNETES_VERSION:-<unset>}' differs from the version '$tag' in KIND_NODE_IMAGE (versions.env)"
+}
+
+# hack/cluster-check.sh reports a cluster off kind below KUBERNETES_PATCHED_VERSION, which is therefore a
+# release of KUBERNETES_VERSION's minor, at that version or a later patch.
+check_kubernetes_patched_version() {
+  local got="${KUBERNETES_PATCHED_VERSION:-}" base="${KUBERNETES_VERSION:-}" re='^[0-9]+\.[0-9]+\.[0-9]+$'
+  if [[ ! "$got" =~ $re ]]; then
+    fail "KUBERNETES_PATCHED_VERSION '${got:-<unset>}' is not X.Y.Z (versions.env)"
+  elif [[ ! "$base" =~ $re ]] || [ "${got%.*}" != "${base%.*}" ]; then
+    fail "KUBERNETES_PATCHED_VERSION '$got' is not of the same minor as KUBERNETES_VERSION '${base:-<unset>}' (versions.env)"
+  elif [ "$((10#${got##*.}))" -lt "$((10#${base##*.}))" ]; then
+    fail "KUBERNETES_PATCHED_VERSION '$got' is lower than KUBERNETES_VERSION '$base' (versions.env)"
+  fi
 }
 
 # The EKS module's default is the minor of KUBERNETES_VERSION, so that the cluster runs the Kubernetes
@@ -305,9 +333,11 @@ check_dockerfiles
 check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
 check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_opentofu infra/aws/eks/versions.tf AWS "$AWS_PROVIDER_VERSION"
+check_postgres_image
 check_kagent_config install/kagent-config.yaml
 check_kagent_config install/kagent-config-eks.yaml
 check_kubernetes_version
+check_kubernetes_patched_version
 check_eks_kubernetes_version
 check_agentgateway_digests
 check_oci_digests
