@@ -58,8 +58,8 @@ fails the release, whether or not a fix exists. Medium and lower findings do not
 severity Grype gives as Unknown. A report with any other severity cannot be read, so that scan counts as not
 completed and fails. A finding can be accepted for one image in
 [`install/accepted-vulnerabilities.json`](../install/accepted-vulnerabilities.json), with a reason and
-an expiry date at most 90 days ahead. An expired entry fails every scan until a pull request removes or
-renews it.
+an expiry date at most 90 days ahead. An expired entry fails every scan of drydock's own images until a
+pull request removes or renews it.
 
 **Tags.** A build that passed the scan is first copied to GHCR under `scanned-<digest>`, the 64 hex
 characters of its digest. Such a tag says only that the image passed the scan, not that it was signed or

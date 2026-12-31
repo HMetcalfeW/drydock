@@ -93,8 +93,16 @@ profile. When `static`, `unit`, `hack` or `image-scan` fails (a run in which one
 leaves the issue alone), job `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and
 the next green nightly comments on it and closes it. The nightly also scans the published images (job
 `image-scan`, `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
-`install/accepted-vulnerabilities.json` does not accept, or an expired acceptance, fails it into the same issue,
-and pull requests, pushes and manual runs never run it.
+`install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
+into the same issue. The same job then runs `make scan-platform` (`hack/image-scan.sh --platform`), also when the
+published scan failed, over the upstream images of the platform: the image lines of `install/oci-digests.txt` and
+the agentgateway, metrics-server, registry and PostgreSQL pins of `install/versions.env`, not the images that only
+build or create something (the kind node, BuildKit, the SBOM scanner). It only reports: the job summary gets the
+counts of Critical and High findings for each image and platform and no finding fails the run. It fails when a scan
+did not complete, or when the list is malformed or has no image. After `make drift`, `static` runs
+`make vulncheck` on the nightly (`go tool govulncheck ./...`, a `tool` directive of `go.mod`), which fails when the
+Go code reaches a vulnerability that the Go vulnerability database lists (needs network). Pull requests, pushes and
+manual runs run neither the two scans nor this check.
 The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when one of ten pins in `install/versions.env` is behind the highest stable `vX.Y.Z` tag of its upstream
 repository: `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
@@ -108,15 +116,15 @@ one could not be checked (a remote that does not answer within a minute, a remot
 with, or a pin that is missing or not a release version: never reported as up to date) and 3 when the script could
 not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that `hack/lib.sh` refuses, or a pin list in
 the script that asks for something it does not know). A stale pin keeps the nightly issue open, with a new comment
-each night, until the bump lands; each comment names the failing job and step, so a new lint, test or drift failure
-stays visible there (and a failure earlier in `static` skips the pin step that night). Pull requests, pushes and
-manual runs never run it, so a stale pin cannot put a failing check on a pull request; run `make check-latest-pins`
-yourself whenever you want
-the answer. A manual `workflow_dispatch` run executes every job but `image-scan`, `e2e` included, and never touches
-the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
-days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
-workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
-(or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
+each night, until the bump lands; each comment names the failing job and step, so a new lint, test, drift or
+vulnerability failure stays visible there (and a failure earlier in `static` skips the pin step that night). Pull
+requests, pushes and manual runs never run it, so a stale pin cannot put a failing check on a pull request; run
+`make check-latest-pins` yourself whenever you want the answer. A manual `workflow_dispatch` run executes every job
+but `image-scan`, `e2e` included, and never touches the issue. The schedule lives in `ci.yml`, the workflow that
+gates pull requests: after 60 days without repository activity GitHub disables a public repository's scheduled
+workflow, and a disabled workflow runs on no event. A later commit does not restart it. Re-enable it with
+`gh workflow enable ci.yml` (or from the Actions tab) before relying on the required checks of the first pull
+request after a long idle spell.
 
 Locally, run the tests for what you changed, not the whole suite: `go test ./hack -run '<Name>'` for a
 script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every

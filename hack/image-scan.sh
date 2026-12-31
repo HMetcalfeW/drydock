@@ -1,35 +1,47 @@
 #!/bin/bash -p
-# Scans a container image for known vulnerabilities with Grype, for linux/amd64 and linux/arm64, and fails on a
-# Critical or High finding, with a fix or without one, unless install/accepted-vulnerabilities.json accepts it for
-# that image by name.
+# Scans a container image for known vulnerabilities with Grype, for linux/amd64 and linux/arm64. For drydock's own
+# images it fails on a Critical or High finding, with a fix or without one, unless
+# install/accepted-vulnerabilities.json accepts it for that image by name. For the upstream images of the platform
+# it only reports.
 #
 # Usage: hack/image-scan.sh IMAGE REF    scan REF; the acceptances that count are those of IMAGE
 #        hack/image-scan.sh --published  scan every image of install/published-images.txt
+#        hack/image-scan.sh --platform   report on every upstream image that the platform runs
 #
 # IMAGE is a name such as snapshot-store. REF is that image pinned by digest on localhost:5000 (read over HTTP) or
-# ghcr.io. It keeps no variable of the caller (see clean_env in lib.sh), so Grype sees no Docker login and no
-# setting of its own from the shell. The vulnerability database (over 4 GB) is downloaded once a run into a scratch
-# directory under TMPDIR, which needs 8 GB free.
+# ghcr.io. The only variable of the caller it keeps is GITHUB_STEP_SUMMARY (see clean_env in lib.sh), so Grype
+# sees no Docker login and no setting of its own from the shell. The vulnerability database (over 4 GB) is
+# downloaded once a run into a scratch directory under TMPDIR, which needs 8 GB free.
+#
+# The platform images are the image lines (not the chart lines) of install/oci-digests.txt and the images that
+# install/versions.env pins for agentgateway, metrics-server, the registry and PostgreSQL, each by digest. The
+# images that only build or create something (the kind node, BuildKit, the SBOM scanner) are not among them.
+# --platform prints a table with one line per image and platform that counts the Critical and High findings, and
+# appends the same table to the file GITHUB_STEP_SUMMARY names when that is set. A finding fails nothing, and the
+# accepted file is not read.
 #
 # An accepted entry has exactly the keys id, image, expires (a date at most 90 days ahead; it holds through that
-# day, UTC) and reason (10 to 200 characters). An expired entry fails every scan.
+# day, UTC) and reason (10 to 200 characters). An expired entry fails every scan of drydock's own images.
 #
-# Exit status: 0 passed; 1 an unaccepted finding, an expired acceptance, a scan that did not complete, too little
-# room or an unverified tool; 2 a usage error, or a reference, a name or a file that breaks the rules above.
+# Exit status: 0 passed (with --platform, every scan completed, whatever it found); 1 a scan that did not
+# complete, too little room or an unverified tool, and without --platform an unaccepted finding, an expired
+# acceptance or a published list with no image; 2 a usage error, or a reference, a name or a file that breaks the
+# rules above (with --platform, a list that is malformed or has no image).
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "" "$@"
+clean_env "GITHUB_STEP_SUMMARY" "$@"
 
 ACCEPTED=install/accepted-vulnerabilities.json
 PUBLISHED=install/published-images.txt
+DIGESTS=install/oci-digests.txt
 NEEDED_KIB=$((8 * 1024 * 1024))
 
 usage() {
-  printf 'usage: image-scan.sh IMAGE REF | image-scan.sh --published\n' >&2
+  printf 'usage: image-scan.sh IMAGE REF | image-scan.sh --published | image-scan.sh --platform\n' >&2
   exit 2
 }
 
@@ -42,14 +54,48 @@ refuse() {
 mode=one
 case "$#:${1-}" in
   1:--published) mode=published ;;
+  1:--platform) mode=platform ;;
   2:--*) usage ;;
   2:*) ;;
   *) usage ;;
 esac
 
+# add_pin KEY NAME REPOSITORY: adds REPOSITORY at the digest of KEY of versions.env, whose value is a digest
+# alone or, with NAME, NAME:tag@digest.
+add_pin() {
+  local key="$1" name="$2" value re='^(sha256:[a-f0-9]{64})$'
+  value="${!key:-}"
+  [ -z "$name" ] || re="^$name:[A-Za-z0-9._-]+@(sha256:[a-f0-9]{64})\$"
+  [[ "$value" =~ $re ]] ||
+    refuse "install/versions.env: $key is not ${name:+$name:<tag>@}sha256:<64 lowercase hex>"
+  refs+=("$3@${BASH_REMATCH[1]}")
+}
+
 images=()
 refs=()
-if [ "$mode" = one ]; then
+blank_re='^[[:space:]]*(#.*)?$'
+if [ "$mode" = platform ]; then
+  line_re='^([a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)+):[A-Za-z0-9._-]+ (sha256:[a-f0-9]{64})$'
+  image_re='^ghcr\.io/kagent-dev/(kagent|substrate)/[a-z0-9][a-z0-9._-]*$'
+  [ -f "$ROOT/$DIGESTS" ] || refuse "$DIGESTS is missing"
+  n=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    [[ "$line" =~ $blank_re ]] && continue
+    [[ "$line" =~ $line_re ]] || refuse "$DIGESTS: line $n is not registry/path:tag sha256:<64 lowercase hex>"
+    repository="${BASH_REMATCH[1]}" digest="${BASH_REMATCH[3]}"
+    case "$repository" in */helm/* | */charts/*) continue ;; esac
+    [[ "$repository" =~ $image_re ]] || refuse "$DIGESTS: line $n is not a kagent or Substrate image on ghcr.io"
+    refs+=("$repository@$digest")
+  done <"$ROOT/$DIGESTS"
+  # The pins below are never an empty list, so a record with no image is refused by itself.
+  [ "${#refs[@]}" -gt 0 ] || refuse "$DIGESTS lists no image"
+  add_pin AGENTGATEWAY_CONTROLLER_DIGEST "" cr.agentgateway.dev/controller
+  add_pin AGENTGATEWAY_PROXY_DIGEST "" cr.agentgateway.dev/agentgateway
+  add_pin METRICS_SERVER_IMAGE_DIGEST "" registry.k8s.io/metrics-server/metrics-server
+  add_pin REGISTRY_IMAGE registry docker.io/library/registry
+  add_pin POSTGRES_IMAGE postgres docker.io/library/postgres
+elif [ "$mode" = one ]; then
   image_re='^[a-z][a-z0-9-]{1,40}$'
   ref_re='^(localhost:5000|ghcr\.io)/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$'
   [[ "$1" =~ $image_re ]] || refuse "$1 is not an image name (a to z, 0 to 9 and -, 2 to 41 characters)"
@@ -58,7 +104,6 @@ if [ "$mode" = one ]; then
   refs=("$2")
 else
   line_re='^ghcr\.io/hmetcalfew/drydock/[a-z][a-z0-9-]{1,40}@sha256:[a-f0-9]{64}$'
-  blank_re='^[[:space:]]*(#.*)?$'
   [ -f "$ROOT/$PUBLISHED" ] || refuse "$PUBLISHED is missing"
   n=0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -71,9 +116,83 @@ else
   done <"$ROOT/$PUBLISHED"
 fi
 
+jq="$(trusted_tool jq)"
+
+# use_grype: the verified Grype, its empty configuration and the room that its database needs.
+use_grype() {
+  local free
+  grype="$(trusted_tool grype)"
+  mkdir "$SCRATCH_HOME/tmp"
+  # Grype reads .grype.yaml of the current directory, and an ignore rule there hides findings. Every call names this
+  # empty file instead (it takes no /dev/null: the name must end in .yaml).
+  : >"$SCRATCH_HOME/grype.yaml"
+  free="$(df -Pk "$SCRATCH_HOME" | awk 'NR == 2 { print $4 }')"
+  [[ "$free" =~ ^[0-9]+$ ]] || die "cannot read the free space under $SCRATCH_HOME"
+  [ "$free" -ge "$NEEDED_KIB" ] ||
+    die "less than 8 GB free under ${TMPDIR:-/tmp}: the vulnerability database alone takes over 4 GB (set TMPDIR to a directory on a larger disk)"
+}
+
+# findings REF PLATFORM INSECURE IDS: scans one platform of REF and prints one line per finding, tagged below,
+# accepted (its id is in the JSON list IDS) or found. It fails when Grype gave no report that can be read.
+findings() {
+  GRYPE_DB_CACHE_DIR="$SCRATCH_HOME/grype-db" GRYPE_CHECK_FOR_APP_UPDATE=false \
+    GRYPE_REGISTRY_INSECURE_USE_HTTP="$3" TMPDIR="$SCRATCH_HOME/tmp" \
+    "$grype" -c "$SCRATCH_HOME/grype.yaml" "registry:$1" --platform "$2" -o json >"$SCRATCH_HOME/report.json" ||
+    return 1
+  # shellcheck disable=SC2016 # a jq program
+  "$jq" -r -s --argjson ids "$4" '
+    def shown: tostring | gsub("[^ -~]"; "?");
+    if length == 1 and (.[0] | type) == "object" and (.[0].matches | type) == "array"
+      and all(.[0].matches[]; (.vulnerability.id | type) == "string"
+        and (.vulnerability.severity | IN("Critical", "High", "Medium", "Low", "Negligible", "Unknown")))
+    then
+      [.[0].matches[]
+        | .vulnerability as $v
+        | "\($v.id | shown) \($v.severity | shown) \(.artifact.name // "?" | shown) \(.artifact.version // "?" | shown) fix:\($v.fix.state // "unknown" | shown)" as $line
+        | if $v.severity != "Critical" and $v.severity != "High" then "below \($line)"
+          elif ($ids | index($v.id)) then "accepted \($line)"
+          else "found \($line)"
+          end]
+      | unique[]
+    else error("not a report with a list of matches, each with a severity that Grype defines")
+    end
+  ' "$SCRATCH_HOME/report.json"
+}
+
+# row TEXT: one line of the platform table, printed and appended to the job summary when there is one.
+row() {
+  printf '%s\n' "$1"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$1" >>"$GITHUB_STEP_SUMMARY"
+}
+
+if [ "$mode" = platform ]; then
+  use_grype
+  row '| Platform image | Platform | Critical | High |'
+  row '|---|---|---|---|'
+  incomplete=0
+  for ref in "${refs[@]}"; do
+    for platform in linux/amd64 linux/arm64; do
+      if ! lines="$(findings "$ref" "$platform" false '[]')"; then
+        log "error: the scan of $ref ($platform) did not complete"
+        row "| $ref | $platform | not scanned | not scanned |"
+        incomplete=1
+        continue
+      fi
+      critical=0 high=0
+      while read -r _ _ severity _; do
+        case "$severity" in
+          Critical) critical=$((critical + 1)) ;;
+          High) high=$((high + 1)) ;;
+        esac
+      done <<<"$lines"
+      row "| $ref | $platform | $critical | $high |"
+    done
+  done
+  exit "$incomplete"
+fi
+
 # The accepted file is checked whole before anything is scanned, and with nothing to scan too. Each line of the
 # answer is an exit status and a problem.
-jq="$(trusted_tool jq)"
 [ -f "$ROOT/$ACCEPTED" ] || refuse "$ACCEPTED is missing"
 # shellcheck disable=SC2016 # a jq program
 problems="$("$jq" -r -s '
@@ -120,20 +239,9 @@ while IFS= read -r line; do
 done <<<"$problems"
 [ "$status" = 0 ] || exit "$status"
 
-if [ "${#refs[@]}" -eq 0 ]; then
-  printf 'no published images recorded\n'
-  exit 0
-fi
+[ "${#refs[@]}" -gt 0 ] || die "$PUBLISHED lists no image"
 
-grype="$(trusted_tool grype)"
-mkdir "$SCRATCH_HOME/tmp"
-# Grype reads .grype.yaml of the current directory, and an ignore rule there hides findings. Every call names this
-# empty file instead (it takes no /dev/null: the name must end in .yaml).
-: >"$SCRATCH_HOME/grype.yaml"
-free="$(df -Pk "$SCRATCH_HOME" | awk 'NR == 2 { print $4 }')"
-[[ "$free" =~ ^[0-9]+$ ]] || die "cannot read the free space under $SCRATCH_HOME"
-[ "$free" -ge "$NEEDED_KIB" ] ||
-  die "less than 8 GB free under ${TMPDIR:-/tmp}: the vulnerability database alone takes over 4 GB (set TMPDIR to a directory on a larger disk)"
+use_grype
 : >"$SCRATCH_HOME/matched"
 
 failed=0
@@ -149,27 +257,7 @@ scan() {
   : >"$SCRATCH_HOME/below"
   : >"$SCRATCH_HOME/accepted"
   for platform in linux/amd64 linux/arm64; do
-    # shellcheck disable=SC2016 # a jq program
-    if ! GRYPE_DB_CACHE_DIR="$SCRATCH_HOME/grype-db" GRYPE_CHECK_FOR_APP_UPDATE=false \
-      GRYPE_REGISTRY_INSECURE_USE_HTTP="$insecure" TMPDIR="$SCRATCH_HOME/tmp" \
-      "$grype" -c "$SCRATCH_HOME/grype.yaml" "registry:$ref" --platform "$platform" -o json >"$SCRATCH_HOME/report.json" ||
-      ! lines="$("$jq" -r -s --argjson ids "$ids" '
-        def shown: tostring | gsub("[^ -~]"; "?");
-        if length == 1 and (.[0] | type) == "object" and (.[0].matches | type) == "array"
-          and all(.[0].matches[]; (.vulnerability.id | type) == "string"
-            and (.vulnerability.severity | IN("Critical", "High", "Medium", "Low", "Negligible", "Unknown")))
-        then
-          [.[0].matches[]
-            | .vulnerability as $v
-            | "\($v.id | shown) \($v.severity | shown) \(.artifact.name // "?" | shown) \(.artifact.version // "?" | shown) fix:\($v.fix.state // "unknown" | shown)" as $line
-            | if $v.severity != "Critical" and $v.severity != "High" then "below \($line)"
-              elif ($ids | index($v.id)) then "accepted \($line)"
-              else "found \($line)"
-              end]
-          | unique[]
-        else error("not a report with a list of matches, each with a severity that Grype defines")
-        end
-      ' "$SCRATCH_HOME/report.json")"; then
+    if ! lines="$(findings "$ref" "$platform" "$insecure" "$ids")"; then
       log "error: the scan of $ref ($platform) did not complete"
       complete=0 incomplete=1 failed=1
       continue
