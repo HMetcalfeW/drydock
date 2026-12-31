@@ -1,8 +1,8 @@
 // Package snapshot packs a folder as a one-commit Git snapshot, scans it for secrets and sends it to
 // drydock's orchestration gateway.
 //
-// The scan has two known limits: it does not see a token in UTF-16 text, and it does not look for tokens
-// inside a file name.
+// The scan knows only some shapes and file names of secrets, so it misses things; docs/local-folders.md lists
+// its limits. internal/secretrules holds the private key rules and more of the file names.
 package snapshot
 
 import (
@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/HMetcalfeW/drydock/internal/secretrules"
 )
 
 // Hit is a secret the scan found. It never holds the value. Line 0 means the file name is the finding.
@@ -47,7 +49,9 @@ func newRule(name, expr string, has ...string) rule {
 }
 
 var contentRules = []rule{
-	newRule("private-key", `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY`, "PRIVATE KEY"),
+	// A header counts wherever it stands, in a string or a comment too. The first form needs no closing dashes.
+	newRule(secretrules.PrivateKey, `-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|`+secretrules.PrivateKeyHeader,
+		"PRIVATE KEY", "SECRET KEY BLOCK"),
 	{name: "aws-access-key-id", has: []string{"AKIA", "ASIA"}, re: regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), sample: "EXAMPLE"},
 	newRule("github-token", `gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9]{22}_`, "gh", "github_pat_"),
 	newRule("anthropic-key", `sk-ant-[A-Za-z0-9_-]{24}`, "sk-ant-"),
@@ -129,20 +133,14 @@ func nameRule(p string) string {
 		return "env-file"
 	case base == ".netrc":
 		return "netrc-file"
-	case base == ".git-credentials":
-		return "git-credentials-file"
-	case base == ".pgpass":
-		return "pgpass-file"
 	case base == ".pypirc":
 		return "pypirc-file"
-	case base == ".dockercfg":
-		return "dockercfg-file"
 	case base == "id_rsa" || base == "id_ed25519":
 		return "ssh-key-file"
 	case path.Ext(base) == ".p12" || path.Ext(base) == ".pfx":
 		return "pkcs12-file"
 	}
-	return ""
+	return secretrules.FileRule(p)
 }
 
 // compareHits is the order hits are printed in.
@@ -164,8 +162,66 @@ func (l *hitList) add(h Hit) {
 	}
 }
 
+// linesOnce lets through each line once of those that two sources name, each in rising order, however their
+// calls are interleaved. A line is held only while the other source may still name it.
+type linesOnce struct{ held [2][]int }
+
+// The two sources of private key lines.
+const (
+	plainKeys = iota
+	encodedKeys
+)
+
+// first reports whether the other source has not named line.
+func (l *linesOnce) first(source, line int) bool {
+	if _, named := slices.BinarySearch(l.held[1-source], line); named {
+		return false
+	}
+	l.held[source] = append(l.held[source], line)
+	return true
+}
+
+// passed says that source names no line before from from now on.
+func (l *linesOnce) passed(source, from int) {
+	i, _ := slices.BinarySearch(l.held[1-source], from)
+	l.held[1-source] = l.held[1-source][i:]
+}
+
+// scanBlob scans a blob with the rules, and for private keys in base64, which show no header until they are
+// decoded. It reports a rule and a line once, a line with a key of each kind too.
+func scanBlob(r io.Reader, rules []rule, report func(rule string, line int)) error {
+	var once linesOnce
+	encoded := secretrules.NewEncodedKeys(func(line int) {
+		if once.first(encodedKeys, line) {
+			report(secretrules.PrivateKey, line)
+		}
+	})
+	plain := func(name string, line int) {
+		if name != secretrules.PrivateKey || once.first(plainKeys, line) {
+			report(name, line)
+		}
+	}
+	// The encoded scanner is given what the rules are about to search, and is never a step behind them, so few
+	// lines are held.
+	err := scanWindows(io.TeeReader(r, encoded), rules, plain, func(line int) {
+		once.passed(plainKeys, line)
+		once.passed(encodedKeys, encoded.From())
+	})
+	if err != nil {
+		return err
+	}
+	encoded.Close()
+	return nil
+}
+
 // scanStream calls report once for each rule and line a match starts on, holding one window in memory.
 func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) error {
+	return scanWindows(r, rules, report, func(int) {})
+}
+
+// scanWindows is scanStream that also calls passed, after each window that more follows, with a line that no
+// later report comes before.
+func scanWindows(r io.Reader, rules []rule, report func(rule string, line int), passed func(line int)) error {
 	// The last line reported for each rule. No match holds a newline, so a rule's lines only go up from one
 	// window to the next, and nothing more is kept.
 	last := make([]int, len(rules))
@@ -209,6 +265,7 @@ func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) e
 		}
 		cut := len(data) - scanOverlap
 		line += bytes.Count(data[:cut], newline)
+		passed(line)
 		kept = copy(buf, data[cut:])
 	}
 }
@@ -295,13 +352,14 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 		if config != nil {
 			content = io.TeeReader(content, config)
 		}
-		err = scanStream(content, rules, func(name string, line int) {
+		report := func(name string, line int) {
 			for _, p := range paths[oid] {
 				if of := only[name]; of == nil || of(p) {
 					hits.add(Hit{Rule: name, Path: p, Line: line})
 				}
 			}
-		})
+		}
+		err = scanBlob(content, rules, report)
 		if err != nil || body.N != 0 {
 			return errors.Join(errors.New("git cat-file ended inside a blob"), err)
 		}

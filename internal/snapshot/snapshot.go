@@ -5,17 +5,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // DefaultMaxMiB is the most the files of a snapshot may hold when the caller names no limit.
 const DefaultMaxMiB = 1024
+
+const (
+	// parentPrefix and the user ID name the directory, in the temporary directory, that every run's copy is made
+	// in. Nothing else of the temporary directory is listed or removed.
+	parentPrefix = "drydock-snapshot."
+	// tmpPrefix starts the name of the private temporary directory of each run; os.MkdirTemp ends it with digits.
+	tmpPrefix = "drydock-snapshot-"
+	// staleAge is how long such a directory has not changed before sweep takes it for one that a killed run
+	// may have left behind. hack/lib.sh uses the same age for its own.
+	staleAge = time.Hour
+)
 
 // takeTimeout bounds the time Take spends on a folder.
 var takeTimeout = 10 * time.Minute
@@ -42,11 +55,13 @@ type Snapshot struct {
 	outer    string // the nearest directory above the folder that holds a .git, or ""
 
 	root, tmp string
+	lock      *os.File // tmp, open and locked until Close; nil where it could not be locked
 	git       *git
 	listing
 }
 
-// Take packs the folder as one parentless commit and scans what went in.
+// Take packs the folder as one parentless commit and scans what went in. It first removes the copies that
+// killed runs left behind.
 func Take(ctx context.Context, folder string, o Options) (*Snapshot, error) {
 	bounded, cancel := context.WithTimeout(ctx, takeTimeout)
 	defer cancel()
@@ -70,24 +85,16 @@ func build(ctx context.Context, folder string, o Options) (_ *Snapshot, err erro
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := os.MkdirTemp("", "drydock-snapshot-")
+	tmp, err := makeCopyDir(root)
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{root: root, tmp: tmp, outer: enclosing(root)}
+	s := &Snapshot{root: root, tmp: tmp, lock: hold(tmp), outer: enclosing(root)}
 	defer func() {
 		if err != nil {
 			_ = s.Close()
 		}
 	}()
-	info, err := os.Stat(root)
-	if err != nil {
-		return nil, err
-	}
-	// The files themselves are compared: a filesystem that folds case gives one directory many names.
-	if holds(info, tmp) {
-		return nil, refuse("the temporary directory is inside the folder; set TMPDIR to a directory outside it")
-	}
 	if s.git, err = findGit(ctx, tmp, root); err != nil {
 		return nil, err
 	}
@@ -187,8 +194,155 @@ func fits(files []entry, counts func(entry) bool, maxMiB int) error {
 	return nil
 }
 
-// Close removes the temporary repository and the pack.
-func (s *Snapshot) Close() error { return os.RemoveAll(s.tmp) }
+// Close removes the temporary repository and the pack, and then releases the lock on their directory.
+func (s *Snapshot) Close() error {
+	err := os.RemoveAll(s.tmp)
+	if s.lock != nil {
+		_ = s.lock.Close()
+	}
+	return err
+}
+
+// makeCopyDir makes the private directory of one run that packs root, after removing what killed runs left
+// behind. Neither root nor anything above it is removed.
+func makeCopyDir(root string) (string, error) {
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	tmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", err
+	}
+	// Before anything is made there. The files themselves are compared: a filesystem that folds case gives one
+	// directory many names.
+	if holds(info, tmp) {
+		return "", refuse("the temporary directory is inside the folder; set TMPDIR to a directory outside it")
+	}
+	uid := os.Geteuid()
+	parent := filepath.Join(tmp, parentPrefix+strconv.Itoa(uid))
+	made, err := privateDir(parent, uid)
+	if err != nil {
+		return "", err
+	}
+	if holds(made, root) {
+		return "", refuse("refusing to pack %s: it is in %s, where drydock-snapshot keeps its copies; move it elsewhere", quote(root), quote(parent))
+	}
+	sweep(parent, made, time.Now().Add(-staleAge), uid)
+	return os.MkdirTemp(parent, tmpPrefix)
+}
+
+// privateDir makes the directory dir, or takes the one that is there, and returns what it is. It is used only
+// when it is a directory, not a link, that uid owns and that nobody else can write to; anything else is left
+// as it is.
+func privateDir(dir string, uid int) (os.FileInfo, error) {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || int(stat.Uid) != uid || info.Mode().Perm()&0o022 != 0 {
+		return nil, refuse("%s must be a directory, not a link, that you own and that only you can write to; remove it, or set TMPDIR to another directory", quote(dir))
+	}
+	return info, nil
+}
+
+// hold locks a run's own directory, so that no sweep takes it however long the run goes on. Where the lock
+// cannot be taken it returns nil and the run goes on. A file system without flock, as some network ones are,
+// gives a sweep no lock either, so nothing is removed there. Should only this one lock fail, the run still has
+// the hour that a sweep waits.
+func hold(tmp string) *os.File {
+	dir, err := os.Open(tmp) //nolint:gosec // the run's own temporary directory
+	if err != nil {
+		return nil
+	}
+	if lock(dir) != nil {
+		_ = dir.Close()
+		return nil
+	}
+	return dir
+}
+
+// lock takes an exclusive advisory lock on an open directory, without waiting for it. The kernel releases it
+// when the directory is closed and when the process ends, however it ends. The os package opens files
+// close-on-exec, so no git that a run starts keeps the lock.
+func lock(dir *os.File) error {
+	return syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+// sweep removes each direct child of dir that is named as a run names its own, is a directory and not a link,
+// belongs to uid, last changed before the given time and is not locked. It does nothing unless dir is still the
+// directory that was checked. Nothing of it fails or is printed.
+func sweep(dir string, checked os.FileInfo, before time.Time, uid int) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	// The path may lead somewhere else by now, as through a link put in its place.
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(checked, opened) {
+		return
+	}
+	for _, name := range names(root) {
+		if !ownName(name) {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if err != nil || !info.IsDir() || !info.ModTime().Before(before) {
+			continue
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) == uid {
+			removeChecked(root, name, info)
+		}
+	}
+}
+
+// ownName reports whether name is one that a run gives its directory: tmpPrefix and digits.
+func ownName(name string) bool {
+	digits, ok := strings.CutPrefix(name, tmpPrefix)
+	return ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+}
+
+// removeChecked removes the directory name of root if it is still the one that was checked and no run holds it.
+func removeChecked(root *os.Root, name string, checked os.FileInfo) {
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	// The name may hold something else by now. Only what was checked is emptied, through its own handle.
+	if opened, err := dir.Stat("."); err != nil || !os.SameFile(checked, opened) {
+		return
+	}
+	// Held until the directory is gone. One that cannot be locked is in use, or cannot be told from one that is.
+	held, err := dir.Open(".")
+	if err != nil {
+		return
+	}
+	defer func() { _ = held.Close() }()
+	if lock(held) != nil {
+		return
+	}
+	for _, entry := range names(dir) {
+		_ = dir.RemoveAll(entry)
+	}
+	// Remove takes a directory only when it is empty.
+	_ = root.Remove(name)
+}
+
+// names lists the top of root: what could be read of it, or nothing.
+func names(root *os.Root) []string {
+	f, err := root.Open(".")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	found, _ := f.Readdirnames(-1)
+	return found
+}
 
 // resolveFolder returns the physical path of a folder that may be packed.
 func resolveFolder(folder string) (string, error) {
