@@ -99,14 +99,12 @@ func TestInstallGateway(t *testing.T) {
 	wantCRDsHelm := strings.Join([]string{
 		"helm", "upgrade", "--install", "agentgateway-crds",
 		"oci://cr.agentgateway.dev/charts/agentgateway-crds@" + crdsDigest,
-		"--version", "v" + ver,
 		"--namespace", "agentgateway-system", "--create-namespace",
 		"--wait", "--timeout", "5m",
 	}, "\t")
 	wantAgentgatewayHelm := strings.Join([]string{
 		"helm", "upgrade", "--install", "agentgateway",
 		"oci://cr.agentgateway.dev/charts/agentgateway@" + chartDigest,
-		"--version", "v" + ver,
 		"--namespace", "agentgateway-system", "--create-namespace",
 		"--set", "resources.requests.cpu=25m",
 		"--set-string", "controller.image.tag=v" + ver + "@" + ctrlDigest,

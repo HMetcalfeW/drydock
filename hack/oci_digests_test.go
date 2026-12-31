@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -185,6 +186,11 @@ func assertLocalCharts(t *testing.T, f *fixture, call, chartDir string) {
 		if key == "defaultModelProvider" {
 			continue
 		}
+		if key == "bundledPostgresImage" {
+			want := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))["POSTGRES_IMAGE"]
+			assert.JSONEq(t, `"`+want+`"`, string(value), "%s: the config keeps the PostgreSQL image", call)
+			continue
+		}
 		var s installedSection
 		require.NoError(t, json.Unmarshal(value, &s), key)
 		switch key {
@@ -252,6 +258,60 @@ func wantPulls(t *testing.T, f *fixture, repos map[string]string) map[string]str
 		want[chart] = repo + "/" + chart + "@" + digest + " " + version
 	}
 	return want
+}
+
+// digestInstalls returns the lines of a shell script, continuations joined, that give helm template, upgrade
+// or install a reference by digest.
+func digestInstalls(script string) []string {
+	command := regexp.MustCompile(`(\bhelm|\$HELM"?)\s+(template|upgrade|install)\s.*@\$\{?\w*(digest|DIGEST)`)
+	var lines []string
+	for _, line := range strings.Split(strings.ReplaceAll(script, "\\\n", " "), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") && command.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestHelmDigestCallsTakeNoVersion: Helm 4.3.3 refuses a chart named by digest together with --version
+// (https://github.com/helm/helm/issues/33052). `helm pull` is not affected.
+func TestHelmDigestCallsTakeNoVersion(t *testing.T) {
+	t.Parallel()
+	version := regexp.MustCompile(`\s--version\b`)
+	for _, tc := range []struct {
+		name        string
+		script      string
+		wantInstall bool
+		wantVersion bool
+	}{
+		{name: "template without", script: `x="$(helm template a "$CHART@$digest" --show-only b)"`, wantInstall: true},
+		{name: "template with", script: `helm template a "oci://r/a@$a_digest" --version "$V"`, wantInstall: true, wantVersion: true},
+		{name: "upgrade with, continued", script: "\"$HELM\" upgrade --install a \"$repo/a@${digest}\" \\\n  --version v1", wantInstall: true, wantVersion: true},
+		{name: "install with", script: `helm install a "oci://r/a@$DIGEST" --version 1`, wantInstall: true, wantVersion: true},
+		{name: "pull", script: `"$HELM" pull "$repo/a@$digest" --version 1`},
+		{name: "a local chart", script: `helm upgrade a ./chart --version 1`},
+		{name: "a comment", script: `# helm template a "oci://r/a@$digest" --version 1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines := digestInstalls(tc.script)
+			require.Equal(t, tc.wantInstall, len(lines) == 1, lines)
+			assert.Equal(t, tc.wantVersion, version.MatchString(strings.Join(lines, "\n")))
+		})
+	}
+	t.Run("the scripts", func(t *testing.T) {
+		t.Parallel()
+		scripts, err := filepath.Glob(filepath.Join(repoRoot(t), "hack", "*.sh"))
+		require.NoError(t, err)
+		found := 0
+		for _, script := range scripts {
+			for _, line := range digestInstalls(readFileString(t, script)) {
+				found++
+				assert.NotRegexp(t, version, line, filepath.Base(script))
+			}
+		}
+		assert.GreaterOrEqual(t, found, 4, "the check still sees the calls of install-gateway.sh, crd-schemas.sh and check-images.sh")
+	})
 }
 
 func TestOCIDigest(t *testing.T) {
