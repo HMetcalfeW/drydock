@@ -4,7 +4,8 @@
 # Linux node readiness and architecture, required core API groups, and reports the status of
 # drydock's namespaces, where the release has a snapshot store whether cluster DNS has the store's line, the
 # default StorageClass, the network policy setting and the labelled worker nodes,
-# without mutating the cluster or printing credentials.
+# without mutating the cluster or printing credentials. Off kind it also reports a server that passes the
+# minimum and is below KUBERNETES_PATCHED_VERSION.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -145,7 +146,7 @@ printf '%s\n' "$nodes_json" >"$nodes_file"
 printf '%s\n' "$apis_json" >"$apis_file"
 printf '%s\n' "$ns_json" >"$ns_file"
 
-/usr/bin/python3 -I -B - "${DRYDOCK_PLATFORM:-kind}" "$KUBECONFIG" "$KUBERNETES_VERSION" \
+/usr/bin/python3 -I -B - "${DRYDOCK_PLATFORM:-kind}" "$KUBECONFIG" "$KUBERNETES_VERSION" "$KUBERNETES_PATCHED_VERSION" \
   "$ver_file" "$nodes_file" "$apis_file" "$ns_file" <<'PY'
 import json
 import re
@@ -192,7 +193,7 @@ def load_json(path, label):
         fail(f"invalid {label} JSON: {exc}")
 
 
-platform_name, kc_path, min_k8s, ver_path, nodes_path, apis_path, ns_path = sys.argv[1:8]
+platform_name, kc_path, min_k8s, patched_k8s, ver_path, nodes_path, apis_path, ns_path = sys.argv[1:9]
 server_display = extract_server_display(kc_path)
 
 ver_doc = load_json(ver_path, "server version")
@@ -202,6 +203,7 @@ if not isinstance(sv, dict):
 git_ver = sv.get("gitVersion", "")
 got_ver = parse_semver(git_ver, "serverVersion.gitVersion")
 want_ver = parse_semver(min_k8s, "KUBERNETES_VERSION")
+patched_ver = parse_semver(patched_k8s, "KUBERNETES_PATCHED_VERSION")
 if got_ver < want_ver:
     fail(f"Kubernetes server version {git_ver} is older than required minimum v{min_k8s}")
 
@@ -267,6 +269,12 @@ print(f"platform: {platform_name}")
 print(f"server: {server_display}")
 print("readyz: ok")
 print(f"kubernetes: {git_ver} (min v{min_k8s})")
+# A report, never a failure: a managed platform may not offer the patched release yet. kind runs the tracked node image.
+if platform_name != "kind" and got_ver < patched_ver:
+    print(
+        f"kubernetes patches: {git_ver} is below the patched release v{patched_k8s}; "
+        "move to a platform version that includes the fixes when one is available"
+    )
 print(f"nodes: {ready_count}/{len(items)} ready ({', '.join(arches)})")
 print(f"namespaces: {ns_summary}")
 PY

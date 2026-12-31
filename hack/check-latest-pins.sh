@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Fails when KAGENT_VERSION, SUBSTRATE_VERSION, AGENTGATEWAY_VERSION or GATEWAY_API_VERSION in
-# install/versions.env is behind the latest stable release of its upstream project. Run by the scheduled
-# nightly (make check-latest-pins), never by a pull request or a push: the answer changes when upstream
-# releases, not when a commit does. Anyone can run it by hand.
+# Fails when a pin of install/versions.env that PINS below lists is behind the latest stable release of its
+# upstream project. Run by the scheduled nightly (make check-latest-pins), never by a pull request or a push:
+# the answer changes when upstream releases, not when a commit does. Anyone can run it by hand.
 #
 # The latest stable release is the highest tag of the form vX.Y.Z that `git ls-remote --tags` lists for the
 # project's public repository, compared number by number. That needs no GitHub token and uses no API, so
 # there is no rate limit and this script holds no credential. A prerelease (v1.1.0-rc.1) and a tag of any
-# other shape (conformance/v1.7.0, monthly-2025.01) are not a release. Git runs under `env -i`, so the only
+# other shape (conformance/v1.7.0, monthly-2025.01) are not a release. A pin marked `minor` is compared with the
+# highest such tag of its own major.minor, so a newer minor does not make it behind. Git runs under `env -i`, so the only
 # thing it takes from the caller's environment is PATH (which lib.sh starts with .bin, as in every script
 # here: git is found there first). It reads no user or system configuration, starts outside every repository
 # (so no .git/config of the working directory applies) and runs under a watchdog. The pins are read from
@@ -16,11 +16,11 @@
 # Exit status:
 #   0  every pin is at or ahead of the latest stable release
 #   1  a pin is behind
-#   2  a pin could not be checked (the remote did not answer in time, listed no stable release, or the pin is
-#      missing from versions.env or is not a release version) and none is behind; this is never reported as
-#      up to date
-#   3  the script could not start: a bad DRYDOCK_PIN_FETCH_TIMEOUT, a versions.env line lib.sh refuses, or no
-#      temporary directory
+#   2  a pin could not be checked (the remote did not answer in time, listed no stable release it can be
+#      compared with, or the pin is missing from versions.env or is not a release version) and none is behind;
+#      this is never reported as up to date
+#   3  the script could not start: a bad DRYDOCK_PIN_FETCH_TIMEOUT, a versions.env line lib.sh refuses, a
+#      line of PINS with a third column that is not `minor`, or no temporary directory
 # SIGINT or SIGTERM ends it with 130 or 143 after killing the fetch in progress.
 # STARTED turns on once the checks begin; until then any failing exit, including lib.sh's own, becomes 3.
 STARTED=0
@@ -41,11 +41,18 @@ trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; rm -rf "
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-# One pin per line: its name in install/versions.env, and the GitHub repository whose releases it follows.
+# One pin per line: its name in install/versions.env, the GitHub repository whose releases it follows and,
+# optionally, `minor`: compare only with the releases of the pin's own major.minor.
 PINS="KAGENT_VERSION kagent-dev/kagent
 SUBSTRATE_VERSION kagent-dev/substrate
 AGENTGATEWAY_VERSION agentgateway/agentgateway
-GATEWAY_API_VERSION kubernetes-sigs/gateway-api"
+GATEWAY_API_VERSION kubernetes-sigs/gateway-api
+HELM_VERSION helm/helm
+KIND_VERSION kubernetes-sigs/kind
+OPENTOFU_VERSION opentofu/opentofu
+METRICS_SERVER_VERSION kubernetes-sigs/metrics-server
+GRYPE_VERSION anchore/grype
+KUBECTL_VERSION kubernetes/kubernetes minor"
 
 # X.Y.Z with no leading zeros and at most nine digits a field, so bash arithmetic never overflows.
 SEMVER_RE='^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
@@ -113,10 +120,14 @@ pin_from_file() {
   printf '%s\n' "$value"
 }
 
-# latest_stable: reads ls-remote output and prints the highest vX.Y.Z tag without its v, or nothing.
+# latest_stable [X.Y]: reads ls-remote output and prints the highest vX.Y.Z tag without its v, or nothing.
+# With X.Y, only the tags of that major.minor count.
 latest_stable() {
   local stable
   stable="$(sed -n -E 's#^[^[:space:]]+[[:space:]]+refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | grep -E "$SEMVER_RE" || true)"
+  if [ -n "${1:-}" ]; then
+    stable="$(printf '%s\n' "$stable" | sed -n "/^${1%.*}\\.${1#*.}\\./p")"
+  fi
   [ -n "$stable" ] || return 0
   printf '%s\n' "$stable" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
 }
@@ -137,12 +148,17 @@ version_lt() {
   return 1
 }
 
+# A PINS line that asks for anything else is a mistake in this script, found before the first lookup.
+while read -r name repo scope; do
+  [ -z "$scope" ] || [ "$scope" = minor ] || die "PINS gives $name the third column '$scope'; only 'minor' is known"
+done <<<"$PINS"
+
 behind=0
 unchecked=0
 total=0
 STARTED=1
 
-while read -r name repo; do
+while read -r name repo scope; do
   [ -n "$name" ] || continue
   total=$((total + 1))
 
@@ -163,21 +179,27 @@ while read -r name repo; do
     continue
   fi
 
+  # For a `minor` pin, series is its major.minor, within names it in a message and shape is the tag looked for.
+  series="" within="" shape="vX.Y.Z"
+  if [ "$scope" = minor ]; then
+    series="${pinned%.*}" within=" in ${pinned%.*}" shape="v${pinned%.*}.Z"
+  fi
+
   tags="$(cat "$SCRATCH/out")"
-  latest="$(printf '%s\n' "$tags" | latest_stable)"
+  latest="$(printf '%s\n' "$tags" | latest_stable "$series")"
   if [ -z "$latest" ]; then
-    log "could not check $name: https://github.com/$repo lists no stable release tag vX.Y.Z"
+    log "could not check $name: https://github.com/$repo lists no stable release tag $shape"
     unchecked=$((unchecked + 1))
     continue
   fi
 
   if version_lt "$pinned" "$latest"; then
-    log "behind: $name is $pinned, the latest stable release of $repo is $latest: https://github.com/$repo/releases/tag/v$latest"
+    log "behind: $name is $pinned, the latest stable release of $repo$within is $latest: https://github.com/$repo/releases/tag/v$latest"
     behind=$((behind + 1))
   elif [ "$pinned" = "$latest" ]; then
-    log "$name $pinned is the latest stable release of $repo"
+    log "$name $pinned is the latest stable release of $repo$within"
   else
-    log "$name $pinned is ahead of the latest stable release $latest of $repo"
+    log "$name $pinned is ahead of the latest stable release $latest of $repo$within"
   fi
 done <<<"$PINS"
 

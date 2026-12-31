@@ -300,7 +300,7 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 	hack/check-images.sh
 	hack/tools.sh --verify-binaries
 
-check-latest-pins: ## Fail when KAGENT_VERSION, SUBSTRATE_VERSION, AGENTGATEWAY_VERSION or GATEWAY_API_VERSION is behind the latest stable upstream release (needs network; the nightly runs it, and so can you)
+check-latest-pins: ## Fail when a watched pin of install/versions.env is behind its latest stable upstream release (needs network; the nightly runs it, and so can you)
 	hack/check-latest-pins.sh
 
 scan-published: ## Fail when a published image has a Critical or High finding that is not accepted, or an acceptance has expired (needs network and 8 GB free; the nightly runs it, and so can you)

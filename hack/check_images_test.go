@@ -2,7 +2,6 @@ package hack_test
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -88,12 +87,11 @@ func TestCheckImages(t *testing.T) {
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
 			if tc.wantCode == 0 {
-				calls := strings.Join(f.callsTo(t, "helm"), "\n")
-				assert.Contains(t, calls, "--version\t"+kagentVersion, "the pinned KAGENT_VERSION selects the chart")
 				digest := ociRecord(t, f.recordPath())["ghcr.io/kagent-dev/kagent/helm/kagent:"+kagentVersion]
 				require.NotEmpty(t, digest)
-				assert.Contains(t, calls, "/helm/kagent@"+digest+"\t", "the chart is read by its recorded digest")
-				assert.Contains(t, calls, "templates/controller-configmap.yaml")
+				assert.Equal(t, []string{"helm\ttemplate\tkagent\toci://ghcr.io/kagent-dev/kagent/helm/kagent@" + digest +
+					"\t--show-only\ttemplates/controller-configmap.yaml"}, f.callsTo(t, "helm"),
+					"the chart is read by the digest recorded for KAGENT_VERSION, with no --version")
 			}
 		})
 	}
