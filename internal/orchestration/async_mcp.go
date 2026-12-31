@@ -1160,11 +1160,15 @@ type workspaceTarget struct {
 	snapshot *snapshotSize
 }
 
-func newWorkspaceTarget(in workspaceInput, def Definition, agent, template string) *workspaceTarget {
+func (h *filter) newWorkspaceTarget(in workspaceInput, def Definition, agent, template string) *workspaceTarget {
 	scope := workspaceScope(in, def)
-	// Only a chosen level is bound, so a receipt without one keeps the binding it always had.
+	// Only a chosen level and the build Harness are bound, so a receipt with neither keeps the binding it
+	// always had. The run's name has the Harness too: a receipt that outlived a switch would name another run.
 	if template != agent {
 		scope += "\x00" + template
+	}
+	if h.runs.build[template] {
+		scope += "\x00" + buildHarness
 	}
 	return &workspaceTarget{in: in, scope: scope, template: template}
 }
@@ -1254,7 +1258,7 @@ func (h *filter) workspaceFor(agent agentRef, in *workspaceInput, effort string)
 	if err := h.runs.validate(*in); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
-	return newWorkspaceTarget(*in, def, agent.Name, template), nil
+	return h.newWorkspaceTarget(*in, def, agent.Name, template), nil
 }
 
 // workspacesToFind are the targets a find_invocation receipt may name: the agent's own template and, with an
@@ -1272,9 +1276,9 @@ func (h *filter) workspacesToFind(agent agentRef, in *workspaceInput, effort str
 	if err := h.runs.validate(*in); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
-	targets := []*workspaceTarget{newWorkspaceTarget(*in, def, agent.Name, agent.Name)}
+	targets := []*workspaceTarget{h.newWorkspaceTarget(*in, def, agent.Name, agent.Name)}
 	if effort != "" {
-		targets = append(targets, newWorkspaceTarget(*in, def, agent.Name, agent.Name+"."+effort))
+		targets = append(targets, h.newWorkspaceTarget(*in, def, agent.Name, agent.Name+"."+effort))
 	}
 	return targets, nil
 }
@@ -1305,7 +1309,7 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 		if failure != nil {
 			return nil, "", nil, failureResult(failure)
 		}
-		target := newWorkspaceTarget(ws, def, agent.Name, template)
+		target := h.newWorkspaceTarget(ws, def, agent.Name, template)
 		target.snapshot = size
 		return target, "verified", nil, nil
 	}
@@ -1321,7 +1325,7 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	} else if commitCheck, failed = h.checkCommit(ctx, ws); failed != nil {
 		return nil, "", nil, failed
 	}
-	return newWorkspaceTarget(ws, def, agent.Name, template), commitCheck, resolved, nil
+	return h.newWorkspaceTarget(ws, def, agent.Name, template), commitCheck, resolved, nil
 }
 
 // checkCommit asks GitHub whether the commit is served, for prepare_invoke's commit_check.

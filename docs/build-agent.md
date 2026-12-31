@@ -132,8 +132,7 @@ agents:
 - Start from the prompt in `charts/drydock/personas/build.yaml`. There is a patch only if the agent runs
   `drydock-patch`, and the prompt is what asks for that.
 - **Give a build agent a name of its own. Do not switch an existing agent to `harness: build`.** You can lose
-  track of the runs that it started before, and an old receipt can start a second run
-  ([Earlier runs after a switch](#earlier-runs-after-a-switch)).
+  track of the runs that it started before ([Earlier runs after a switch](#earlier-runs-after-a-switch)).
 
 ## Run one
 
@@ -366,7 +365,8 @@ in the release becomes a build agent, or stops being one, this can happen to the
 - `list_sessions` no longer lists them for the agent.
 - A new message in the session of one is refused with `permission_denied`, and nothing is sent.
 - `find_invocation` answers `outcome_unknown`, although the run exists.
-- An old receipt starts a second run instead of returning the first. Look in `list_runs` before you send one again.
+- A receipt from before the switch is refused by `invoke_agent` with `invalid_argument`, whether or not it was sent
+  before. Look in `list_runs` before you prepare the same request again: a new receipt starts a second run.
 
 Until the session of a run expires, `list_tasks` and `get_task` with its `session_id` still read its results.
 [`list_runs`](orchestrator.md#list-your-runs) still lists it among your newest runs, perhaps under its `dd-run-`

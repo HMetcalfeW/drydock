@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -473,6 +474,61 @@ func TestFindInvocationAfterBuildSwitch(t *testing.T) {
 			require.False(t, res.IsError, "%s", toolText(res))
 			assert.Equal(t, "task-1", decodeStructured[asyncTaskResult](t, res).TaskID)
 		})
+	}
+}
+
+// A receipt is bound to the build Harness, so one made before the agent's switch starts nothing on the other
+// Harness, sent before or not. A receipt with no build Harness keeps the binding it always had.
+func TestReceiptAfterBuildSwitch(t *testing.T) {
+	t.Parallel()
+	building := map[string]bool{"build": true}
+	for _, tc := range []struct {
+		name, agent, bound string          // bound is what the receipt has beside workspaceScope
+		before, after      map[string]bool // the build agents at the prepare and afterwards
+		sends              bool
+	}{
+		{"an agent starts to build", "sample", "", building, map[string]bool{"build": true, "sample": true}, false},
+		{"a build agent stops building", "build", "\x00" + buildHarness, building, nil, false},
+		{"a build agent that still is one", "build", "\x00" + buildHarness, building, building, true},
+		{"an ordinary agent beside a change to another", "sample", "", building, nil, true},
+	} {
+		for _, sent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, sent before: %t", tc.name, sent), func(t *testing.T) {
+				t.Parallel()
+				e := newWSEnv(t, buildAgents)
+				e.edge.buildAgents, e.edge.runs.build = tc.before, tc.before
+				s := e.session(testTokenA)
+				res := e.call(s, "prepare_invoke", map[string]any{"agent": agentArg(tc.agent), "message": wsMessage, "workspace": wsArg()})
+				require.False(t, res.IsError, "%s", toolText(res))
+				prep := decodeStructured[prepareInvokeOutput](t, res)
+				epoch, nonce, bind16, _, ok := parseAsyncMessageIDWithTime(prep.MessageID, wsNow)
+				require.True(t, ok)
+				scope := workspaceScope(workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, e.edge.definitions[tc.agent]) + tc.bound
+				assert.True(t, validateAsyncBinding(epoch, nonce, bind16, prep.PrincipalFingerprint, prep.Agent, scope, prep.ContentSHA256))
+
+				args := invokeArgs(prep, wsArg())
+				args["agent"] = agentArg(tc.agent)
+				var want []string
+				if sent {
+					res = e.call(s, "invoke_agent", args)
+					require.False(t, res.IsError, "%s", toolText(res))
+					want = append(want, agentPathPrefix+prep.RunAgent)
+				}
+				writes := e.writes()
+				e.edge.buildAgents, e.edge.runs.build = tc.after, tc.after
+
+				res = e.call(s, "invoke_agent", args)
+				if tc.sends {
+					require.False(t, res.IsError, "%s", toolText(res))
+					want = append(want, agentPathPrefix+prep.RunAgent)
+				} else {
+					assertFailure(t, res, "invalid_argument")
+					assert.Equal(t, writes, e.writes(), "nothing may be created, probed or deleted")
+				}
+				_, paths := e.sent()
+				assert.Equal(t, want, paths)
+			})
+		}
 	}
 }
 
