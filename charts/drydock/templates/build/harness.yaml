@@ -1,0 +1,53 @@
+{{- if .Values.build.enabled }}
+# The only Harness of the release with a shell. The admission policy drydock-per-request-agents admits it
+# only with the template of an agent declared with harness: build (templates/security/admission.yaml), and the
+# release creates no Agent on it. The image is digest-pinned: kagent rejects an unpinned one.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: drydock-build
+  namespace: kagent
+spec:
+  claude: {}
+  workload:
+    image: {{ .Values.build.image | quote }}
+  resources:
+    memory: {{ printf "%dMi" (int64 .Values.build.memoryMiB) | quote }}
+    cpu: {{ printf "%dm" (int64 .Values.build.cpuMillicores) | quote }}
+  # No credential and no placeholder for one. The image holds no dependencies, so the Go variables point at
+  # the public proxy and checksum database, which egressOrigins must still list to be reached.
+  env:
+    - name: GOTOOLCHAIN
+      value: local
+    # The pipe makes Go try the module's own host after any error from the proxy, not only 404 and 410. The
+    # proxy redirects some module zips to storage.googleapis.com, which is not on the default list. The cost: Go
+    # also tries the module's own host when the proxy blocks a module as malicious.
+    - name: GOPROXY
+      value: "https://proxy.golang.org|direct"
+    - name: GOSUMDB
+      value: sum.golang.org
+    - name: CGO_ENABLED
+      value: "0"
+    - name: GOPATH
+      value: /data/go
+    - name: GOCACHE
+      value: /data/go-cache
+    - name: GOMODCACHE
+      value: /data/go/pkg/mod
+    # /data is on the node's disk, /tmp is memory of the sandbox.
+    - name: GOTMPDIR
+      value: /data
+    - name: DRYDOCK_MAX_PATCH_KIB
+      value: {{ printf "%d" (int64 .Values.build.maxPatchKiB) | quote }}
+    - name: BASH_MAX_OUTPUT_LENGTH
+      value: "150000"
+    - name: BASH_DEFAULT_TIMEOUT_MS
+      value: {{ printf "%d" (mul .Values.build.commandMinutes 60000) | quote }}
+    - name: BASH_MAX_TIMEOUT_MS
+      value: {{ printf "%d" (mul .Values.build.commandMinutes 60000) | quote }}
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/
+{{- end }}

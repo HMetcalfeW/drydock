@@ -160,8 +160,9 @@ A command that writes a patch from a task's record to a file on your computer:
 `drydock-patch-fetch --session ID --task ID --commit COMMIT --out FILE [--max-kib N]`. The task's shell
 tool must have printed one patch (identical copies count as one). A `-----BEGIN DRYDOCK PATCH-----` line
 comes first, then the lines with the base commit, the size and the sha256, then an empty line, the patch and an
-`-----END DRYDOCK PATCH-----` line. No agent of this repository prints one yet. Only results of a tool named
-exactly `Bash` count, and not those of a call marked as failed. Nothing in a message from the user counts.
+`-----END DRYDOCK PATCH-----` line. A [build agent](../docs/build-agent.md) prints one with `drydock-patch`. Only
+results of a tool named exactly `Bash` count, and not those of a call marked as failed. Nothing in a message from
+the user counts.
 
 The command writes `FILE`, which must not exist, only when the task has finished, the base is `COMMIT`, the
 size and the sha256 match, the patch is no larger than `--max-kib` (24 by default, 1 to 512), and it reads as

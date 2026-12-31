@@ -154,6 +154,18 @@ spec:
             - name: DRYDOCK_WORKSPACE_AGENTS
               value: {{ toJson $workspace | quote }}
 {{- end }}
+{{- /* The ones among them that run on the build Harness (agents.<name>.harness: build). With none it is absent. */}}
+{{- $builders := include "drydock.buildAgents" . | fromJsonArray }}
+{{- $build := list }}
+{{- range $workspace }}
+{{- if has . $builders }}
+{{- $build = append $build . }}
+{{- end }}
+{{- end }}
+{{- if $build }}
+            - name: DRYDOCK_BUILD_AGENTS
+              value: {{ toJson $build | quote }}
+{{- end }}
 {{- /* The listed private repositories, the same object as the per-request policy's privateRepos variable. With none it is absent. */}}
 {{- if $config.privateRepositories }}
             - name: DRYDOCK_PRIVATE_REPOSITORIES

@@ -2,7 +2,15 @@
 The ModelConfigs point here. agentgateway names the data-plane Service after the Gateway.
 */}}
 {{- define "drydock.gatewayURL" -}}
-http://inference-gateway.{{ .Release.Namespace }}.svc.cluster.local:8080/v1
+{{ include "drydock.gatewayOrigin" . }}/v1
+{{- end }}
+
+{{/*
+The inference gateway with no path. A build agent's ModelConfig names it: its Claude Code adds /v1/messages
+itself, and the origin is the audience of the identity token it sends.
+*/}}
+{{- define "drydock.gatewayOrigin" -}}
+http://inference-gateway.{{ .Release.Namespace }}.svc.cluster.local:8080
 {{- end }}
 
 {{/*
@@ -217,6 +225,20 @@ its own, and "<agent>.<level>" for each level of its allowedEfforts. "[]" when t
 {{- end }}
 
 {{/*
+JSON list of the agents declared with harness: build, sorted. Each has one AgentTemplate, of its own name,
+because a build agent takes no reasoning level. "[]" when there is none.
+*/}}
+{{- define "drydock.buildAgents" -}}
+{{- $names := list -}}
+{{- range $name, $agent := .Values.agents -}}
+{{- if and (kindIs "map" $agent) (eq (toString $agent.harness) "build") -}}
+{{- $names = append $names $name -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $names -}}
+{{- end }}
+
+{{/*
 JSON list of the agents a caller may invoke through the orchestration gateway: the names of
 orchestration.allowedAgents in the order written, then every agent the values declare that the list does not
 hold, sorted (range visits the keys of a map in order). An agent set to null is removed and counts for
@@ -262,6 +284,12 @@ inference/gateway.yaml, which always renders.
 {{- $image := toString (default "" .Values.subscription.image) -}}
 {{- if not (regexMatch "^[^\\s@]+@sha256:[a-f0-9]{64}$" $image) -}}
 {{- fail (printf "subscription.image: %q must be a reference pinned by sha256 digest" $image) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.build.enabled -}}
+{{- $image := toString (default "" .Values.build.image) -}}
+{{- if not (regexMatch "^[^\\s@]+@sha256:[a-f0-9]{64}$" $image) -}}
+{{- fail (printf "build.image: %q must be a reference pinned by sha256 digest" $image) -}}
 {{- end -}}
 {{- end -}}
 {{- /* The schema's image rule for the mock again, only while the mock is served. */ -}}
@@ -374,6 +402,9 @@ refused whatever the other providers are, because switching a selection never de
 {{- /* A model set to null is removed: Helm keeps a null for a key the chart does not default, so every loop over models skips it. */ -}}
 {{- range $name, $model := .Values.models -}}
 {{- if not (kindIs "invalid" $model) -}}
+{{- if hasSuffix ".build" $name -}}
+{{- fail (printf "models.%s: the name is reserved for a build agent's ModelConfig" $name) -}}
+{{- end -}}
 {{- if not (hasKey $.Values.providers $model.provider) -}}
 {{- fail (printf "models.%s.provider: %q is not declared under providers" $name $model.provider) -}}
 {{- end -}}
@@ -510,6 +541,22 @@ refused whatever the other providers are, because switching a selection never de
 {{- $_ := include "drydock.renderOutputSchema" (dict "name" $name "raw" $agent.outputSchemaJSON) -}}
 {{- end -}}
 {{- include "drydock.validateOutputSchemaStrict" (dict "name" $name "agent" $agent) -}}
+{{- if and (kindIs "map" $agent) (eq (toString $agent.harness) "build") -}}
+{{- if not $.Values.build.enabled -}}
+{{- fail (printf "agents.%s.harness: build needs build.enabled: true" $name) -}}
+{{- end -}}
+{{- /* A build agent has no Agent of its own: only a per-request Agent runs it, and the policy admits one only for an agent that takes a repository. */ -}}
+{{- if not (and (kindIs "bool" $agent.workspace) $agent.workspace) -}}
+{{- fail (printf "agents.%s: a build agent needs workspace: true" $name) -}}
+{{- end -}}
+{{- /* Claude Code speaks Anthropic Messages, and only these providers' models admit or understand it. */ -}}
+{{- range $agent.models -}}
+{{- $type := dig "type" "" (get $.Values.providers (get $.Values.models .use).provider) -}}
+{{- if not (has $type (list "anthropic" "bedrock" "mock")) -}}
+{{- fail (printf "agents.%s: a build agent's model must be served by an anthropic, bedrock or mock provider; %s is on %s" $name .use $type) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* The orchestration filter asks this model for advice; a null, a chat model or an undeclared name has nothing to ask. */ -}}
 {{- $decisionModel := .Values.orchestration.decisionModel -}}

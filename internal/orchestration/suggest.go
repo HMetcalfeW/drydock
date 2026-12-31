@@ -314,6 +314,7 @@ var (
 	errRoutingTooLong = errors.New("the request is too long to route to an agent; name the agent in agent")
 	errNoRouting      = errors.New("name the agent in agent: this gateway has no decision model to choose one")
 	errNoWorkspaceFit = errors.New("no agent takes a workspace")
+	errOnlyBuilds     = errors.New("no agent takes this request: a build agent needs a workspace with the url of a public github.com repository and a commit")
 )
 
 // routingCandidate is one agent the filter offered the decision model, with the probability it gave it.
@@ -343,16 +344,18 @@ func routingUndecided(candidates []string) *mcp.CallToolResult {
 }
 
 // routingCandidates are the agents prepare_invoke may choose from: the allowed agents, or with a workspace the
-// agents that take one. The list is sorted.
-func (h *filter) routingCandidates(withWorkspace bool) []string {
-	var names []string
-	if withWorkspace {
-		if h.runs == nil {
-			return nil
+// agents that take one. A build agent is left out of a request that it always refuses. The list is sorted.
+func (h *filter) routingCandidates(workspace *prepareWorkspaceInput) []string {
+	agents := h.agents
+	if workspace != nil {
+		agents = h.workspaceAgents
+	}
+	names := make([]string, 0, len(agents))
+	for name := range agents {
+		if workspace == nil && h.buildAgents[name] || workspace != nil && h.buildRefusal(name, workspace.URL) != nil {
+			continue
 		}
-		names = slices.Collect(maps.Keys(h.workspaceAgents))
-	} else {
-		names = slices.Collect(maps.Keys(h.agents))
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	return names
@@ -374,9 +377,12 @@ func (h *filter) routeAgent(ctx context.Context, input prepareInvokeInput) (agen
 			return agentRef{}, nil, toolFailure(err, "invalid_argument")
 		}
 	}
-	candidates := h.routingCandidates(input.Workspace != nil)
+	candidates := h.routingCandidates(input.Workspace)
 	switch len(candidates) {
 	case 0:
+		if len(h.buildAgents) > 0 {
+			return agentRef{}, nil, toolFailure(errOnlyBuilds, "permission_denied")
+		}
 		return agentRef{}, nil, toolFailure(errNoWorkspaceFit, "permission_denied")
 	case 1:
 		return agentRef{Namespace: agentNamespace, Name: candidates[0]}, &routingReceipt{

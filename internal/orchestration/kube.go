@@ -25,8 +25,12 @@ const (
 	listPageSize = 100
 	listMaxPages = 10
 	maxListReply = 2 << 20
-	// runHarness is the only Harness the admission policy admits for a per-request Agent.
-	runHarness = "kagent-default"
+	// runHarness and buildHarness are the only Harnesses the admission policy admits for a per-request Agent:
+	// buildHarness for a build agent, runHarness for every other.
+	runHarness   = "kagent-default"
+	buildHarness = "drydock-build"
+	// buildEgressPolicy is the one EgressPolicy a build agent's Agent names. No other Agent names any.
+	buildEgressPolicy = "drydock-build"
 	// admissionPolicy is how the API server names the policy that bounds the filter's writes in a denial.
 	admissionPolicy = "ValidatingAdmissionPolicy 'drydock-per-request-agents'"
 	// canaryFinding is the policy's own text for the one forbidden addition the canary makes (a label).
@@ -110,12 +114,36 @@ type agentSpec struct {
 	Workspace *struct {
 		Repositories []repoSpec `json:"repositories"`
 	} `json:"workspace,omitempty"`
+	EgressPolicyRefs []egressPolicyRef `json:"egressPolicyRefs,omitempty"`
 }
 
-func thinSpec(definition, repoURL, commit, secret string) agentSpec {
+// egressPolicyRef names an EgressPolicy. A reference with any other key is not thin.
+type egressPolicyRef struct {
+	Name string `json:"name"`
+}
+
+// harnessName is the Harness of a per-request Agent.
+func harnessName(build bool) string {
+	if build {
+		return buildHarness
+	}
+	return runHarness
+}
+
+// egressRefs is the egressPolicyRefs of a thin Agent on harness: the one entry on buildHarness, and no key on
+// any other.
+func egressRefs(harness string) []egressPolicyRef {
+	if harness != buildHarness {
+		return nil
+	}
+	return []egressPolicyRef{{Name: buildEgressPolicy}}
+}
+
+func thinSpec(definition, repoURL, commit, secret string, build bool) agentSpec {
 	var s agentSpec
 	s.Template.Ref.Name = definition
-	s.HarnessRef.Name = runHarness
+	s.HarnessRef.Name = harnessName(build)
+	s.EgressPolicyRefs = egressRefs(s.HarnessRef.Name)
 	s.Workspace = &struct {
 		Repositories []repoSpec `json:"repositories"`
 	}{Repositories: []repoSpec{thinRepository(repoURL, commit, secret)}}
@@ -140,7 +168,8 @@ type agentState struct {
 	// Deleting is true while metadata.deletionTimestamp is set: the Agent is on its way out and is neither
 	// reused nor sent to.
 	Deleting bool
-	// Thin is true when the spec decoded with no key the policy does not admit.
+	// Thin is true when the spec decoded with no key the policy does not admit and its egressPolicyRefs are
+	// exactly those of its Harness.
 	Thin bool
 	// Credential is true when the spec holds a credentialRef, thin or not. The admission policy admits no other
 	// credential field.
@@ -149,10 +178,8 @@ type agentState struct {
 }
 
 // matches is true only for exactly the Agent the filter would create for these inputs.
-func (s agentState) matches(definition, repoURL, commit, secret string) bool {
-	return s.Thin && s.Spec.Template.Ref.Name == definition && s.Spec.HarnessRef.Name == runHarness &&
-		s.Spec.Workspace != nil && len(s.Spec.Workspace.Repositories) == 1 &&
-		reflect.DeepEqual(s.Spec.Workspace.Repositories[0], thinRepository(repoURL, commit, secret))
+func (s agentState) matches(definition, repoURL, commit, secret string, build bool) bool {
+	return s.Thin && reflect.DeepEqual(s.Spec, thinSpec(definition, repoURL, commit, secret, build))
 }
 
 // get reads one per-request Agent. It returns errAgentNotFound when the Agent does not exist.
@@ -261,7 +288,8 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 	state.Credential = bytes.Contains(obj.Spec, []byte(`"credentialRef"`))
 	dec := json.NewDecoder(bytes.NewReader(obj.Spec))
 	dec.DisallowUnknownFields()
-	state.Thin = dec.Decode(&state.Spec) == nil
+	state.Thin = dec.Decode(&state.Spec) == nil &&
+		reflect.DeepEqual(state.Spec.EgressPolicyRefs, egressRefs(state.Spec.HarnessRef.Name))
 	if !state.Thin {
 		state.Spec = agentSpec{}
 	}
@@ -269,8 +297,8 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 }
 
 // create posts the thin Agent. errAgentExists means the name is taken, whoever took it.
-func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit, secret string) error {
-	body, err := agentManifest(name, definition, repoURL, commit, secret, nil)
+func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit, secret string, build bool) error {
+	body, err := agentManifest(name, definition, repoURL, commit, secret, build, nil)
 	if err != nil {
 		return err
 	}
@@ -285,8 +313,8 @@ func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit
 // about to create plus one forbidden label. It returns nil only when the per-request policy denies that
 // request (HTTP 422, the policy's own text), so a policy that is absent, not yet in effect or bound to
 // Audit makes no create. Nothing is persisted.
-func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, repoURL, commit, secret string) error {
-	body, err := agentManifest(name, definition, repoURL, commit, secret, map[string]string{"drydock-admission-canary": "true"})
+func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, repoURL, commit, secret string, build bool) error {
+	body, err := agentManifest(name, definition, repoURL, commit, secret, build, map[string]string{"drydock-admission-canary": "true"})
 	if err != nil {
 		return err
 	}
@@ -334,7 +362,7 @@ func (a *AgentAPI) remove(ctx context.Context, name, uid string) error {
 	}
 }
 
-func agentManifest(name, definition, repoURL, commit, secret string, labels map[string]string) ([]byte, error) {
+func agentManifest(name, definition, repoURL, commit, secret string, build bool, labels map[string]string) ([]byte, error) {
 	if !isRunAgentName(name) {
 		return nil, errNotRunAgent
 	}
@@ -343,7 +371,7 @@ func agentManifest(name, definition, repoURL, commit, secret string, labels map[
 		meta["labels"] = labels
 	}
 	body, err := json.Marshal(map[string]any{
-		"apiVersion": agentAPIVersion, "kind": "Agent", "metadata": meta, "spec": thinSpec(definition, repoURL, commit, secret),
+		"apiVersion": agentAPIVersion, "kind": "Agent", "metadata": meta, "spec": thinSpec(definition, repoURL, commit, secret, build),
 	})
 	if err != nil {
 		return nil, errBackend

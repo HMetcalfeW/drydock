@@ -137,7 +137,8 @@ If an assistant runs these commands for you, have it ask you before every `--sen
 
 Ask your assistant to run an agent on that workspace. It works like a
 [run on a repository](orchestrator.md#run-an-agent-on-one-repository-workspace): the same
-[agents](orchestrator.md#what-can-take-a-workspace), `prepare_invoke`, then your approval of `invoke_agent`
+[agents](orchestrator.md#what-can-take-a-workspace), except that a [build agent](build-agent.md) takes no
+folder, `prepare_invoke`, then your approval of `invoke_agent`
 ([require it](orchestrator.md#require-approval-for-invocation)), then `get_task`.
 
 ```json
@@ -155,8 +156,7 @@ in 4 KiB blocks on disk):
  "model":"deepseek-v4-1-flash","provider":"openrouter","run_agent":"dd-run-<20 hex>"}
 ```
 
-A workspace from `--send` takes its `commit`, never a `ref`. The run has no shell and no memory, like every
-repository run.
+A workspace from `--send` takes its `commit`, never a `ref`. The run has no shell and no memory.
 
 ## What goes in
 
@@ -362,7 +362,7 @@ Exit status 2 means that nothing left your computer. Status 1 is any other failu
 | `workspace_preparing` | Nothing was sent. Repeat the same call after about 15 seconds. If it never ends for a run that worked before, the snapshot expired and the agent changed: send the folder again |
 | `workspace_failed` | The run's agent never became ready and was removed. Nothing was sent. The snapshot may have expired, the worker pool may be full, or **the DNS line may be missing** (operator: `make cluster-check`). Send again, then prepare again |
 | `workspace_gone` | The run's agent was removed. Read its results with `list_tasks` and `get_task`, and start a new run |
-| `permission_denied` on a follow-up with `session_id` | The gateway no longer offers the run's agent. Nothing was sent. Read its results with `list_tasks` and `get_task`, and ask the operator |
+| `permission_denied` on a follow-up with `session_id` | The gateway no longer offers the run's agent, or the agent has since [become a build agent](build-agent.md#earlier-runs-after-a-switch). Nothing was sent. Read its results with `list_tasks` and `get_task`, and ask the operator |
 | `internal` on a follow-up with `session_id` | The run's agent is no longer as the gateway made it for you. Nothing was sent. Read its results with `list_tasks` and `get_task`, and tell the operator |
 | `invalid_argument` | Copy `url` and `commit` exactly as `--send` printed them, with no `ref`. It is also the answer when there is no store |
 

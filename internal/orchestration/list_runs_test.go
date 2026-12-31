@@ -159,8 +159,8 @@ func (e *listRunsEnv) fingerprint(token string) string {
 // addAgent installs the Agent the gateway would create for caller A and this template, and returns its name.
 func (e *listRunsEnv) addAgent(template, url, commit string, mutate ...func(*clusterAgent)) string {
 	e.t.Helper()
-	name := runAgentName(e.fingerprint(testTokenA), template, url, commit)
-	a := &clusterAgent{uid: "uid-" + name, created: e.clock.now(), ready: true, spec: thinSpec(template, url, commit, "")}
+	name := runAgentName(e.fingerprint(testTokenA), template, url, commit, false)
+	a := &clusterAgent{uid: "uid-" + name, created: e.clock.now(), ready: true, spec: thinSpec(template, url, commit, "", false)}
 	for _, m := range mutate {
 		m(a)
 	}
@@ -284,7 +284,7 @@ func TestListRuns(t *testing.T) {
 
 	t.Run("a swept Agent leaves the generated name and no workspace", func(t *testing.T) {
 		e := newListRunsEnv(t)
-		name := runAgentName(e.fingerprint(testTokenA), "sample", testRepoURL, testRepoCommit)
+		name := runAgentName(e.fingerprint(testTokenA), "sample", testRepoURL, testRepoCommit, false)
 		e.add(testTokenA, "swept", "kagent/"+name, 1, "TASK_STATE_COMPLETED")
 		got := e.listRuns(testTokenA)
 		require.Len(t, got.list.Runs, 1)
@@ -299,7 +299,7 @@ func TestListRuns(t *testing.T) {
 		idle := runNamePrefix + strings.Repeat("1", 20)
 		for _, name := range []string{forged, idle} {
 			e.kube.put(name, &clusterAgent{
-				uid: "uid-" + name, created: e.clock.now(), spec: thinSpec("sample", testRepoURL, testRepoCommit, ""),
+				uid: "uid-" + name, created: e.clock.now(), spec: thinSpec("sample", testRepoURL, testRepoCommit, "", false),
 			})
 		}
 		e.add(testTokenA, "one", "kagent/"+forged, 1, "TASK_STATE_COMPLETED")

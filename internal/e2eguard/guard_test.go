@@ -1,11 +1,15 @@
 package e2eguard_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
@@ -82,7 +86,8 @@ func TestLiveModelGuard(t *testing.T) {
 		{"custom completions over https", []e2eguard.ModelSpec{custom("s", "https://mock-llm.drydock-inference.svc.cluster.local:8080/v1", "Completions")}, []string{"s"}},
 		{"custom completions at another port", []e2eguard.ModelSpec{custom("s", "http://mock-llm.drydock-inference.svc.cluster.local:8081/v1", "Completions")}, []string{"s"}},
 		{"custom completions with the mock as user information", []e2eguard.ModelSpec{custom("s", "http://mock-llm.drydock-inference.svc.cluster.local:8080@models.example.internal/v1", "Completions")}, []string{"s"}},
-		{"custom completions with a second format", []e2eguard.ModelSpec{custom("s", mockBaseURL, "Completions", "Messages")}, []string{"s"}},
+		{"custom completions with a second format", []e2eguard.ModelSpec{custom("s", mockBaseURL, "Completions", "Responses")}, []string{"s"}},
+		{"the mock's two formats", []e2eguard.ModelSpec{custom("b", mockBaseURL, "Completions", "Messages")}, nil},
 		{"custom completions twice", []e2eguard.ModelSpec{custom("s", mockBaseURL, "Completions", "Completions")}, []string{"s"}},
 		{"custom completions with a backendRef", []e2eguard.ModelSpec{withFields(custom("s", mockBaseURL, "Completions"), "backendRef")}, []string{"s"}},
 		{"custom completions with a providerOverride", []e2eguard.ModelSpec{withFields(custom("s", mockBaseURL, "Completions"), "providerOverride")}, []string{"s"}},
@@ -118,7 +123,11 @@ func TestLiveModelDescribesCustom(t *testing.T) {
 		want string
 	}{
 		{"formats", e2eguard.ModelSpec{Name: "d", Provider: "Custom", BaseURL: mockBaseURL, Formats: []string{"Messages"}},
-			`d: provider Custom with formats ["Messages"] is not decisions-only or completions-only`},
+			`d: provider Custom with formats ["Messages"] is not decisions-only, completions-only or the mock's pair ["Completions" "Messages"]`},
+		{"the pair with more", e2eguard.ModelSpec{Name: "b", Provider: "Custom", BaseURL: mockBaseURL, Formats: []string{"Completions", "Messages"}, Extra: []string{"spec.policies.auth"}},
+			`b: provider Custom with formats ["Completions" "Messages"] also sets spec.policies.auth, which the chart's mock model never does`},
+		{"the pair's baseURL", e2eguard.ModelSpec{Name: "b", Provider: "Custom", BaseURL: mockBaseURL + "/", Formats: []string{"Completions", "Messages"}},
+			`b: provider Custom with baseURL "` + mockBaseURL + `/" is not the mock's`},
 		{"completions baseURL", e2eguard.ModelSpec{Name: "s", Provider: "Custom", BaseURL: orURL, Formats: []string{"Completions"}},
 			`s: provider Custom with baseURL "` + orURL + `" is not the mock's`},
 		{"baseURL", e2eguard.ModelSpec{Name: "d", Provider: "Custom", BaseURL: "https://openrouter.ai/api/v1", Formats: []string{"Decisions"}},
@@ -147,7 +156,9 @@ func TestLiveModelsIn(t *testing.T) {
 		{"custom decisions at OpenRouter", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"https://openrouter.ai/api/v1","custom":{"formats":[{"type":"Decisions"}]}}}]}`, 1, ""},
 		{"custom completions at the mock", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Completions"}]}}}]}`, 0, ""},
 		{"custom completions elsewhere", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"http://models.example.internal:8000/v1","custom":{"formats":[{"type":"Completions"}]}}}]}`, 1, ""},
-		{"custom completions with a second format", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Completions"},{"type":"Messages"}]}}}]}`, 1, ""},
+		{"custom completions with a second format", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Completions"},{"type":"Responses"}]}}}]}`, 1, ""},
+		{"custom formats entry of the wrong shape", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","custom":{"formats":[{"type":1}]}}}]}`, 0, "parse spec.custom of m"},
+		{"policies of the wrong shape", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","policies":"none"}}]}`, 0, "parse spec.policies of m"},
 		{"custom completions with a backendRef", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Completions"}],"backendRef":{"name":"outside","kind":"Service"}}}}]}`, 1, ""},
 		{"custom with another format", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Messages"}]}}}]}`, 1, ""},
 		{"custom with two formats", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"},{"type":"Completions"}]}}}]}`, 1, ""},
@@ -177,4 +188,51 @@ func TestLiveModelsInNamesTheCustomField(t *testing.T) {
 		`","custom":{"formats":[{"type":"Decisions"}],"routeTo":{},"backendRef":{"name":"x"}}}}]}`))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"d: provider Custom sets spec.custom.backendRef, spec.custom.routeTo, which could route somewhere other than its baseURL"}, got)
+}
+
+// TestMockPair runs the table of testdata/mock_pair.json, which hack's TestVerifyMockModelsPair runs against
+// the shell guard: the two-format shape of the chart's mock models, then that shape with one part changed.
+func TestMockPair(t *testing.T) {
+	data, err := os.ReadFile("testdata/mock_pair.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Name string          `json:"name"`
+		Safe bool            `json:"safe"`
+		Spec json.RawMessage `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	require.NotEmpty(t, cases)
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			got, err := e2eguard.LiveModelsIn([]byte(`{"items":[{"metadata":{"name":"m"},"spec":` + string(tc.Spec) + `}]}`))
+			require.NoError(t, err)
+			if tc.Safe {
+				assert.Empty(t, got)
+				return
+			}
+			require.Len(t, got, 1)
+			assert.True(t, strings.HasPrefix(got[0], "m: "), got[0])
+		})
+	}
+}
+
+// TestMockPairIsWhatTheChartRenders: the guard takes the models the chart renders while build.enabled is on,
+// so a change to them fails here before it stops the suite on a cluster.
+func TestMockPairIsWhatTheChartRenders(t *testing.T) {
+	data, err := os.ReadFile("../../charts/testdata/golden/mock-build.yaml")
+	require.NoError(t, err)
+	var items []map[string]any
+	for _, doc := range bytes.Split(data, []byte("\n---\n")) {
+		var object map[string]any
+		require.NoError(t, yaml.Unmarshal(doc, &object))
+		if object["kind"] == "AgentgatewayModel" {
+			items = append(items, object)
+		}
+	}
+	require.Len(t, items, 4, "three chat models and the decision model")
+	list, err := json.Marshal(map[string]any{"items": items})
+	require.NoError(t, err)
+	got, err := e2eguard.LiveModelsIn(list)
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }

@@ -78,6 +78,33 @@ mock:
 subscription:
   enabled: false
 
+# Opt-in build agents: an agent declared with harness: build has a shell and hands back a patch, which you
+# apply yourself. Off, nothing of it renders. When enabled, image must be a digest-pinned reference of the
+# build image (images/README.md); there is no default image. A build agent's model must be served by an
+# anthropic, bedrock or mock provider, and the agent needs workspace: true (personas/build.yaml is one).
+# Only a per-request Agent runs it, over the orchestration gateway, on one public github.com repository.
+build:
+  enabled: false
+  # The memory and CPU of one build sandbox. memoryMiB is 1024 to 30720, cpuMillicores 250 to 16000.
+  memoryMiB: 2000
+  cpuMillicores: 2000
+  # Claude Code's time limit for one command of its Bash tool, 1 to 120 minutes. A background or detached
+  # program can outlive it, so it is not a security control.
+  commandMinutes: 20
+  # The largest patch drydock-patch prints into the task's record, 4 to 24 KiB.
+  maxPatchKiB: 24
+  # The origins a build sandbox may connect to, to fetch dependencies, 1 to 16 of them, each https:// and a
+  # hostname. No credential goes with any of them. Whatever an origin accepts, the sandbox can send to it.
+  # List public hostnames only: names ending in svc, local, kagent, default and the like are refused, but the
+  # schema cannot tell every two-label name inside the cluster from a public domain.
+  egressOrigins:
+    - https://proxy.golang.org
+    - https://sum.golang.org
+    - https://github.com
+    - https://release-assets.githubusercontent.com
+    - https://dl.k8s.io
+    - https://get.helm.sh
+
 # Private kind orchestration over HTTPS. Required deployment inputs are supplied when enabled.
 # decisionModel (optional) names a model with api: decisions that the orchestration filter may ask for
 # advice; the profiles set it, the chart does not. See docs/openrouter.md and docs/orchestrator.md.

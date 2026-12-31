@@ -119,7 +119,7 @@ func TestPrivateRepositoryRunAsksGitHubNothing(t *testing.T) {
 	assert.Equal(t, "unverified", prep.CommitCheck)
 	assert.Equal(t, "not_checked", prep.SizeCheck)
 	assert.Equal(t, &workspaceInput{URL: testPrivateURL, Commit: testRepoCommit}, prep.Workspace)
-	assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "sample", testPrivateURL, testRepoCommit), prep.RunAgent)
+	assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "sample", testPrivateURL, testRepoCommit, false), prep.RunAgent)
 	assert.Zero(t, e.originRequests(), "prepare_invoke")
 	e.assertNothingSentOrWritten()
 
@@ -247,7 +247,7 @@ func TestPrivateRepositoryNeverReady(t *testing.T) {
 			ws := map[string]any{"url": tc.url, "commit": testRepoCommit}
 			prep := e.prepare(s, ws)
 			e.kube.put(prep.RunAgent, &clusterAgent{uid: "uid-old", created: e.clock.now().Add(-6 * time.Minute),
-				spec: thinSpec("sample", tc.url, testRepoCommit, tc.secret)})
+				spec: thinSpec("sample", tc.url, testRepoCommit, tc.secret, false)})
 			res := e.call(s, "invoke_agent", invokeArgs(prep, ws))
 			assertFailure(t, res, "workspace_failed")
 			assert.Equal(t, tc.want, resultText(t, res))
@@ -270,7 +270,7 @@ func TestPrivateRepositoryRefusesAnotherCredential(t *testing.T) {
 			s := e.session(testTokenA)
 			prep := e.prepare(s, privateArg())
 			e.kube.put(prep.RunAgent, &clusterAgent{uid: "uid-planted", created: e.clock.now(), ready: true,
-				spec: thinSpec("sample", testPrivateURL, testRepoCommit, tc.secret)})
+				spec: thinSpec("sample", testPrivateURL, testRepoCommit, tc.secret, false)})
 			res := e.call(s, "invoke_agent", invokeArgs(prep, privateArg()))
 			assert.True(t, res.IsError)
 			assert.Zero(t, e.ctrl.sends.sendCount.Load())
@@ -318,11 +318,11 @@ func TestPrivateRepositoryAgentLifetime(t *testing.T) {
 	t.Run("its sessions are listed, and only with its own Secret", func(t *testing.T) {
 		t.Parallel()
 		e := newRunsEnv(t, privateRepositories)
-		name := runAgentName(e.fingerprint(testTokenA), "sample", testPrivateURL, testRepoCommit)
+		name := runAgentName(e.fingerprint(testTokenA), "sample", testPrivateURL, testRepoCommit, false)
 		e.addRunSession(testTokenA, name, "session-private", ready)
 		put := func(secret string) {
 			e.kube.put(name, &clusterAgent{uid: "uid-x", created: e.clock.now(), ready: true,
-				spec: thinSpec("sample", testPrivateURL, testRepoCommit, secret)})
+				spec: thinSpec("sample", testPrivateURL, testRepoCommit, secret, false)})
 			e.forget()
 		}
 		put(testRefName)
@@ -357,7 +357,7 @@ func TestPrivateRepositoryAgentLifetime(t *testing.T) {
 		e := newWSEnv(t, privateRepositories)
 		logger, logs := captureLogger()
 		e.kube.put(testRunName, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
-			spec: thinSpec("sample", testPrivateURL, testRepoCommit, testRefName)})
+			spec: thinSpec("sample", testPrivateURL, testRepoCommit, testRefName, false)})
 		sweeper := NewSweeper(e.edge.runs.api, Limits{}, logger)
 		sweeper.now = func() time.Time { return e.clock.now().Add(time.Minute) }
 		sweeper.pass(t.Context())
@@ -389,13 +389,13 @@ func TestPrivateRepositoryDelisting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newRunsEnv(t, func(c *Config) { c.PrivateRepositories = tc.before })
-			name := runAgentName(e.fingerprint(testTokenA), "sample", testPrivateURL, testRepoCommit)
+			name := runAgentName(e.fingerprint(testTokenA), "sample", testPrivateURL, testRepoCommit, false)
 			e.seedRunSession(false)
 			e.ctrl.reads.mu.Lock()
 			e.ctrl.reads.sessions[0].agent = agentNamespace + "/" + name
 			e.ctrl.reads.mu.Unlock()
 			e.kube.put(name, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
-				spec: thinSpec("sample", testPrivateURL, testRepoCommit, tc.agentSecret)})
+				spec: thinSpec("sample", testPrivateURL, testRepoCommit, tc.agentSecret, false)})
 			s := e.session(testTokenA)
 			args := map[string]any{"session_id": "sess-run", "message": "and the tests?"}
 			first := e.call(s, "prepare_invoke", args)
@@ -449,14 +449,14 @@ func TestPrivateRepositoryDelisting(t *testing.T) {
 func TestAgentCredentialCurrent(t *testing.T) {
 	t.Parallel()
 	private := map[string]string{testPrivateURL: testRefName}
-	thin := mustJSON(t, thinSpec("sample", testPrivateURL, testRepoCommit, testRefName))
+	thin := mustJSON(t, thinSpec("sample", testPrivateURL, testRepoCommit, testRefName, false))
 	for _, tc := range []struct {
 		name string
 		spec string
 		want bool
 	}{
 		{"the listed credential", thin, true},
-		{"no credential", mustJSON(t, thinSpec("sample", testPrivateURL, testRepoCommit, "")), true},
+		{"no credential", mustJSON(t, thinSpec("sample", testPrivateURL, testRepoCommit, "", false)), true},
 		{"another data key", strings.Replace(thin, `"key":"authorization"`, `"key":"other"`, 1), false},
 		{"an unadmitted key in the credential", strings.Replace(thin, `"key":"authorization"`, `"key":"authorization","optional":true`, 1), false},
 		{"an unadmitted key beside it", strings.Replace(thin, `{`, `{"extra":true,`, 1), false},
