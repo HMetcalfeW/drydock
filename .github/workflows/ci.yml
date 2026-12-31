@@ -141,9 +141,12 @@ jobs:
 
       # The nightly only, by the rule of the pin check below: an advisory published upstream changes the answer,
       # not a commit, so it belongs in the nightly issue and not on an unrelated pull request. It stands after the
-      # cache saves because no other run compiles govulncheck. `make vulncheck` runs it by hand.
+      # cache saves because no other run compiles govulncheck. `make vulncheck` runs it by hand. The step has a
+      # limit below the job's, because govulncheck's database download has none and nightly-report ignores a
+      # cancelled job.
       - name: Go vulnerability check
         if: github.event_name == 'schedule'
+        timeout-minutes: 5
         run: make vulncheck
 
       # Upstream releases change the answer, not a commit, so no pull request, push or manual run does this:

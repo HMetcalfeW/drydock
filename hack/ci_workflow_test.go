@@ -192,6 +192,16 @@ func TestCIWorkflowVulncheckStep(t *testing.T) {
 		}
 	})
 
+	t.Run("a hung database download fails the step before the job is cancelled", func(t *testing.T) {
+		t.Parallel()
+		limit, ok := step.TimeoutMins.(float64)
+		require.True(t, ok, "the step needs a numeric timeout-minutes")
+		jobLimit, ok := static.TimeoutMins.(float64)
+		require.True(t, ok, "the job needs a numeric timeout-minutes")
+		assert.InDelta(t, 5, limit, 0)
+		assert.Less(t, limit, jobLimit)
+	})
+
 	t.Run("comes after the drift step and directly before the pin check", func(t *testing.T) {
 		t.Parallel()
 		at := map[string]int{}

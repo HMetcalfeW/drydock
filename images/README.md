@@ -55,8 +55,9 @@ on that branch can drop them.
 
 **The scan.** `hack/image-scan.sh` runs the pinned Grype on both platforms. A Critical or High finding
 fails the release, whether or not a fix exists. Medium and lower findings do not fail it, nor do those whose
-severity Grype gives as Unknown. A report with any other severity cannot be read, so that scan counts as not
-completed and fails. A finding can be accepted for one image in
+severity Grype gives as Unknown. A report with any other severity, or with a vulnerability id that is empty or
+holds a space or a character that is not printable ASCII, cannot be read, so that scan counts as not completed
+and fails. A finding can be accepted for one image in
 [`install/accepted-vulnerabilities.json`](../install/accepted-vulnerabilities.json), with a reason and
 an expiry date at most 90 days ahead. An expired entry fails every scan of drydock's own images until a
 pull request removes or renews it.
