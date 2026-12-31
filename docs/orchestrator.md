@@ -631,8 +631,10 @@ With a workspace, the message ID's binding covers the URL, the commit, the model
 as the agent and the message. If an operator changes the agent's model between `prepare_invoke` and
 `invoke_agent`, the call is `invalid_argument`. Prepare again and look at the new destination. A model change
 between a dispatch and its reconciliation makes `find_invocation` answer `outcome_unknown`. Stop and show
-the saved receipt. The same holds when the agent becomes a [build agent](build-agent.md#earlier-runs-after-a-switch)
-or stops being one. A message ID made without a workspace keeps its old binding and is unaffected.
+the saved receipt. A message ID made without a workspace keeps its old binding and is unaffected.
+
+When an agent becomes a build agent, or stops being one, `invoke_agent` refuses the receipts for new runs that were
+made before ([Earlier runs after a switch](build-agent.md#earlier-runs-after-a-switch)).
 
 The name is derived from the verified caller, the agent, the repository, the commit and a chosen
 [effort](#choose-the-reasoning-effort), so a caller never names a per-request Agent. Any `dd-run-` name in an `agent` argument is `permission_denied`. The one
@@ -1125,7 +1127,8 @@ be the answer too when the agent has since
 - **URL case is not folded** (see above).
 - **No approval-free readiness probe.** Each repeat after `workspace_preparing` asks a person again.
 - **A model or provider switch** invalidates receipts made before it, and their reconciliation answers
-  `outcome_unknown`. So does a switch of the agent to or from [building](build-agent.md#earlier-runs-after-a-switch).
+  `outcome_unknown`. A switch of the agent to or from [building](build-agent.md#earlier-runs-after-a-switch)
+  invalidates them too, and their reconciliation may answer `outcome_unknown`.
 - **A synchronous `invoke_agent`, a call with `session_id` and A2A take no workspace.** To continue a run's
   session, pass its `session_id` alone. `make task` and `hack/task.sh` run without a workspace.
 

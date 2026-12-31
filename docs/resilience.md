@@ -570,8 +570,8 @@ hold around it.
   Reconciliation then finds nothing, and a person decides. It is rare, because the Agent was Ready just
   before the send.
 - **A model or provider change** between the dispatch and its reconciliation makes `find_invocation`
-  answer `outcome_unknown`, because the receipt binds both. So does an agent's change to or from a
-  [build agent](build-agent.md#earlier-runs-after-a-switch). Stop and show the receipt.
+  answer `outcome_unknown`, because the receipt binds both. An agent's change to or from a
+  [build agent](build-agent.md#earlier-runs-after-a-switch) can do the same. Stop and show the receipt.
 - **A recreated Agent returns the task it already has.** If a send was accepted, the Agent was then removed
   (by the sweep or by hand), and a client resends the same message ID without reconciling, the filter
   recreates the Agent of the same name and sends again. kagent keys a first send on the caller and the
