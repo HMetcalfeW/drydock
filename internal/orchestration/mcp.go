@@ -357,6 +357,9 @@ func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input 
 	if input.Agent != nil && !h.allowed(*input.Agent) {
 		return toolFailure(errAgentDenied, "permission_denied"), nil, nil
 	}
+	if input.Agent != nil && h.buildAgents[input.Agent.Name] {
+		return buildNeedsWorkspace(), nil, nil
+	}
 	return h.controllerTool(ctx, "invoke_agent", syncInvokeInput{
 		SessionID: input.SessionID,
 		Agent:     input.Agent,

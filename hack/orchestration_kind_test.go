@@ -386,6 +386,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		}
 		assert.NotContains(t, args, "charts/drydock/personas/security-review.yaml",
 			"the mock fixture admits security-review without installing it")
+		assert.NotContains(t, args, "charts/drydock/personas/build.yaml", "only shard build installs the build agent")
+		assert.NotContains(t, "\n"+string(values), "\nbuild:", "only shard build switches build on")
 
 		assert.Contains(t, string(values), "\n  filterImage: drydock/orchestration-filter:ci\n  snapshotImage: drydock/snapshot-store:ci\n")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\tbuild\t-f\timages/snapshot-store/Dockerfile\t-t\tdrydock/snapshot-store:ci\t.")
@@ -694,15 +696,26 @@ done`
 			assert.Equal(t, runs, recorded(t, f, "e2e-runs"), "only shard cluster uninstalls, in a run of its own")
 			assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
 
-			// Only shard build builds the build agent's image, hands it to its test and admits its Agents.
+			// Only shard build builds the build agent's image, switches build on with it, installs the build agent,
+			// hands its tests the image and admits the one Agent they apply by hand.
 			images, built := slices.Repeat([]string{"unset"}, len(makes)-1), []string(nil)
 			agents := []string{
 				"review", "triage", "sample", "security-review", "security-verify", "security-audit-max",
 				"e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
 			}
+			values := "\n" + recorded(t, f, "e2e-values.yaml") + "\n"
+			var upgrades []string
+			for _, c := range callsContaining(f.callsTo(t, "helm"), "\tupgrade\t") {
+				upgrades = append(upgrades, strings.Split(c, "\t")...)
+			}
 			if shard == "build" {
 				images, built = []string{buildImageByDigest}, []string{"build-image.sh"}
-				agents = append(agents, "e2e-build", "e2e-build-warm")
+				agents = append(agents, "e2e-build-warm")
+				assert.Contains(t, values, "\nbuild:\n  enabled: true\n  image: "+buildImageByDigest+"\n  maxPatchKiB: 4\n")
+				assert.Contains(t, upgrades, "charts/drydock/personas/build.yaml")
+			} else {
+				assert.NotContains(t, values, "\nbuild:")
+				assert.NotContains(t, upgrades, "charts/drydock/personas/build.yaml")
 			}
 			assert.Equal(t, images, strings.Split(recorded(t, f, "e2e-build-image"), "\n"))
 			assert.Equal(t, built, f.callsTo(t, "build-image.sh"))

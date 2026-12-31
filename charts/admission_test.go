@@ -171,14 +171,22 @@ func agentNames(docs []rendered) []string {
 }
 
 // wantPolicySpecs is each policy's pinned spec, with the per-request list of templates filled in and no
-// private repository listed.
-func wantPolicySpecs(templates []string) map[string]any {
-	list, err := json.Marshal(templates)
-	if err != nil {
-		panic(err)
+// private repository listed. A render with the build Harness has the build exception's shape, with the
+// templates of the build agents, those on a ".build" ModelConfig, filled in.
+func wantPolicySpecs(templates []string, docs []rendered) map[string]any {
+	list := func(names []string) string {
+		data, err := json.Marshal(names)
+		if err != nil {
+			panic(err)
+		}
+		return string(data)
+	}
+	perRequest := wantPerRequestSpec
+	if find(docs, "Harness", buildName) != nil {
+		perRequest = strings.Replace(wantPerRequestBuildSpec(), "BUILDERS", list(buildAgentNames(docs)), 1)
 	}
 	return map[string]any{
-		perRequestPolicy: mustParse(strings.Replace(wantPerRequestSpec, templatesListMark, string(list), 1)),
+		perRequestPolicy: mustParse(strings.Replace(perRequest, templatesListMark, list(templates), 1)),
 		reservedPolicy:   mustParse(wantReservedSpec),
 		controllerPolicy: mustParse(wantControllerSpec),
 	}
@@ -225,7 +233,7 @@ func admissionViolations(docs []rendered, bound bool, ownWorkspace ...string) []
 	if got := namesOf(docs, "ValidatingAdmissionPolicyBinding"); !slices.Equal(got, allPolicyNames()) {
 		bad = append(bad, fmt.Sprintf("ValidatingAdmissionPolicyBindings are %v", got))
 	}
-	for name, spec := range wantPolicySpecs(workspaceTemplates(docs, ownWorkspace...)) {
+	for name, spec := range wantPolicySpecs(workspaceTemplates(docs, ownWorkspace...), docs) {
 		policy := find(docs, "ValidatingAdmissionPolicy", name)
 		if policy == nil {
 			continue

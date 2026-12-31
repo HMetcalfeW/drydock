@@ -88,9 +88,9 @@ check an agentgateway security advisory against this build too.
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
 | Inference policy | An optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. The chart renders it only when `inference.timeouts` or `inference.retry` is set. `retry.backoff` is at most 60 s. Nothing is set by default, and no profile sets it; the example deployment file sets a retry. See [`resilience.md`](resilience.md#refused-model-calls) |
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus each chat model a deployment file declares (the example declares eight), plus one named `<model>.<level>` for each model and level that an agent states. Its `model` field equals the model's name, or `<model>.max` for level `max`. It carries `spec.openAI.reasoningEffort` only where a level is set: the model's `reasoningEffort`, or for a `<model>.<level>` one the agent's level (`max` excepted, which the gateway sets). The chart and the profiles set none. The example sets one on `claude-opus-5-6` and on four OpenRouter models, and on no other |
-| Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-6` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. The chart puts it on `claude-opus-5-6`, and a deployment file may move it: the example moves it to `deepseek-v4-1-flash` under every selection that names `openrouter` |
+| Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-6` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. The chart puts it on `claude-opus-5-6`, and a deployment file may move it: the example moves it to `deepseek-v4-1-flash` under every selection that names `openrouter`. A [build agent](build-agent.md) (`harness: build`) is the exception: the chart renders its AgentTemplate and no Agent |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a request carrying a `tools` array arrives on the OpenAI chat completions, the OpenRouter or the `/v1/messages` route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
-| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.1 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one repository at one commit (public, or one the operator listed) or for one uploaded folder, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.1 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one repository at one commit (public, or one the operator listed) or for one uploaded folder, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash`. A [build agent](build-agent.md), off by default, runs instead on the Harness `drydock-build`, kagent's Claude Code harness in drydock's own image. It has a shell: the tools it is offered are `Bash`, `Edit`, `NotebookEdit`, `Read`, `TaskStop` and `Write` (`images/build-agent/managed-settings.json`; `TestBuildSandboxHoldsNoCredential` checks the list). The list is not a boundary |
 | kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.1's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
@@ -367,6 +367,13 @@ the Go ADK harness. The Claude Code and Codex harnesses are not measured. The su
 (`charts/drydock/templates/subscription/harness.yaml`) sets no resources and inherits this default, so size
 it before you use subscription mode. Changing `runtimeDefaults` rebuilds every Agent's golden snapshot.
 
+**A build agent is much larger.** While `build.enabled` is on, each run of a [build agent](build-agent.md)
+books `build.cpuMillicores` and `build.memoryMiB`, by default 2000m and 2000 MiB, in place of
+`runtimeDefaults` (`charts/drydock/templates/build/harness.yaml`). By the same formula, two builds at the
+default size fill the worker's CPU. One build and five default agents fit beside each other. Golden
+preparation of a build run books this size too. A build that does not fit waits and then fails, as below.
+These figures are computed, not measured.
+
 **Each sandbox has a memory limit, and the worker has one for all of them.** Substrate runs each sandbox in a
 cgroup of its own, with a memory limit equal to the size that it books for the actor, and stops a sandbox that
 stays over it. On a kernel without pressure stall information it cannot do this, and a sandbox that goes over
@@ -486,8 +493,8 @@ With the policies in place, these still work:
 - `kubectl port-forward` to the controller works for an operator.
 - Agent tasks still complete. A sandbox's traffic goes through the egress gateway, which the policies admit to
   the controller and to the inference gateway. kagent's list of allowed destinations for each agent decides
-  which of the two a sandbox may use: an agent on the `kagent-default` harness both, the subscription agent
-  only the controller.
+  which of the two a sandbox may use: an agent on the `kagent-default` harness both, a build agent both, the
+  subscription agent only the controller.
 - Kubelet probes pass.
 - The e2e suite's `kubectl proxy` through the API server still reaches the gateway and the mock,
   because kindnet does not filter traffic that comes from the node.
@@ -523,8 +530,8 @@ Every object renders from `templates/security/` with no value to turn it off.
   would prove only that they exist. Before every create it asks the API server, with a server-side dry
   run, to admit the same Agent plus one forbidden label. It creates only if `drydock-per-request-agents`
   denies that request by name, which proves the policy is enforcing now. Its own grant is unchanged.
-- **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
-  `spec` carries only `template.ref.name` (for an agent that sets `workspace: true` under `agents`, its
+- **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape,
+  and a second one while `build.enabled` is on (below). `spec` carries only `template.ref.name` (for an agent that sets `workspace: true` under `agents`, its
   AgentTemplate and `<agent>.<level>` for each of its `allowedEfforts`), `harnessRef.name`
   (`kagent-default`, which has no shell and no memory) and at most one
   `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
@@ -538,6 +545,11 @@ Every object renders from `templates/security/` with no value to turn it off.
   `ownerReferences`. Every key is on an allow-list, so a field a kagent upgrade adds is refused until it
   is named in the policy. UPDATE is refused; DELETE is allowed only for `dd-run-` names, so the creator
   cannot remove a release Agent.
+  With `build.enabled` on, the policy also admits the shape of a [build agent](build-agent.md). For the
+  template of an agent with `harness: build`, `harnessRef.name` must be `drydock-build`, a Harness with a
+  shell, `egressPolicyRefs` must be exactly `[{name: drydock-build}]`, and the one repository must be a
+  public `github.com` one: no `credentialRef` and no snapshot. Every other template keeps the shape above,
+  without `egressPolicyRefs`. `TestBuildAdmission` checks the text of these rules in the rendered policy.
 - **`drydock-per-request-names-reserved`** refuses CREATE and UPDATE of an Agent whose name starts with
   `dd-run-` from any other identity, the cluster administrator included. It checks the object's final
   name, so a `generateName: dd-run-` request is refused too. DELETE stays open for operator
@@ -609,8 +621,11 @@ for the flow and the errors). The filter does the rest.
   filter their names in `DRYDOCK_WORKSPACE_AGENTS`, a JSON list. It also gives it
   `DRYDOCK_AGENT_DEFINITIONS`, a JSON object of each allowed and declared agent to its drydock model name
   and provider type, and nothing else (no region, model ID, base URL or Secret name). Each variable is left
-  out when it would be empty. The harness is the constant `kagent-default`, and the host is the constant
-  `github.com`, or, for a snapshot of a folder, the constant name of drydock's own store. None is a value.
+  out when it would be empty. The harness is the constant `kagent-default`, or the constant `drydock-build`
+  for an agent with `harness: build`, whose names the filter gets in `DRYDOCK_BUILD_AGENTS`. The host is the
+  constant `github.com`, or, for a snapshot of a folder, the constant name of drydock's own store. None is a
+  value. A build agent takes a public `github.com` repository only, and the filter refuses it a run without
+  one (`TestBuildAgentRefusals`).
 - **A folder.** `POST /snapshots` on the gateway takes one upload from `drydock-snapshot`. The filter
   authenticates it as it does `/mcp` and relays it to the store under the caller's principal fingerprint, so
   the URL names who uploaded it. A run takes a snapshot URL only from that caller, and only while the store
@@ -622,7 +637,8 @@ for the flow and the errors). The filter does the rest.
   fingerprint (gateway origin, username and UID), the AgentTemplate (`<agent>`, or `<agent>.<level>` for a
   chosen reasoning effort), the harness, the URL and the commit. The filter derives it, so it keeps no state, a retried create is a no-op, and only the caller who would
   derive the same name can reach the Agent. The filter creates the Agent only in `kagent`, with exactly
-  the three spec fields the policy allows and no label or annotation. It reuses an existing Agent only when
+  the three spec fields the policy allows (four for a build agent, `egressPolicyRefs` being the fourth) and no
+  label or annotation. It reuses an existing Agent only when
   its spec is exactly that shape for these inputs, and otherwise answers `internal` and sends nothing.
 - **Create, wait, send.** The filter reads the Agent. When it is absent, the filter asks GitHub whether the
   commit is served and how large it is (not for a listed private repository; for a snapshot it asks the store
@@ -663,7 +679,8 @@ for the flow and the errors). The filter does the rest.
 - **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed, until the
   session expires. Continuing such a session first checks that the Agent exists and otherwise answers
   `workspace_gone`. The Agent's spec and name must also still be exactly what the gateway wrote for this caller
-  (`internal` otherwise), and the gateway must still offer the run's agent (`permission_denied`).
+  (`internal` otherwise), and the gateway must still offer the run's agent, on the
+  harness that the run has (`permission_denied`).
 - **The commit check** is one of the filter's three kinds of call out of the cluster: an anonymous Git fetch request to
   `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
   [`orchestrator.md`](orchestrator.md#what-commit_check-means).
@@ -692,8 +709,8 @@ for the flow and the errors). The filter does the rest.
   run on a repository whose entry was removed or names another Secret answers `permission_denied` and sends
   nothing. See [`private-repos.md`](private-repos.md).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
-  to choose among the agents the caller may invoke and picks only at confidence 0.7 or more by default
-  (`orchestration.routingConfidence`). Otherwise it
+  to choose among the agents that take the request (a build agent only with a public `github.com` repository) and
+  picks only at confidence 0.7 or more by default (`orchestration.routingConfidence`). Otherwise it
   answers `routing_undecided`: no agent gets the message, but it was sent to the decision model. See
   [`orchestrator.md`](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 
@@ -756,7 +773,8 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`, which must be an `https` URL or the in-cluster mock. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.baseURL`, `.modelIds`, `.allowPlainHTTP` | the same keys. `selfhosted` only, with an optional `secretRef` ([`selfhosted.md`](selfhosted.md)). `baseURL` and `modelIds` are required. `baseURL` is an `http` or `https` URL that ends in `/v1`; `http` needs `allowPlainHTTP: true`. `modelIds` maps each drydock model name to the server's name | the Custom `AgentgatewayModel` with the `Completions` format on the `http` listener, a `model` transformation to the server's name, and the Secret's key, or the removal of the caller's `Authorization` header |
-  | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
+  | `agents.<n>.harness` | `agents.<n>.harness` (`kagent` or `build`) | `kagent`: `harnessRef` `kagent-default`. `build`: no Agent, only the AgentTemplate, and each run uses `drydock-build` |
+  | none | `build.*`: `enabled`, `image`, `memoryMiB`, `cpuMillicores`, `commandMinutes`, `maxPatchKiB`, `egressOrigins` ([`build-agent.md`](build-agent.md#limits)) | with `build.enabled`: Harness and EgressPolicy `drydock-build` in `kagent`, a `ModelConfig` `<model>.build` for each build agent's model, and the wider admission rule |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |
   | none | `agents.<n>.models[].allowedEfforts` (optional) | one AgentTemplate `<agent>.<level>` and one `ModelConfig` `<model>.<level>` for each, and `DRYDOCK_AGENT_EFFORTS` for an admitted agent |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the AgentTemplate's `systemPrompt` |
@@ -883,7 +901,8 @@ some that are.
   can call any model the gateway serves, not only its own. That harness has no shell, and no tool it holds can
   make that request. The opt-in subscription agent, on the Claude Code harness, keeps its own tools, shell
   included. Its list of allowed destinations holds the controller and `https://api.anthropic.com`, and not the
-  inference gateway. That is read in kagent's code and not tested.
+  inference gateway. That is read in kagent's code and not tested. A [build agent](build-agent.md) has a shell
+  and may reach the inference gateway, so a program in its sandbox can call every chat model served there.
 - The file tools of the `kagent-default` harness accept any path in the sandbox, not only the workspace,
   and follow a link out of it. kagent 1.1.1 has no switch for `write_file` or `edit_file`, for one agent or
   for all, so telling an agent not to write is an instruction to a model and not a control

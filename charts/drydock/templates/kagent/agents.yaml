@@ -1,6 +1,11 @@
 {{- range $name, $agent := .Values.agents }}
 {{- /* The persona's template, and one "<name>.<level>" for each level of allowedEfforts: the same but for its name and ModelConfig. Only the persona's has an Agent. */}}
+{{- /* A build agent's template names its model's build ModelConfig (templates/build), and it has no Agent: only a per-request Agent runs it, on the build Harness. */}}
+{{- $build := eq (toString $agent.harness) "build" }}
 {{- $templates := list (dict "name" $name "modelConfig" (include "drydock.agentModelConfig" $agent)) }}
+{{- if $build }}
+{{- $templates = list (dict "name" $name "modelConfig" (printf "%s.build" (index $agent.models 0).use)) }}
+{{- end }}
 {{- range include "drydock.allowedEfforts" $agent | fromJsonArray }}
 {{- $templates = append $templates (dict "name" (printf "%s.%s" $name .) "modelConfig" (printf "%s.%s" (index $agent.models 0).use .)) }}
 {{- end }}
@@ -26,6 +31,7 @@ spec:
 {{- end }}
   systemPrompt: {{ $agent.prompt.text | quote }}
 {{- end }}
+{{- if not $build }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
@@ -38,4 +44,5 @@ spec:
       name: {{ $name | quote }}
   harnessRef:
     name: kagent-default
+{{- end }}
 {{- end }}

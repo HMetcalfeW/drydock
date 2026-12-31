@@ -276,15 +276,15 @@ func TestWorkspaceDecodeShape(t *testing.T) {
 func TestRunAgentName(t *testing.T) {
 	t.Parallel()
 	// The vector is the SHA-256 of the six values joined by NUL, computed independently (shasum).
-	assert.Equal(t, testRunName, runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit))
+	assert.Equal(t, testRunName, runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit, false))
 
-	base := runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit)
+	base := runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit, false)
 	names := map[string]string{
-		"the fingerprint": runAgentName("fp0123456789abcde", testDefinition, testRepoURL, testRepoCommit),
-		"the definition":  runAgentName(testFingerprint, otherDefinition, testRepoURL, testRepoCommit),
-		"the URL":         runAgentName(testFingerprint, testDefinition, testRepoURL+"2", testRepoCommit),
-		"the URL case":    runAgentName(testFingerprint, testDefinition, strings.ToLower(testRepoURL), testRepoCommit),
-		"the commit":      runAgentName(testFingerprint, testDefinition, testRepoURL, strings.Repeat("a", 40)),
+		"the fingerprint": runAgentName("fp0123456789abcde", testDefinition, testRepoURL, testRepoCommit, false),
+		"the definition":  runAgentName(testFingerprint, otherDefinition, testRepoURL, testRepoCommit, false),
+		"the URL":         runAgentName(testFingerprint, testDefinition, testRepoURL+"2", testRepoCommit, false),
+		"the URL case":    runAgentName(testFingerprint, testDefinition, strings.ToLower(testRepoURL), testRepoCommit, false),
+		"the commit":      runAgentName(testFingerprint, testDefinition, testRepoURL, strings.Repeat("a", 40), false),
 	}
 	seen := map[string]string{base: "the base"}
 	for what, name := range names {
@@ -303,8 +303,8 @@ func TestRunAgentName(t *testing.T) {
 	assert.NotEqual(t, sum("drydock-run-v1", testFingerprint, testDefinition, "claude-default", testRepoURL, testRepoCommit), base)
 
 	// NUL separators: moving a character across a boundary changes the name.
-	assert.NotEqual(t, runAgentName("ab", "c", testRepoURL, testRepoCommit), runAgentName("a", "bc", testRepoURL, testRepoCommit))
-	assert.Equal(t, base, runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit), "deterministic")
+	assert.NotEqual(t, runAgentName("ab", "c", testRepoURL, testRepoCommit, false), runAgentName("a", "bc", testRepoURL, testRepoCommit, false))
+	assert.Equal(t, base, runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit, false), "deterministic")
 }
 
 func TestRunAgentNamePattern(t *testing.T) {
@@ -365,6 +365,7 @@ func TestWorkspaceFailureTexts(t *testing.T) {
 		{failFailed(5*time.Minute, false), "workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"},
 		{failNotFound, "workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"},
 		{failGone, "workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"},
+		{failBuildChanged, "permission_denied", "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
@@ -613,7 +614,7 @@ func (e *ensureEnv) ensure(ctx context.Context) (string, *workspaceFailure, erro
 }
 
 func (e *ensureEnv) thinAgent(age time.Duration, ready bool) *clusterAgent {
-	return &clusterAgent{uid: "uid-existing", created: e.start.Add(-age), ready: ready, spec: thinSpec(testDefinition, testRepoURL, testRepoCommit, "")}
+	return &clusterAgent{uid: "uid-existing", created: e.start.Add(-age), ready: ready, spec: thinSpec(testDefinition, testRepoURL, testRepoCommit, "", false)}
 }
 
 func TestEnsureRunCreatesThenWaitsForReady(t *testing.T) {
@@ -634,7 +635,7 @@ func TestEnsureRunCreatesThenWaitsForReady(t *testing.T) {
 	assert.Equal(t, 3*time.Second, e.clock.now().Sub(e.start))
 	got := e.cluster.current()
 	require.NotNil(t, got)
-	assert.Equal(t, thinSpec(testDefinition, testRepoURL, testRepoCommit, ""), decodeSpec(t, got.spec))
+	assert.Equal(t, thinSpec(testDefinition, testRepoURL, testRepoCommit, "", false), decodeSpec(t, got.spec))
 }
 
 func decodeSpec(t *testing.T, v any) agentSpec {
@@ -750,7 +751,7 @@ func TestEnsureRunDeleteFailureIsABackendError(t *testing.T) {
 func TestEnsureRunSpecMismatch(t *testing.T) {
 	t.Parallel()
 	spec := func(mutate func(m map[string]any)) any {
-		raw, _ := json.Marshal(thinSpec(testDefinition, testRepoURL, testRepoCommit, ""))
+		raw, _ := json.Marshal(thinSpec(testDefinition, testRepoURL, testRepoCommit, "", false))
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		mutate(m)
@@ -763,9 +764,9 @@ func TestEnsureRunSpecMismatch(t *testing.T) {
 		name  string
 		agent any
 	}{
-		{"another definition", thinSpec(otherDefinition, testRepoURL, testRepoCommit, "")},
-		{"another URL", thinSpec(testDefinition, "https://github.com/octocat/Spoon-Knife", testRepoCommit, "")},
-		{"another commit", thinSpec(testDefinition, testRepoURL, strings.Repeat("a", 40), "")},
+		{"another definition", thinSpec(otherDefinition, testRepoURL, testRepoCommit, "", false)},
+		{"another URL", thinSpec(testDefinition, "https://github.com/octocat/Spoon-Knife", testRepoCommit, "", false)},
+		{"another commit", thinSpec(testDefinition, testRepoURL, strings.Repeat("a", 40), "", false)},
 		{"another harness", spec(func(m map[string]any) { m["harnessRef"] = map[string]any{"name": "claude-default"} })},
 		{"an extra spec key", spec(func(m map[string]any) { m["egressPolicyRefs"] = []any{map[string]any{"name": "x"}} })},
 		{"an inline template", spec(func(m map[string]any) { m["template"] = map[string]any{"inline": map[string]any{"systemPrompt": "x"}} })},
@@ -791,7 +792,7 @@ func TestEnsureRunSpecMismatch(t *testing.T) {
 	t.Run("a mismatch is refused even when the Agent is old and not Ready", func(t *testing.T) {
 		t.Parallel()
 		e := newEnsureEnv(t, nil)
-		e.cluster.set(&clusterAgent{uid: "uid-planted", created: e.start.Add(-time.Hour), spec: thinSpec(otherDefinition, testRepoURL, testRepoCommit, "")})
+		e.cluster.set(&clusterAgent{uid: "uid-planted", created: e.start.Add(-time.Hour), spec: thinSpec(otherDefinition, testRepoURL, testRepoCommit, "", false)})
 		_, _, err := e.ensure(e.ctx(t, 90*time.Second))
 		require.ErrorIs(t, err, errNameConflict)
 		assert.Zero(t, e.events.count("delete"), "an Agent the filter did not make for these inputs is never deleted")
@@ -818,7 +819,7 @@ func TestEnsureRunCreateRace(t *testing.T) {
 		e := newEnsureEnv(t, nil)
 		e.cluster.createStatus = http.StatusConflict
 		e.cluster.createBody = statusBody(409, "AlreadyExists", "already exists")
-		e.cluster.racing = &clusterAgent{uid: "uid-other", created: e.start, ready: true, spec: thinSpec(otherDefinition, testRepoURL, testRepoCommit, "")}
+		e.cluster.racing = &clusterAgent{uid: "uid-other", created: e.start, ready: true, spec: thinSpec(otherDefinition, testRepoURL, testRepoCommit, "", false)}
 		_, _, err := e.ensure(e.ctx(t, 90*time.Second))
 		require.ErrorIs(t, err, errNameConflict)
 		assert.Zero(t, e.events.count("delete"))
@@ -964,15 +965,17 @@ func withUnknownKey(t *testing.T, spec agentSpec) map[string]any {
 func TestEnsureRunPresent(t *testing.T) {
 	t.Parallel()
 	const private = "https://github.com/example-org/private-repo"
-	// of puts the Agent that the gateway makes for testFingerprint from these values, under its own name.
-	of := func(template, url, secret string) func(*ensureEnv) {
+	// on puts the Agent that the gateway makes for testFingerprint from these values, under its own name, and
+	// of one that does not build.
+	on := func(template, url, secret string, build bool) func(*ensureEnv) {
 		return func(e *ensureEnv) {
 			a := e.thinAgent(time.Hour, true)
-			a.spec = thinSpec(template, url, testRepoCommit, secret)
-			e.cluster.name = runAgentName(testFingerprint, template, url, testRepoCommit)
+			a.spec = thinSpec(template, url, testRepoCommit, secret, build)
+			e.cluster.name = runAgentName(testFingerprint, template, url, testRepoCommit, build)
 			e.cluster.set(a)
 		}
 	}
+	of := func(template, url, secret string) func(*ensureEnv) { return on(template, url, secret, false) }
 	as := func(spec any) func(*ensureEnv) {
 		return func(e *ensureEnv) {
 			a := e.thinAgent(time.Hour, true)
@@ -981,7 +984,7 @@ func TestEnsureRunPresent(t *testing.T) {
 		}
 	}
 	changed := func(secret string) func(*ensureEnv) {
-		return as(withUnknownKey(t, thinSpec(testDefinition, testRepoURL, testRepoCommit, secret)))
+		return as(withUnknownKey(t, thinSpec(testDefinition, testRepoURL, testRepoCommit, secret, false)))
 	}
 	for _, tc := range []struct {
 		name  string
@@ -991,14 +994,21 @@ func TestEnsureRunPresent(t *testing.T) {
 	}{
 		{"present", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, true)) }, nil, nil},
 		{"present and not Ready", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, false)) }, nil, nil},
+		{"of a shape that shows no Harness", func(e *ensureEnv) {
+			a := e.thinAgent(time.Hour, true)
+			a.spec = map[string]any{"harnessRef": map[string]any{"name": runHarness}, "other": true}
+			e.cluster.set(a)
+		}, failChanged, nil},
 		{"absent", func(*ensureEnv) {}, failGone, nil},
 		{"with a spec that is not the thin shape", changed(""), failChanged, nil},
 		{"with a changed spec and a credential that is not listed", changed(testRefName), failChanged, nil},
-		{"under a name that its spec does not give", as(thinSpec("review", testRepoURL, testRepoCommit, "")), failChanged, nil},
+		{"under a name that its spec does not give", as(thinSpec("review", testRepoURL, testRepoCommit, "", false)), failChanged, nil},
 		{"with a credential that is not listed", of(testDefinition, private, testRefName), failDelisted, nil},
 		{"at an effort level of an offered agent", of(testDefinition+".high", testRepoURL, ""), nil, nil},
 		{"of an agent that is not offered", of("review", testRepoURL, ""), failNotOffered, nil},
 		{"at an effort level of an agent that is not offered", of("review.high", testRepoURL, ""), failNotOffered, nil},
+		{"of an agent that no longer builds", on(testDefinition, testRepoURL, "", true), failBuildChanged, nil},
+		{"of a build agent that is not offered", on("review", testRepoURL, "", true), failNotOffered, nil},
 		{"an API error", func(e *ensureEnv) { e.cluster.getStatus = 500 }, nil, errBackend},
 		{"a refusal", func(e *ensureEnv) { e.cluster.getStatus = 403 }, nil, errAgentRefused},
 	} {

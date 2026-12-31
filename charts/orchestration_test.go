@@ -450,8 +450,10 @@ func TestOrchestrationAgentDefinitionsEveryProfile(t *testing.T) {
 			args := append(c.args(), orchestrationArgs()...)
 			out := renderOK(t, args...)
 			docs := parseDocs(t, out)
-			// The probe's Agent comes from subscription mode, not from agents, and only the list admits it.
+			// The probe's Agent comes from subscription mode, not from agents, and only the list admits it. A
+			// build agent is declared with a template and no Agent.
 			declared := slices.DeleteFunc(namesOf(docs, "Agent"), func(name string) bool { return name == "subscription-probe" })
+			declared = append(declared, buildAgentNames(docs)...)
 			require.Subset(t, declared, []string{"sample", "review"})
 			want := map[string]definition{}
 			for _, name := range declared {

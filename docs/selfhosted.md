@@ -192,7 +192,8 @@ public address, and it does not claim that nothing leaves your network:
 |---|---|
 | The decision model. `suggest_agent`, and `prepare_invoke` with no agent, send the message text to its provider | [Turn it off](#keep-every-model-call-on-your-server), or use `mock`, whose decision model stays in the cluster |
 | Agents still bound to a hosted model | Use `mock`, where the script refuses them |
-| Every agent's sandbox may connect to `https://api.openai.com`, which kagent 1.1.1 adds. drydock sends nothing there, but a program in a sandbox could | Block it at your firewall. See [where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect) |
+| Every agent's sandbox, a [build agent's](build-agent.md) and the subscription agent's excepted, may connect to `https://api.openai.com`, which kagent 1.1.1 adds. drydock sends nothing there, but a program in a sandbox could | Block it at your firewall. See [where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect) |
+| A [build agent](build-agent.md). It takes no model of yours, and its sandbox reaches the hosts in `build.egressOrigins` | Leave build agents off, which is the default |
 | GitHub: a run on a repository clones it and looks it up | Needed for repository runs |
 | The model server: cloud models, usage data, a proxy that forwards | Turn them off (step 1), and put a firewall on the server |
 | [Subscription mode](subscription.md) | Leave it off. It sends to Anthropic |
@@ -222,7 +223,8 @@ It never calls your server when you apply. A wrong address, key or model name pa
 request.
 
 On each request the gateway accepts only `POST /v1/chat/completions` for the model, replaces the model name with
-yours and adds your key. With no `secretRef` it removes the caller's `Authorization` header. It has no other
+yours and adds your key. With no `secretRef` it removes the caller's `Authorization` header. While
+[build agents](build-agent.md) are on, it also removes the `x-api-key` header. It has no other
 model to fall back to. `inference.retry` and `inference.timeouts` apply as to any model (see
 [`resilience.md`](resilience.md)), so a retry sends the prompt to your server again.
 

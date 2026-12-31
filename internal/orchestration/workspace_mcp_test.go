@@ -43,6 +43,8 @@ type wsKube struct {
 	// onList, when set, runs on each list of the collection, before it is answered.
 	onList     func()
 	deletedUID string
+	// canaries is the spec of each dry-run create.
+	canaries []any
 }
 
 func (k *wsKube) put(name string, a *clusterAgent) {
@@ -89,6 +91,11 @@ func (k *wsKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.RawQuery == "dryRun=All":
 		k.events.add("canary")
+		var obj struct {
+			Spec any `json:"spec"`
+		}
+		_ = json.Unmarshal(body, &obj)
+		k.canaries = append(k.canaries, obj.Spec)
 		write(k.canaryStatus, k.canaryBody)
 	case r.Method == http.MethodPost:
 		k.events.add("create")
@@ -283,7 +290,7 @@ func (e *wsEnv) writes() int {
 }
 
 func (e *wsEnv) runName(prep prepareInvokeOutput) string {
-	return runAgentName(prep.PrincipalFingerprint, "sample", testRepoURL, testRepoCommit)
+	return runAgentName(prep.PrincipalFingerprint, "sample", testRepoURL, testRepoCommit, false)
 }
 
 // sent returns the message IDs and paths of every SendMessage the controller received.
@@ -490,7 +497,7 @@ func TestWorkspaceInvoke(t *testing.T) {
 		assert.Equal(t, 1, e.events.count("create"))
 		assert.Zero(t, e.events.count("delete"))
 		assert.Equal(t, 2, e.events.count("github"), "once at prepare and once before the create")
-		wantSpec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit, ""))
+		wantSpec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit, "", false))
 		require.NoError(t, err)
 		assert.JSONEq(t, string(wantSpec), mustJSON(t, e.kube.spec(prep.RunAgent)))
 		ids, paths := e.sent()
@@ -543,7 +550,7 @@ func TestWorkspaceInvoke(t *testing.T) {
 		prep := e.prepare(s, wsArg())
 		e.kube.put(prep.RunAgent, &clusterAgent{
 			uid: "uid-old", created: e.clock.now().Add(-6 * time.Minute),
-			spec: thinSpec("sample", testRepoURL, testRepoCommit, ""),
+			spec: thinSpec("sample", testRepoURL, testRepoCommit, "", false),
 		})
 		assertFailure(t, e.invoke(s, prep), "workspace_failed")
 		assert.Equal(t, "uid-old", e.kube.deletedUID)
@@ -588,7 +595,7 @@ func TestWorkspaceInvoke(t *testing.T) {
 		e := newWSEnv(t)
 		s := e.session(testTokenA)
 		prep := e.prepare(s, wsArg())
-		e.kube.put(prep.RunAgent, &clusterAgent{uid: "uid-other", created: e.clock.now(), ready: true, spec: thinSpec("review", testRepoURL, testRepoCommit, "")})
+		e.kube.put(prep.RunAgent, &clusterAgent{uid: "uid-other", created: e.clock.now(), ready: true, spec: thinSpec("review", testRepoURL, testRepoCommit, "", false)})
 		assertFailure(t, e.invoke(s, prep), "internal")
 		e.assertNothingSentOrWritten()
 	})
@@ -698,7 +705,7 @@ func (e *wsEnv) seedRunSession(present bool) {
 		return false
 	}
 	if present {
-		e.kube.put(run, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true, spec: thinSpec("sample", testRepoURL, testRepoCommit, "")})
+		e.kube.put(run, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true, spec: thinSpec("sample", testRepoURL, testRepoCommit, "", false)})
 	}
 }
 
@@ -1062,7 +1069,7 @@ func TestWorkspaceDeletingAgentIsNotUsed(t *testing.T) {
 		s := e.session(testTokenA)
 		prep := e.prepare(s, wsArg())
 		e.kube.put(prep.RunAgent, &clusterAgent{
-			uid: "uid-run", created: e.clock.now(), ready: true, deleting: true, spec: thinSpec("sample", testRepoURL, testRepoCommit, ""),
+			uid: "uid-run", created: e.clock.now(), ready: true, deleting: true, spec: thinSpec("sample", testRepoURL, testRepoCommit, "", false),
 		})
 		assertFailure(t, e.invoke(s, prep), "workspace_preparing")
 		e.assertNothingSentOrWritten()

@@ -789,11 +789,13 @@ type routedReceipt struct {
 
 // testPrepareRouting calls prepare_invoke with no agent: the filter asks the decision model, which the mock
 // answers at 0.8, above the filter's 0.7, so the receipt names the agent the task names. It only prepares, so
-// the mock's chat counters must not move; with one admitted agent no model is called.
+// the mock's chat counters must not move; with one candidate no model is called. A build agent is no candidate
+// for a request without a workspace.
 func testPrepareRouting(ctx context.Context, t *testing.T, s *mcp.ClientSession, orch orchestrationRelease) {
 	t.Helper()
 	allowed := slices.Sorted(slices.Values(orch.callableAgents()))
-	require.NotEmpty(t, allowed, "the orchestration gateway admits at least one agent")
+	allowed = slices.DeleteFunc(allowed, func(name string) bool { return slices.Contains(orch.builds, name) })
+	require.NotEmpty(t, allowed, "the orchestration gateway admits at least one agent that is no build agent")
 	message := "please hand this to " + allowed[len(allowed)-1]
 	want := mockChoiceWinner(allowed, message)
 
@@ -809,7 +811,7 @@ func testPrepareRouting(ctx context.Context, t *testing.T, s *mcp.ClientSession,
 	if len(allowed) == 1 {
 		assert.Equal(t, "only-candidate", got.Routing.Source)
 		assert.InDelta(t, 1.0, got.Routing.Confidence, 1e-9)
-		assert.Equal(t, before, after, "with one admitted agent the decision model must not be called")
+		assert.Equal(t, before, after, "with one candidate the decision model must not be called")
 		return
 	}
 	assert.Equal(t, "decision-model", got.Routing.Source)
@@ -819,7 +821,7 @@ func testPrepareRouting(ctx context.Context, t *testing.T, s *mcp.ClientSession,
 	for _, c := range got.Routing.Candidates {
 		names = append(names, c.Name)
 	}
-	assert.ElementsMatch(t, allowed, names, "the receipt names every agent the caller may invoke")
+	assert.ElementsMatch(t, allowed, names, "the receipt names every agent that takes the request")
 	assert.Equal(t, before.Requests+1, after.Requests, "decisions.requests")
 	assert.Equal(t, before.Models[orch.DecisionModel]+1, after.Models[orch.DecisionModel], "decisions.models[%s]", orch.DecisionModel)
 }

@@ -129,7 +129,7 @@ installs the same fixture and runs the tests the script lists for it, each of wh
 | `failures` | refused model calls, a dead backend, failed invocations and inference resilience |
 | `runs` | per-request Agents and their sessions |
 | `tasks` | tasks and runs through the gateway: stopping, listing, parallel runs, output schema, redelivery, personas |
-| `build` | `TestBuildHarnessProof`, after it builds the build agent's image and pushes it to the local registry |
+| `build` | the build agent: its image, credentials, network, admission and runs through the gateway, one at a time. The shard builds the image first and sets `build.enabled`. `TestCrashedBuildRunEndsFailed` runs last, because it kills the worker |
 
 `TestCrashedRunEndsFailed` kills the worker pod that runs every sandbox. `TestSandboxNetworkFromInside` turns the
 sandbox shell on in the kagent controller's configuration, sends requests from inside a sandbox and turns the shell

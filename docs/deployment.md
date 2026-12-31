@@ -209,11 +209,14 @@ agents:
 
 The schema requires the harness, one model and the prompt. The description and the level are optional.
 
-- `harness` is `kagent`, the harness with no shell.
+- `harness` is `kagent`, the harness with no shell, or `build`, an agent with a shell that changes code and
+  returns a patch. `build` needs `build.enabled` and `workspace: true`, takes a model on an `anthropic`, `bedrock`
+  or `mock` provider, and takes no level and no output schema ([Build agents](build-agent.md)).
 - `workspace: true` lets a caller give the agent one GitHub repository, public or
   [listed as private](#list-a-private-repository), at a commit
   ([`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)). It is a boolean. Without
   it, or with `false`, the agent takes no repository, and your own agent needs it if callers run it on one.
+  A build agent takes a public repository only.
   Set it only on an agent whose job is to read the repository: an agent that reads only its message can
   report that it found nothing without having read any of it.
 - `models[].use` names exactly one model that the release declares. A name the release does not declare
@@ -231,7 +234,7 @@ The schema requires the harness, one model and the prompt. The description and t
   release holds, so after you upgrade drydock a caller can use `effort` only once `make orchestration` has
   rebuilt the filter.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
-- Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
+- Choose a name that no shipped agent uses (`sample`, `build`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
   `docs-check`, `finding-check` and `threat-model` are taken).
   A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
@@ -302,6 +305,31 @@ It also limits a [folder uploaded with `drydock-snapshot`](local-folders.md), wh
 checks. `orchestration.snapshotStorageMiB` is the most all uploads may hold at once (1024 by default). Where
 `maxRepositoryMiB` is higher, the store holds that much instead. The other `snapshot*` keys are listed in
 [Local folders](local-folders.md#values).
+
+## Build agents
+
+A [build agent](build-agent.md) has a shell in its sandbox, changes code and returns a patch that you apply. It is
+off by default. Turn it on with a `build` block in your file:
+
+```yaml
+build:
+  enabled: true
+  image: <the address that make build-image printed, by digest>
+```
+
+| Key | Default | Range |
+|---|---|---|
+| `build.enabled` | `false` | `true` or `false` |
+| `build.image` | none, and required when enabled | an image pinned by `@sha256:` digest |
+| `build.memoryMiB` | 2000 | 1024 to 30720 |
+| `build.cpuMillicores` | 2000 | 250 to 16000 |
+| `build.commandMinutes` | 20 | 1 to 120 |
+| `build.maxPatchKiB` | 24 | 4 to 24 |
+| `build.egressOrigins` | the Go module proxy and checksum database, GitHub and its release downloads, `dl.k8s.io` and `get.helm.sh` | 1 to 16 `https://` hostnames |
+
+`make profile` does not carry `build` over, so keep the block in your file. A run without it turns build agents
+off. [Build agents](build-agent.md#turn-it-on) has the steps, what each limit is for and what a build sandbox can
+still do.
 
 ## List a private repository
 
@@ -471,7 +499,7 @@ are fixed, 100m of CPU, 128 MiB of memory and 64 MiB of ephemeral storage, and t
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds twelve persona files. Each is a values file that adds one agent, and states its
+`charts/drydock/personas/` holds thirteen persona files. Each is a values file that adds one agent, and states its
 model and its level:
 
 | Personas | Model | Level | Installs under |
@@ -482,6 +510,7 @@ model and its level:
 | `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
 | `general-fast`, `docs-check` | `deepseek-v4-1-flash` | `xhigh` | the same |
 | `test-gaps` | `glm-5-3-flash` | none | a selection that names `openrouter`, with a deployment file that declares the model |
+| `build` | `claude-sonnet-5-5` | none | every selection, with [`build.enabled` and `build.image`](#build-agents) set |
 
 The maintainers' example declares both DeepSeek models and `glm-5-3-flash`. A run that lists a persona whose
 model no file declares is refused before anything changes. List the personas you want in `DRYDOCK_VALUES`,
@@ -523,7 +552,8 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/dry
 ```
 
 The same rebinding works for `sample`, `review`, `triage`, `security-verify`, `threat-model` and
-`finding-check`. A rebind of `finding-check` should pick another model family than the audit's. The example
+`finding-check`. `build` can move only to a model on an `anthropic`, `bedrock` or `mock` provider, and takes no
+level. A rebind of `finding-check` should pick another model family than the audit's. The example
 already moves `sample` onto `deepseek-v4-1-flash` this way.
 
 ## Whose file you apply

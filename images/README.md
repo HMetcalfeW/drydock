@@ -14,8 +14,9 @@ describes. Each base image is pinned by digest.
 
 ## Images on another cluster
 
-Three chart keys take an image that another cluster pulls from a registry. A fourth, `subscription.image`,
-belongs to [subscription mode](#claude-subscription), which `make subscription-image` sets up on kind only.
+Three chart keys take an image that another cluster pulls from a registry. Two more work on kind only:
+`subscription.image` belongs to [subscription mode](#claude-subscription), which `make subscription-image` sets up,
+and `build.image` to [build agents](#build-agent), whose image `make build-image` builds.
 
 | Chart key | Image |
 |---|---|
