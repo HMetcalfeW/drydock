@@ -75,11 +75,11 @@ func (e *routingEnv) assertUndecided(res *mcp.CallToolResult, candidates ...stri
 	e.assertNothingSentOrWritten()
 }
 
-// criteriaKeys are the agents the filter offered the decision model in its n-th request.
-func (e *routingEnv) criteriaKeys(n int) []string {
+// criteriaKeys are the agents the filter offered the decision model in its first request.
+func (e *routingEnv) criteriaKeys() []string {
 	e.t.Helper()
 	e.gw.mu.Lock()
-	body := e.gw.bodies[n]
+	body := e.gw.bodies[0]
 	e.gw.mu.Unlock()
 	var req decisionsRequest
 	require.NoError(e.t, json.Unmarshal([]byte(body), &req))
@@ -177,7 +177,7 @@ func TestRoutingDecisionRequest(t *testing.T) {
 			assert.NotContains(t, body, banned)
 		}
 		assert.Empty(t, e.gw.headers[0].Get("Authorization"), "the caller's bearer never goes to the model")
-		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys(0))
+		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys())
 	})
 	t.Run("a description reaches the model for a candidate that has one", func(t *testing.T) {
 		e := newRoutingEnv(t, choiceReply("review", 0.9, ""), decisionsTimeout, func(c *Config) {
@@ -191,11 +191,11 @@ func TestRoutingDecisionRequest(t *testing.T) {
 		e := newRoutingEnv(t, choiceReply("extra", 0.9, ""), decisionsTimeout, more)
 		prep := decodeStructured[prepareInvokeOutput](t, e.route(e.session(testTokenA), routeMessage, nil))
 		assert.Equal(t, agentRef{agentNamespace, "extra"}, prep.Agent, "an allowed agent with no definition may be routed to")
-		assert.ElementsMatch(t, []string{"extra", "review", "sample"}, e.criteriaKeys(0))
+		assert.ElementsMatch(t, []string{"extra", "review", "sample"}, e.criteriaKeys())
 
 		e = newRoutingEnv(t, choiceReply("review", 0.9, ""), decisionsTimeout, more)
 		require.False(t, e.route(e.session(testTokenA), routeMessage, wsArg()).IsError)
-		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys(0), "with a workspace, only agents that take one")
+		assert.ElementsMatch(t, []string{"review", "sample"}, e.criteriaKeys(), "with a workspace, only agents that take one")
 	})
 }
 
@@ -311,16 +311,23 @@ func TestRoutingRefusesBeforeAnyModelCall(t *testing.T) {
 		cfg  func(*Config)
 		args map[string]any
 		code string
+		text string // the exact text, where the case pins it
 	}{
-		{"a request over 16384 bytes", nil, map[string]any{"message": strings.Repeat("a", maxSuggestTask+1)}, "invalid_argument"},
-		{"a blank request", nil, map[string]any{"message": " \n "}, "invalid_argument"},
-		{"an agent and a session", nil, map[string]any{"message": routeMessage, "agent": agentArg("review"), "session_id": "sess-run"}, "invalid_argument"},
-		{"a workspace with a session", nil, map[string]any{"message": routeMessage, "session_id": "sess-run", "workspace": wsArg()}, "invalid_argument"},
-		{"a malformed workspace", nil, map[string]any{"message": routeMessage, "workspace": map[string]any{"url": "http://github.com/o/r", "commit": testRepoCommit}}, "invalid_argument"},
-		{"a short commit", nil, map[string]any{"message": routeMessage, "workspace": map[string]any{"url": testRepoURL, "commit": "7fd1a60"}}, "invalid_argument"},
-		{"a workspace with no Kubernetes client", func(c *Config) { c.Runs = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
-		{"a workspace with no declared agent", func(c *Config) { c.Definitions, c.WorkspaceAgents = nil, nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
-		{"a workspace with no workspace agent", func(c *Config) { c.WorkspaceAgents = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
+		{name: "a request over 16384 bytes", args: map[string]any{"message": strings.Repeat("a", maxSuggestTask+1)}, code: "invalid_argument"},
+		{name: "a blank request", args: map[string]any{"message": " \n "}, code: "invalid_argument"},
+		{name: "an agent and a session", args: map[string]any{"message": routeMessage, "agent": agentArg("review"), "session_id": "sess-run"}, code: "invalid_argument"},
+		{name: "a workspace with a session", args: map[string]any{"message": routeMessage, "session_id": "sess-run", "workspace": wsArg()}, code: "invalid_argument"},
+		{name: "a malformed workspace", args: map[string]any{"message": routeMessage, "workspace": map[string]any{"url": "http://github.com/o/r", "commit": testRepoCommit}}, code: "invalid_argument"},
+		{name: "a short commit", args: map[string]any{"message": routeMessage, "workspace": map[string]any{"url": testRepoURL, "commit": "7fd1a60"}}, code: "invalid_argument"},
+		{name: "a workspace with no Kubernetes client", cfg: func(c *Config) { c.Runs = nil }, args: map[string]any{"message": routeMessage, "workspace": wsArg()}, code: "permission_denied"},
+		{
+			name: "a workspace with no declared agent", cfg: func(c *Config) { c.Definitions, c.WorkspaceAgents = nil, nil },
+			args: map[string]any{"message": routeMessage, "workspace": wsArg()}, code: "permission_denied", text: "no agent takes a workspace",
+		},
+		{
+			name: "a workspace with no workspace agent", cfg: func(c *Config) { c.WorkspaceAgents = nil },
+			args: map[string]any{"message": routeMessage, "workspace": wsArg()}, code: "permission_denied", text: "no agent takes a workspace",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mutate []func(*Config)
@@ -328,7 +335,11 @@ func TestRoutingRefusesBeforeAnyModelCall(t *testing.T) {
 				mutate = append(mutate, tc.cfg)
 			}
 			e := newRoutingEnv(t, never, decisionsTimeout, mutate...)
-			assertFailure(t, e.call(e.session(testTokenA), "prepare_invoke", tc.args), tc.code)
+			res := e.call(e.session(testTokenA), "prepare_invoke", tc.args)
+			assertFailure(t, res, tc.code)
+			if tc.text != "" {
+				assert.Equal(t, tc.text, toolText(res))
+			}
 			assert.Zero(t, e.gw.calls())
 			e.assertNothingSentOrWritten()
 			assert.Zero(t, e.events.count("github"))
@@ -429,7 +440,7 @@ func TestRoutedReceiptIsBound(t *testing.T) {
 		e, s, prep := routed(t, wsArg())
 		res := e.call(s, "invoke_agent", args(prep, "review", wsArg()))
 		require.False(t, res.IsError, "%+v", res)
-		assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "review", testRepoURL, testRepoCommit), prep.RunAgent)
+		assert.Equal(t, runAgentName(prep.PrincipalFingerprint, "review", testRepoURL, testRepoCommit, false), prep.RunAgent)
 		assert.True(t, e.kube.has(prep.RunAgent))
 		assert.Equal(t, 1, e.gw.calls())
 	})

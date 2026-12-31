@@ -152,7 +152,8 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 		golden string // the golden to compare with; empty means the render of args
 	}
 	var all []tc
-	for _, c := range append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs}) {
+	for _, c := range append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs},
+		renderCase{name: "mock-orchestration-build", args: decisionBuildArgs}) {
 		all = append(all, tc{name: c.name, args: c.args(), golden: c.name})
 	}
 	all = append(all,
@@ -180,8 +181,10 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 			facts := factsOf(t, helmDryRun(t, c.args...))
 			assert.Equal(t, names(t, rendered, "AgentgatewayModel"), facts.models, "the models jq derives are the ones the chart renders")
 			assert.NotEmpty(t, facts.models)
-			// The subscription probe is an agent of the chart's own, not one of the values'.
+			// The subscription probe is an agent of the chart's own, not one of the values'. A build agent is
+			// one of the values' with no Agent.
 			wantAgents := slices.DeleteFunc(names(t, rendered, "Agent"), func(n string) bool { return n == "subscription-probe" })
+			wantAgents = slices.Sorted(slices.Values(append(wantAgents, buildAgentNames(parseDocs(t, rendered))...)))
 			assert.Equal(t, wantAgents, facts.agents, "the agents jq derives are the ones the chart renders")
 			// A decision model is served by the decisions listener: the golden renders it, and jq says so.
 			assert.Equal(t, strings.Contains(rendered, "name: decisions"), facts.decisions, "jq flags a decision model exactly when the render has the decisions listener")

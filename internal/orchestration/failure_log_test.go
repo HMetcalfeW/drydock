@@ -531,7 +531,7 @@ func TestKubernetesRefusalsAreLogged(t *testing.T) {
 		{"admission open", func(k *wsKube) { k.canaryStatus, k.canaryBody = 201, "{}" }, "admission_not_enforcing", 201, true},
 		{"another policy's denial", func(k *wsKube) { k.canaryBody = policyDenial(planted) }, "admission_not_enforcing", 422, true},
 		{"name conflict", func(k *wsKube) {
-			name := runAgentName(principalFingerprint("https://"+testHost, makeTestIdentity(testSubject, "uid")), "sample", testRepoURL, testRepoCommit)
+			name := runAgentName(principalFingerprint("https://"+testHost, makeTestIdentity(testSubject, "uid")), "sample", testRepoURL, testRepoCommit, false)
 			k.put(name, &clusterAgent{uid: "u", created: k.clock.now(), ready: true, spec: map[string]any{"other": planted}})
 		}, classConflict, 0, true},
 	} {

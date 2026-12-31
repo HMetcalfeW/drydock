@@ -70,9 +70,10 @@ readonly PROFILES_TESTS=(TestOpenRouterProfileThroughMock TestBedrockProfileThro
 readonly FAILURES_TESTS=(TestRefusedModelCalls TestDeadBackendFailsTask TestProfileSwapRestores TestOrchestratorFailedInvocationKeepsReference TestOrchestratorLabelsRefusedModelCall TestInferenceResilience)
 readonly RUNS_TESTS=(TestPerRequestResendAfterRecreate TestPerRequestEffortThroughGateway TestPerRequestTaskOutlivesItsAgent TestPerRequestRunThroughGateway TestRunSessionsListedOnlyToTheirCaller TestPerRequestBranchRefThroughGateway TestPerRequestAgentCannotBeNamed TestPerRequestAgentsAreMCPOnly TestPerRequestSessionAfterAgentDeleted TestPerRequestAgentFinalizerRemoval TestPerRequestRefusals TestPerRequestEffortAdmission)
 readonly TASKS_TESTS=(TestCancelTaskThroughGateway TestOrchestratorGateway TestListRunsThroughGateway TestParallelRunsOverlap TestOutputSchemaThroughGateway TestTaskRedeliveryRunsTheModelOnce TestReviewLostAckRecoveryDispatchesOnce TestPersonasThroughGateway)
-# build: runs the build agent's image in sandboxes, fills the worker pool and kills the worker. Its test skips
-# itself unless DRYDOCK_E2E_BUILD_IMAGE is set, which only this shard does.
-readonly BUILD_TESTS=(TestBuildHarnessProof)
+# build: the release's build agent, with build switched on for this shard alone, on the image the shard built.
+# It runs that image in sandboxes, fills the worker pool and, last of all, kills the worker. Each test skips
+# itself unless DRYDOCK_E2E_BUILD_IMAGE is set, which only this shard does. None calls t.Parallel.
+readonly BUILD_TESTS=(TestBuildHarnessProof TestBuildSandboxHoldsNoCredential TestBuildAgentEgress TestReviewAgentsHaveNoShellBesideBuild TestOnlyBuildAgentsUseTheBuildHarness TestBuildAgentRunsThroughGateway TestBuildAgentAdmission TestCrashedBuildRunEndsFailed)
 # UNINSTALL_TEST removes the release. It skips itself unless DRYDOCK_E2E_UNINSTALL=true, which only shard
 # cluster sets, in a run of its own.
 readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
@@ -280,8 +281,11 @@ require_owned_cluster() {
     die "the generated kubeconfig must identify the local CI kind cluster"
 }
 
+# install_fixture SHARD IMAGE: IMAGE is the build agent's image by digest for shard build, else empty.
 install_fixture() {
-  local shard="$1"
+  local shard="$1" image="$2"
+  local personas=(-f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml
+    -f charts/drydock/personas/security-verify.yaml)
   docker build -f images/orchestration-filter/Dockerfile -t "$IMAGE" .
   kind load docker-image "$IMAGE" --name "$CLUSTER"
   docker build -f images/snapshot-store/Dockerfile -t "$STORE_IMAGE" .
@@ -302,8 +306,10 @@ install_fixture() {
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
     printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
-    # The build shard's test applies these two Agents by hand.
-    [ "$shard" != build ] || printf '    - %s\n' e2e-build e2e-build-warm
+    # Shard build applies this Agent by hand, beside the release's build agent, which needs no entry.
+    [ "$shard" != build ] || printf '    - %s\n' e2e-build-warm
+    # The smallest patch limit the chart takes, so that a small change is over it.
+    [ "$shard" != build ] || printf 'build:\n  enabled: true\n  image: %s\n  maxPatchKiB: 4\n' "$image"
   } >"$overlay"
   # A private repository list takes exactly one caller, and this fixture admits three, so the synthetic entry
   # and that caller go in a file of their own, which TestPrivateRepository applies for its duration. The
@@ -317,10 +323,9 @@ install_fixture() {
   # security-review and security-audit-max are admitted above but not installed here: no check in this fixture
   # calls them. security-review's model is claude-opus-5-6, which the mock profile serves, the same as
   # security-verify's. security-audit-max needs an OpenRouter model, so the OpenRouter e2e run installs it.
+  [ "$shard" != build ] || personas+=(-f charts/drydock/personas/build.yaml)
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
-    -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
-    -f charts/drydock/personas/security-verify.yaml \
-    --server-side=true --force-conflicts
+    "${personas[@]}" --server-side=true --force-conflicts
 }
 
 require_denied() {
@@ -364,7 +369,7 @@ check_gateway_test_files() {
   local extra
   command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that test/gatewayreview builds from tracked files only"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum test/gatewayreview internal/prreview internal/orchestration | tr '\0' '\n')" ||
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum test/gatewayreview internal/prreview internal/secretrules internal/orchestration | tr '\0' '\n')" ||
     die "git cannot list the files test/gatewayreview builds from; is $ROOT a git work tree?"
   [ -z "$extra" ] || die "the gateway acceptance test sources hold files git does not track (untracked or ignored); go test would compile them. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
@@ -591,7 +596,7 @@ test_fixture() {
     die "the orchestration fixture requires the freshly deployed drydock release"
 
   [ "$shard" != build ] || build_image="$(build_agent_image)"
-  install_fixture "$shard"
+  install_fixture "$shard" "$build_image"
   wait_for_gateway
   kubectl -n "$NS" wait --for=condition=Ready agent/review --timeout=10m ||
     die "the review agent did not become ready"

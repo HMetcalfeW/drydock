@@ -132,8 +132,8 @@ func (e *runsEnv) fingerprint(token string) string {
 // addRun installs the Agent the gateway would create for this caller, definition, repository and commit.
 func (e *runsEnv) addRun(token, definition, url, commit string) string {
 	e.t.Helper()
-	name := runAgentName(e.fingerprint(token), definition, url, commit)
-	e.kube.put(name, &clusterAgent{uid: "uid-" + name, created: e.clock.now(), ready: true, spec: thinSpec(definition, url, commit, "")})
+	name := runAgentName(e.fingerprint(token), definition, url, commit, false)
+	e.kube.put(name, &clusterAgent{uid: "uid-" + name, created: e.clock.now(), ready: true, spec: thinSpec(definition, url, commit, "", false)})
 	return name
 }
 
@@ -424,11 +424,11 @@ func TestListSessionsRunsAreTheCallersOwn(t *testing.T) {
 		e := newRunsEnv(t, func(c *Config) {
 			c.Definitions["review"] = Definition{Model: "claude-sonnet-5-5", Provider: "mock"}
 		})
-		name := runAgentName(e.fingerprint(testTokenA), "sample", testRepoURL, testRepoCommit)
+		name := runAgentName(e.fingerprint(testTokenA), "sample", testRepoURL, testRepoCommit, false)
 		e.addRunSession(testTokenA, name, "session-x", ready)
 		spec := func(mutate func(map[string]any)) any {
 			var out map[string]any
-			require.NoError(t, json.Unmarshal([]byte(mustJSON(t, thinSpec("sample", testRepoURL, testRepoCommit, ""))), &out))
+			require.NoError(t, json.Unmarshal([]byte(mustJSON(t, thinSpec("sample", testRepoURL, testRepoCommit, "", false))), &out))
 			mutate(out)
 			return out
 		}
@@ -437,9 +437,9 @@ func TestListSessionsRunsAreTheCallersOwn(t *testing.T) {
 		}
 		own := repoSpec{URL: testRepoURL, Ref: testRepoCommit}
 		for label, bad := range map[string]any{
-			"another definition":  thinSpec("review", testRepoURL, testRepoCommit, ""),
-			"another commit":      thinSpec("sample", testRepoURL, otherCommit, ""),
-			"another repository":  thinSpec("sample", otherRepoURL, testRepoCommit, ""),
+			"another definition":  thinSpec("review", testRepoURL, testRepoCommit, "", false),
+			"another commit":      thinSpec("sample", testRepoURL, otherCommit, "", false),
+			"another repository":  thinSpec("sample", otherRepoURL, testRepoCommit, "", false),
 			"another harness":     spec(func(m map[string]any) { m["harnessRef"] = map[string]any{"name": "claude-default"} }),
 			"a second repository": spec(repos(own, repoSpec{URL: otherRepoURL, Ref: otherCommit})),
 			"no repository":       spec(repos()),
@@ -466,7 +466,7 @@ func TestListSessionsRunsAreTheCallersOwn(t *testing.T) {
 		other := e.addRun(testTokenA, "review", testRepoURL, testRepoCommit)
 		e.addRunSession(testTokenA, other, "session-of-review", ready)
 		for _, name := range []string{"sample", "dd-run-not-a-name"} {
-			e.kube.put(name, &clusterAgent{uid: "u", created: e.clock.now(), ready: true, spec: thinSpec("sample", testRepoURL, testRepoCommit, "")})
+			e.kube.put(name, &clusterAgent{uid: "u", created: e.clock.now(), ready: true, spec: thinSpec("sample", testRepoURL, testRepoCommit, "", false)})
 		}
 		e.forget()
 		assertToday(t, e.list(testTokenA, nil))

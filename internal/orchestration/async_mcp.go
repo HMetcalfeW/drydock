@@ -335,6 +335,9 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 			return failed, nil, nil
 		}
 		mode = "fresh"
+		if input.Workspace == nil && h.buildAgents[resolvedAgent.Name] {
+			return buildNeedsWorkspace(), nil, nil
+		}
 		if input.Workspace != nil {
 			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace, input.Effort); failed != nil {
 				if callCtx.Err() != nil {
@@ -401,7 +404,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		if size := target.snapshot; size != nil {
 			out.Local, out.Files, out.Bytes = true, &size.files, &size.bytes
 		}
-		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit)
+		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit, h.runs.build[target.template])
 	}
 	return nil, out, nil
 }
@@ -454,6 +457,9 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 	if input.SessionID == "" {
 		if !h.allowed(*input.Agent) {
 			return toolFailure(errAgentDenied, "permission_denied"), nil, nil
+		}
+		if input.Workspace == nil && h.buildAgents[input.Agent.Name] {
+			return buildNeedsWorkspace(), nil, nil
 		}
 		scope := sessionScope("")
 		var target *workspaceTarget
@@ -831,7 +837,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	} else {
 		listed := input.Agent
 		if target != nil {
-			listed = agentRef{agentNamespace, runAgentName(liveFP, target.template, target.in.URL, target.in.Commit)}
+			listed = agentRef{agentNamespace, runAgentName(liveFP, target.template, target.in.URL, target.in.Commit, h.runs.build[target.template])}
 		}
 		candidates, err := h.listCandidateSessions(callCtx, session, listed, issuedAt)
 		if callCtx.Err() != nil {
@@ -1154,11 +1160,15 @@ type workspaceTarget struct {
 	snapshot *snapshotSize
 }
 
-func newWorkspaceTarget(in workspaceInput, def Definition, agent, template string) *workspaceTarget {
+func (h *filter) newWorkspaceTarget(in workspaceInput, def Definition, agent, template string) *workspaceTarget {
 	scope := workspaceScope(in, def)
-	// Only a chosen level is bound, so a receipt without one keeps the binding it always had.
+	// Only a chosen level and the build Harness are bound, so a receipt with neither keeps the binding it
+	// always had. The run's name has the Harness too: a receipt that outlived a switch would name another run.
 	if template != agent {
 		scope += "\x00" + template
+	}
+	if h.runs.build[template] {
+		scope += "\x00" + buildHarness
 	}
 	return &workspaceTarget{in: in, scope: scope, template: template}
 }
@@ -1183,6 +1193,27 @@ func (h *filter) runTemplate(agent, effort string) (string, *mcp.CallToolResult)
 
 func effortNeedsWorkspace() *mcp.CallToolResult {
 	return toolFailure(errors.New("effort needs a named agent and a workspace, and is never used with session_id"), "invalid_argument")
+}
+
+func buildNeedsWorkspace() *mcp.CallToolResult {
+	return toolFailure(errors.New("this agent builds a repository: pass workspace with a url and a commit"), "permission_denied")
+}
+
+// buildRefusal is non-nil when agent is a build agent and url is not a public github.com repository's: an
+// uploaded folder or a listed private repository. It asks nobody, so it goes ahead of every check that does.
+func (h *filter) buildRefusal(agent, url string) *mcp.CallToolResult {
+	var refused string
+	switch {
+	case !h.buildAgents[agent]:
+		return nil
+	case h.runs.isSnapshot(url):
+		refused = "this agent builds only a public github.com repository, not an uploaded folder"
+	case h.runs.secretFor(url) != "":
+		refused = "this agent builds only a public github.com repository, not a listed private one"
+	default:
+		return nil
+	}
+	return toolFailure(errors.New(refused), "permission_denied")
 }
 
 // workspaceDefinition returns the definition of an agent that takes a workspace: only one named in the
@@ -1221,10 +1252,13 @@ func (h *filter) workspaceFor(agent agentRef, in *workspaceInput, effort string)
 	if failed != nil {
 		return nil, failed
 	}
+	if failed := h.buildRefusal(agent.Name, in.URL); failed != nil {
+		return nil, failed
+	}
 	if err := h.runs.validate(*in); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
-	return newWorkspaceTarget(*in, def, agent.Name, template), nil
+	return h.newWorkspaceTarget(*in, def, agent.Name, template), nil
 }
 
 // workspacesToFind are the targets a find_invocation receipt may name: the agent's own template and, with an
@@ -1242,9 +1276,9 @@ func (h *filter) workspacesToFind(agent agentRef, in *workspaceInput, effort str
 	if err := h.runs.validate(*in); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
-	targets := []*workspaceTarget{newWorkspaceTarget(*in, def, agent.Name, agent.Name)}
+	targets := []*workspaceTarget{h.newWorkspaceTarget(*in, def, agent.Name, agent.Name)}
 	if effort != "" {
-		targets = append(targets, newWorkspaceTarget(*in, def, agent.Name, agent.Name+"."+effort))
+		targets = append(targets, h.newWorkspaceTarget(*in, def, agent.Name, agent.Name+"."+effort))
 	}
 	return targets, nil
 }
@@ -1262,6 +1296,9 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	if failed != nil {
 		return nil, "", nil, failed
 	}
+	if failed := h.buildRefusal(agent.Name, in.URL); failed != nil {
+		return nil, "", nil, failed
+	}
 	if err := h.runs.checkPrepare(*in); err != nil {
 		return nil, "", nil, toolFailure(err, "invalid_argument")
 	}
@@ -1272,7 +1309,7 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 		if failure != nil {
 			return nil, "", nil, failureResult(failure)
 		}
-		target := newWorkspaceTarget(ws, def, agent.Name, template)
+		target := h.newWorkspaceTarget(ws, def, agent.Name, template)
 		target.snapshot = size
 		return target, "verified", nil, nil
 	}
@@ -1288,7 +1325,7 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	} else if commitCheck, failed = h.checkCommit(ctx, ws); failed != nil {
 		return nil, "", nil, failed
 	}
-	return newWorkspaceTarget(ws, def, agent.Name, template), commitCheck, resolved, nil
+	return h.newWorkspaceTarget(ws, def, agent.Name, template), commitCheck, resolved, nil
 }
 
 // checkCommit asks GitHub whether the commit is served, for prepare_invoke's commit_check.
@@ -1358,8 +1395,8 @@ func (h *filter) ensureRun(ctx context.Context, id Identity, definition, message
 
 // continuationGone refuses a send that continues a per-request session whose Agent is gone (or that a filter
 // with no Kubernetes client cannot confirm) or is not as the gateway made it for this caller, whose private
-// repository is no longer listed as it was, or whose agent is no longer offered. A changed Agent is logged, as
-// for a new run. Reads never come here.
+// repository is no longer listed as it was, or whose agent is no longer offered or was switched to or from
+// building. A changed Agent is logged, as for a new run. Reads never come here.
 func (h *filter) continuationGone(ctx context.Context, ref agentRef) (*mcp.CallToolResult, error) {
 	if !isRunRef(ref) {
 		return nil, nil

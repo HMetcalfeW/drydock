@@ -760,6 +760,7 @@ func TestReportPersonasThroughTheGateway(t *testing.T) {
 			names = append(names, name)
 			args = append(args, personaArgs(name)...)
 		}
+		args = append(args, buildOn()...)
 		args = append(args, "-f", valuesFile(t, "orchestration:\n  allowedAgents: ["+strings.Join(names, ", ")+"]\n"))
 		var descs map[string]string
 		require.NoError(t, json.Unmarshal([]byte(envOf(t, parseDocs(t, renderOK(t, args...)))["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))

@@ -26,7 +26,7 @@ var testOwnRun = ownRunName("sample", testRepoURL)
 
 // ownRunName is the name that the gateway gives caller A's run of template on url at testRepoCommit.
 func ownRunName(template, url string) string {
-	return runAgentName(fingerprintA, template, url, testRepoCommit)
+	return runAgentName(fingerprintA, template, url, testRepoCommit, false)
 }
 
 // sessionOn moves session sess-run to the Agent name.
@@ -67,7 +67,7 @@ func (e *wsEnv) reachedSynchronousInvoke() bool {
 func (e *wsEnv) putRun(template, url, secret string) string {
 	name := ownRunName(template, url)
 	e.sessionOn(name)
-	e.putAgent(name, thinSpec(template, url, testRepoCommit, secret))
+	e.putAgent(name, thinSpec(template, url, testRepoCommit, secret, false))
 	return name
 }
 
@@ -125,8 +125,8 @@ func TestContinuationOfferedAgents(t *testing.T) {
 // runs an offered agent.
 func TestContinuationRunAgentAsMade(t *testing.T) {
 	t.Parallel()
-	public := func() agentSpec { return thinSpec("sample", testRepoURL, testRepoCommit, "") }
-	private := func() agentSpec { return thinSpec("sample", testPrivateURL, testRepoCommit, testRefName) }
+	public := func() agentSpec { return thinSpec("sample", testRepoURL, testRepoCommit, "", false) }
+	private := func() agentSpec { return thinSpec("sample", testPrivateURL, testRepoCommit, testRefName, false) }
 	// credential is the private run's spec with its credentialRef written as ref.
 	credential := func(ref string) any {
 		spec := strings.Replace(mustJSON(t, private()), `{"name":"`+testRefName+`","key":"authorization"}`, ref, 1)
@@ -145,15 +145,17 @@ func TestContinuationRunAgentAsMade(t *testing.T) {
 		spec any
 	}{
 		{"another harness", testRepoURL, edit(func(s *agentSpec) { s.HarnessRef.Name = "claude-default" })},
+		{"the build harness alone", testRepoURL, edit(func(s *agentSpec) { s.HarnessRef.Name = buildHarness })},
+		{"the shape of a build agent's run", testRepoURL, thinSpec("sample", testRepoURL, testRepoCommit, "", true)},
 		{"no workspace", testRepoURL, edit(func(s *agentSpec) { s.Workspace = nil })},
 		{"no repository", testRepoURL, edit(func(s *agentSpec) { s.Workspace.Repositories = []repoSpec{} })},
 		{"two repositories", testRepoURL, edit(func(s *agentSpec) {
 			s.Workspace.Repositories = append(s.Workspace.Repositories, s.Workspace.Repositories[0])
 		})},
-		{"another repository", testRepoURL, thinSpec("sample", "https://github.com/other/repo", testRepoCommit, "")},
-		{"another commit", testRepoURL, thinSpec("sample", testRepoURL, strings.Repeat("c", 40), "")},
-		{"the template of another offered agent", testRepoURL, thinSpec("review", testRepoURL, testRepoCommit, "")},
-		{"another effort level", testRepoURL, thinSpec("sample.xhigh", testRepoURL, testRepoCommit, "")},
+		{"another repository", testRepoURL, thinSpec("sample", "https://github.com/other/repo", testRepoCommit, "", false)},
+		{"another commit", testRepoURL, thinSpec("sample", testRepoURL, strings.Repeat("c", 40), "", false)},
+		{"the template of another offered agent", testRepoURL, thinSpec("review", testRepoURL, testRepoCommit, "", false)},
+		{"another effort level", testRepoURL, thinSpec("sample.xhigh", testRepoURL, testRepoCommit, "", false)},
 		{"another credential key", testPrivateURL, credential(`{"name":"` + testRefName + `","key":"other"}`)},
 		{"an optional credential", testPrivateURL, credential(`{"name":"` + testRefName + `","key":"authorization","optional":true}`)},
 		{"a credential with an empty name", testPrivateURL, credential(`{"name":"","key":"authorization"}`)},
@@ -171,7 +173,7 @@ func TestContinuationRunAgentAsMade(t *testing.T) {
 	}
 	// The spec is the thin shape, under a name that another caller, or nobody, would have been given.
 	for _, tc := range []struct{ name, run string }{
-		{"the name of another caller's run", runAgentName(testFingerprint, "sample", testRepoURL, testRepoCommit)},
+		{"the name of another caller's run", runAgentName(testFingerprint, "sample", testRepoURL, testRepoCommit, false)},
 		{"a name that follows from nothing", "dd-run-ffffffffffffffffffff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -265,11 +267,11 @@ func TestContinuationEarlierRefusalsComeFirst(t *testing.T) {
 		{"the Agent is gone", testRepoURL, "", func(e *wsEnv, run string) { e.kube.drop(run) }, failGone},
 		{"the private repository is delisted", testPrivateURL, testRefName, func(e *wsEnv, _ string) { e.edge.runs.private = nil }, failDelisted},
 		{"the Agent was changed and the repository delisted", testPrivateURL, testRefName, func(e *wsEnv, run string) {
-			e.putAgent(run, thinSpec("sample", testPrivateURL, strings.Repeat("c", 40), testRefName))
+			e.putAgent(run, thinSpec("sample", testPrivateURL, strings.Repeat("c", 40), testRefName, false))
 			e.edge.runs.private = nil
 		}, failChanged},
 		{"the Agent was changed", testRepoURL, "", func(e *wsEnv, run string) {
-			e.putAgent(run, thinSpec("sample", testRepoURL, strings.Repeat("c", 40), ""))
+			e.putAgent(run, thinSpec("sample", testRepoURL, strings.Repeat("c", 40), "", false))
 		}, failChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,7 +307,7 @@ func TestContinuationChangedRunAgent(t *testing.T) {
 		items: []map[string]any{findUserItem(0, "m-1", "task-run", "sess-run", wsMessage), findAgentItem(1, "a")}})
 
 	names, results := e.followUps(func() {
-		e.putAgent(testOwnRun, withUnknownKey(t, thinSpec("sample", testRepoURL, testRepoCommit, "")))
+		e.putAgent(testOwnRun, withUnknownKey(t, thinSpec("sample", testRepoURL, testRepoCommit, "", false)))
 	})
 
 	for i, res := range results {

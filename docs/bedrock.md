@@ -57,10 +57,10 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no AW
 
 | | (a) Through agentgateway (built, the default) | (b) Direct from a sandbox (not built) |
 |---|---|---|
-| Harnesses | `kagent` | the `claude` harness only |
+| Harnesses | `kagent`, and `claude` for [build agents](build-agent.md), which nobody has tried on Bedrock | the `claude` harness only |
 | Credential | session credentials in `drydock-inference`, signed at the gateway | a Bedrock API key (bearer) in a Secret in `kagent`, injected at egress |
 | Model allow-list | the three `AgentgatewayModel` names | none at the gateway; IAM only |
-| Sandbox egress | the gateway only | `bedrock-runtime.<region>.amazonaws.com:443` |
+| Sandbox egress | for model calls, the gateway only. A build agent's sandbox also reaches `build.egressOrigins` | `bedrock-runtime.<region>.amazonaws.com:443` |
 | Metering | the gateway sees every request | not metered; AWS Budgets is the only limit |
 
 Path (b) is a documented fallback and is not built. kagent already supports it. You can add it in the

@@ -1,0 +1,14 @@
+{{- if .Values.build.enabled }}
+# Where a build sandbox may fetch dependencies from. No destination names a credential. The inference
+# gateway is not listed: kagent admits an agent's model and identity origins itself.
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: drydock-build
+  namespace: kagent
+spec:
+  destinations:
+{{- range .Values.build.egressOrigins }}
+    - origin: {{ . | quote }}
+{{- end }}
+{{- end }}

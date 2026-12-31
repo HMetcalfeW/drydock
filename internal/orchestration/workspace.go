@@ -133,20 +133,21 @@ func isRunAgentName(name string) bool { return runNamePattern.MatchString(name) 
 
 // runAgentName derives the per-request Agent's name from the verified caller and the inputs, so no state
 // is kept: dd-run- plus the first 20 hex of SHA-256 over the five inputs and the harness.
-func runAgentName(fingerprint, definition, url, commit string) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{runNameDomain, fingerprint, definition, runHarness, url, commit}, "\x00")))
+func runAgentName(fingerprint, definition, url, commit string, build bool) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{runNameDomain, fingerprint, definition, harnessName(build), url, commit}, "\x00")))
 	return runNamePrefix + hex.EncodeToString(sum[:])[:20]
 }
 
 // asMade reports whether s is exactly the Agent that the gateway makes for the caller with this fingerprint from
-// s's own template, repository and commit, with the credential Secret named secret ("" for none): its spec is
-// the thin shape and its name recomputes.
-func (s agentState) asMade(fingerprint, secret string) bool {
+// s's own template, repository and commit, with the credential Secret named secret ("" for none), on buildHarness
+// when build is set and on runHarness otherwise: its spec is the thin shape and its name recomputes.
+func (s agentState) asMade(fingerprint, secret string, build bool) bool {
 	if s.Spec.Workspace == nil || len(s.Spec.Workspace.Repositories) != 1 {
 		return false
 	}
 	repo, template := s.Spec.Workspace.Repositories[0], s.Spec.Template.Ref.Name
-	return s.matches(template, repo.URL, repo.Ref, secret) && s.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref)
+	return s.matches(template, repo.URL, repo.Ref, secret, build) &&
+		s.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref, build)
 }
 
 // credentialName is the Secret that the Agent's one repository names, or "".
@@ -178,6 +179,7 @@ var (
 	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 	failDelisted      = &workspaceFailure{"permission_denied", "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
+	failBuildChanged  = &workspaceFailure{"permission_denied", "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 	failChanged       = &workspaceFailure{"internal", "this session's per-request agent is no longer as the gateway made it for you; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; tell the operator"}
 	failNotOffered    = &workspaceFailure{"permission_denied", "this session's agent is no longer offered by the gateway; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 )
@@ -207,6 +209,8 @@ type runs struct {
 	commits *commitChecker
 	// private maps the URL of a listed private repository to its credential Secret's name (see secretFor).
 	private map[string]string
+	// build names the build agents, whose runs are on buildHarness.
+	build map[string]bool
 	// snapshots is the store of folder snapshots, or nil.
 	snapshots *snapshotStore
 	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
@@ -274,8 +278,8 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 
 // present reads the per-request Agent for a continuation of its session. The failure says why nothing may be
 // sent: the Agent is gone, it is not as the gateway made it for the caller with this fingerprint, its credential
-// is not the one the operator's list gives now, or the agent it runs is not in agents, those the gateway offers
-// now.
+// is not the one the operator's list gives now, the agent it runs is not in agents, those the gateway offers now,
+// or it is not on the Harness that its template gets now.
 func (r *runs) present(ctx context.Context, name, fingerprint string, agents map[string]bool) (*workspaceFailure, error) {
 	cur, err := r.api.get(ctx, name)
 	switch {
@@ -285,12 +289,15 @@ func (r *runs) present(ctx context.Context, name, fingerprint string, agents map
 		return nil, err
 	case cur.Deleting:
 		return failGone, nil
-	case !cur.asMade(fingerprint, cur.credentialName()):
+	case !cur.asMade(fingerprint, cur.credentialName(), cur.Spec.HarnessRef.Name == buildHarness):
 		return failChanged, nil
 	case !cur.credentialCurrent(r.private):
 		return failDelisted, nil
 	case !offered(cur.Spec.Template.Ref.Name, agents):
 		return failNotOffered, nil
+	// An Agent made before the operator switched building off, or on, would keep the shell it had, or lack it.
+	case cur.Spec.HarnessRef.Name != harnessName(r.build[cur.Spec.Template.Ref.Name]):
+		return failBuildChanged, nil
 	}
 	return nil, nil
 }
@@ -310,7 +317,7 @@ func (r *runs) ensure(ctx context.Context, fingerprint, definition string, in wo
 	if err := r.validate(in); err != nil {
 		return "", nil, err
 	}
-	name := runAgentName(fingerprint, definition, in.URL, in.Commit)
+	name := runAgentName(fingerprint, definition, in.URL, in.Commit, r.build[definition])
 	cur, err := r.api.get(ctx, name)
 	switch {
 	case err == nil:
@@ -351,10 +358,10 @@ func (r *runs) createRun(ctx context.Context, fingerprint, name, definition stri
 		return failure, err
 	}
 	secret := r.secretFor(in.URL)
-	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit, secret); err != nil {
+	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit, secret, r.build[definition]); err != nil {
 		return nil, err
 	}
-	if err := r.api.create(ctx, name, definition, in.URL, in.Commit, secret); err != nil && !errors.Is(err, errAgentExists) {
+	if err := r.api.create(ctx, name, definition, in.URL, in.Commit, secret, r.build[definition]); err != nil && !errors.Is(err, errAgentExists) {
 		return nil, err
 	}
 	return nil, nil
@@ -375,7 +382,7 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 		case cur.Deleting:
 			// On its way out: not reused, not sent to, not deleted again. The repeat finds it gone.
 			return failPreparing, nil
-		case !cur.matches(definition, in.URL, in.Commit, r.secretFor(in.URL)):
+		case !cur.matches(definition, in.URL, in.Commit, r.secretFor(in.URL), r.build[definition]):
 			return nil, errNameConflict
 		case cur.Ready:
 			return nil, nil

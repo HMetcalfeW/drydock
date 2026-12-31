@@ -1004,6 +1004,7 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 			with("template", map[string]any{"ref": map[string]any{"name": "sample.high"}}), "spec.template must be a ref"},
 		{"egressPolicyRefs", "", nil, with("egressPolicyRefs", []any{map[string]any{"name": "drydock-e2e-egress"}}), "found: egressPolicyRefs"},
 		{"the claude-default Harness", "", nil, with("harnessRef", map[string]any{"name": "claude-default"}), "spec.harnessRef must name a Harness"},
+		{"the drydock-build Harness", "", nil, with("harnessRef", map[string]any{"name": "drydock-build"}), "spec.harnessRef must name a Harness"},
 		{"a non-GitHub host", "", nil, withRepo("https://gitlab.com/a/b", perRequestSHA, nil), workspaceMsg},
 		{"a lookalike host", "", nil, withRepo("https://github.com.evil.example/a/b", perRequestSHA, nil), workspaceMsg},
 		{"a port on github.com", "", nil, withRepo("https://github.com:8443/a/b", perRequestSHA, nil), workspaceMsg},

@@ -1,15 +1,36 @@
 package snapshot
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain gives the tests a temporary directory of their own: Take removes old copies from the one it uses.
+func TestMain(m *testing.M) { os.Exit(inPrivateTMPDIR(m)) }
+
+func inPrivateTMPDIR(m *testing.M) int {
+	tmp, err := os.MkdirTemp("", "drydock-snapshot-test-")
+	if err == nil {
+		defer func() { _ = os.RemoveAll(tmp) }()
+		err = os.Setenv("TMPDIR", tmp)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return m.Run()
+}
+
+// parentOf is the directory in tmp that the copies are made in.
+func parentOf(tmp string) string { return filepath.Join(tmp, parentPrefix+strconv.Itoa(os.Geteuid())) }
 
 // write makes each file of files below root, with its directories.
 func write(t *testing.T, root string, files map[string]string) {
@@ -110,9 +131,21 @@ func privateTMPDIR(t *testing.T) string {
 
 func requireEmpty(t *testing.T, tmp string) {
 	t.Helper()
-	left, err := filepath.Glob(filepath.Join(tmp, "drydock-snapshot-*"))
+	left, err := filepath.Glob(filepath.Join(parentOf(tmp), "*"))
 	require.NoError(t, err)
 	require.Empty(t, left)
+}
+
+// entries names what a directory holds.
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	found, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range found {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 func skipAsRoot(t *testing.T) {

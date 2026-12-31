@@ -65,6 +65,10 @@ type Config struct {
 	Definitions     map[string]Definition
 	WorkspaceAgents []string
 	Runs            *AgentAPI
+	// BuildAgents names the workspace agents that build. Their per-request Agents are on the build Harness,
+	// they take one public github.com repository and no effort. The caller checks that each is in
+	// WorkspaceAgents.
+	BuildAgents []string
 	// MaxRepositoryMiB is the largest repository that a per-request Agent may check out; 0 is 250.
 	MaxRepositoryMiB int
 	// PrivateRepositories maps the https://github.com/<owner>/<repo> URL of a private repository to the name of
@@ -77,7 +81,7 @@ type Config struct {
 	// Limits are the other numbers an operator may change.
 	Limits Limits
 	// Efforts names the agents of Definitions whose effort a caller may choose for a repository run. The levels
-	// of one that WorkspaceAgents does not name are ignored.
+	// of one that WorkspaceAgents does not name, or that BuildAgents does, are ignored.
 	Efforts map[string]AgentEfforts
 	// Logger takes one line per failed controller or Kubernetes API call; nil is slog.Default.
 	Logger *slog.Logger
@@ -100,6 +104,7 @@ type filter struct {
 	descriptions         map[string]string
 	definitions          map[string]Definition
 	workspaceAgents      map[string]bool
+	buildAgents          map[string]bool
 	efforts              map[string]AgentEfforts
 	runs                 *runs
 	snapshots            *snapshotStore
@@ -228,6 +233,10 @@ func (h *filter) setRuns(cfg Config) error {
 		}
 		h.workspaceAgents[name] = true
 	}
+	h.buildAgents = map[string]bool{}
+	for _, name := range cfg.BuildAgents {
+		h.buildAgents[name] = true
+	}
 	h.efforts = map[string]AgentEfforts{}
 	for name, levels := range cfg.Efforts {
 		if _, ok := cfg.Definitions[name]; !ok {
@@ -237,8 +246,9 @@ func (h *filter) setRuns(cfg Config) error {
 			return fmt.Errorf("the effort levels of %q are not valid", name)
 		}
 		// A chart older than this filter can name levels for an agent that takes no workspace. They are not
-		// offered, and the filter still starts.
-		if h.workspaceAgents[name] {
+		// offered, and the filter still starts. A build agent takes none: a level's template is not a build
+		// definition.
+		if h.workspaceAgents[name] && !h.buildAgents[name] {
 			h.efforts[name] = levels
 		}
 	}
@@ -246,6 +256,7 @@ func (h *filter) setRuns(cfg Config) error {
 		h.runs = newRuns(cfg.Runs)
 		h.runs.logger = cfg.Logger
 		h.runs.private = maps.Clone(cfg.PrivateRepositories)
+		h.runs.build = h.buildAgents
 		h.runs.readyDeadline = cfg.Limits.startDeadline()
 		if cfg.MaxRepositoryMiB != 0 {
 			h.runs.maxMiB = cfg.MaxRepositoryMiB
