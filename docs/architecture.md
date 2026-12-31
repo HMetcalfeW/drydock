@@ -477,9 +477,9 @@ adds by other means, such as `extraObjects`, are the operator's own.
 confirmed this. A pod in `default` opened TCP connections by ClusterIP before and after the policies
 were applied. `kagent-controller:8083` and `inference-gateway:8080` went from open to blocked, and
 the Kubernetes API (the control) stayed open. `TestNetworkPoliciesIsolateTheStack` repeats this on
-every e2e run for the controller, the gateways, the mock and the filter. It connects by
-Service and by pod address, from a pod in `default` and from an unlabelled pod in `kagent`. The
-second source fails a policy widened to the whole namespace.
+every e2e run for the controller, the gateways, the mock, the filter, the database and agentgateway's
+controller. It connects by Service and by pod address, from a pod in `default` and from an unlabelled pod in
+`kagent`. The second source fails a policy widened to the whole namespace.
 
 With the policies in place, these still work:
 

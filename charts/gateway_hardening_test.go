@@ -445,6 +445,11 @@ func TestAgentgatewayParametersHardeningDetectsViolations(t *testing.T) {
 			wantMsg: "spec.resources.limits must hold memory and ephemeral-storage only",
 		},
 		{
+			name:    "no ephemeral-storage request",
+			mutate:  func(p object) { delete(at2(p, "spec", "resources", "requests").(object), "ephemeral-storage") },
+			wantMsg: "spec.resources.requests differs from the fixed requests",
+		},
+		{
 			name:    "requests raised",
 			mutate:  func(p object) { at2(p, "spec", "resources", "requests").(object)["memory"] = "1024Mi" },
 			wantMsg: "spec.resources.requests differs from the fixed requests",

@@ -75,7 +75,8 @@ mock:
 
 # The proxy pods of the two gateways; orchestration's renders only with orchestration.enabled.
 # memoryLimitMiB is 128 to 16384; there is no CPU limit. ephemeralStorageLimitMiB is 64 to 4096, the disk a
-# pod may use, its logs included. The requests are fixed, 100m of CPU and 128 MiB of memory.
+# pod may use, its logs included. The requests are fixed: 100m of CPU, 128 MiB of memory and 64 MiB of
+# ephemeral storage.
 gateways:
   inference:
     memoryLimitMiB: 1024

@@ -466,8 +466,8 @@ gateways:
 
 Kubernetes restarts a proxy that passes its memory limit, and stops a pod that uses more disk than its limit,
 its logs included. The two `orchestration` keys take effect while the orchestration gateway is on. The requests
-are fixed, 100m of CPU and 128 MiB of memory, and there is no CPU limit. `make profile` does not carry
-`gateways` over, so keep your values in your deployment file.
+are fixed, 100m of CPU, 128 MiB of memory and 64 MiB of ephemeral storage, and there is no CPU limit.
+`make profile` does not carry `gateways` over, so keep your values in your deployment file.
 
 ## Use a shipped persona
 
@@ -572,6 +572,12 @@ namespace `drydock-inference`, on a new cluster and on one that already has it. 
 does not meet the level is refused the next time it is created. If another field manager has set that label to
 a different value, as can happen on an `existing` cluster, both commands stop with a server-side apply
 conflict. Remove that value with the tool that set it, and run the command again.
+
+### Network rules now cover the database and agentgateway's controller
+
+After the upgrade, no pod but the gateway proxies reaches agentgateway's controller, its metrics port included,
+and only the kagent controller and Substrate's API server reach the bundled PostgreSQL. An in-cluster metrics
+scraper or a database backup pod that you run stops working.
 
 ### Every declared agent is now callable
 

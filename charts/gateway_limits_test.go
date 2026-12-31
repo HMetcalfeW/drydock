@@ -24,7 +24,7 @@ var gatewayLimitKeys = []struct {
 func wantGatewayResources() object {
 	return object{
 		"limits":   object{"memory": "1024Mi", "ephemeral-storage": "256Mi"},
-		"requests": object{"cpu": "100m", "memory": "128Mi"},
+		"requests": object{"cpu": "100m", "memory": "128Mi", "ephemeral-storage": "64Mi"},
 	}
 }
 

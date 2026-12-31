@@ -19,7 +19,8 @@ spec:
     tag: v1.8.1
     digest: sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
     pullPolicy: IfNotPresent
-  # The requests are upstream's own defaults: with limits alone, they would rise to the limits.
+  # cpu and memory restate upstream's default requests, which stay beside limits. ephemeral-storage is set
+  # because Kubernetes would otherwise copy its limit into the request.
   resources:
     limits:
       memory: {{ printf "%dMi" (int .Values.gateways.inference.memoryLimitMiB) }}
@@ -27,6 +28,7 @@ spec:
     requests:
       cpu: 100m
       memory: 128Mi
+      ephemeral-storage: 64Mi
   service:
     spec:
       type: ClusterIP
