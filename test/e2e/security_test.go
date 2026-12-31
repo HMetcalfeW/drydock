@@ -2033,10 +2033,12 @@ func TestGarbageCollectorProxyAdmission(t *testing.T) {
 		message   = "the garbage collector does not use proxy subresources"
 		absent    = "drydock-e2e-absent"
 	)
-	for _, tc := range []struct{ resource, path string }{
-		{"services", "/api/v1/namespaces/default/services/" + absent + "/proxy/"},
-		{"pods", "/api/v1/namespaces/default/pods/" + absent + "/proxy/"},
-		{"nodes", "/api/v1/nodes/" + absent + "/proxy/"},
+	// past is the API server's answer to a request that admission let through. For a Service it is about endpoints.
+	for _, tc := range []struct{ resource, path, past string }{
+		{"services", "/api/v1/namespaces/default/services/" + absent + "/proxy/",
+			`no endpoints available for service "` + absent + `"`},
+		{"pods", "/api/v1/namespaces/default/pods/" + absent + "/proxy/", `"` + absent + `" not found`},
+		{"nodes", "/api/v1/nodes/" + absent + "/proxy/", `"` + absent + `" not found`},
 	} {
 		t.Run(tc.resource, func(t *testing.T) {
 			get := func(t *testing.T, user string) cmdResult {
@@ -2064,7 +2066,7 @@ func TestGarbageCollectorProxyAdmission(t *testing.T) {
 			t.Run("the cluster admin is not refused by the policy", func(t *testing.T) {
 				res := get(t, "")
 				assert.NotContains(t, res.stderr, refusalBy(gcProxyPolicy))
-				assert.Contains(t, res.stderr, `"`+absent+`" not found`)
+				assert.Contains(t, res.stderr, tc.past)
 			})
 		})
 	}
