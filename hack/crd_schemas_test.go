@@ -151,9 +151,9 @@ func TestCRDSchemasArgv(t *testing.T) {
 	record := ociRecord(t, f.recordPath())
 	assert.Equal(t, []string{
 		"helm\ttemplate\tkagent-crds\toci://ghcr.io/kagent-dev/kagent/helm/kagent-crds@" +
-			record["ghcr.io/kagent-dev/kagent/helm/kagent-crds:"+versions["KAGENT_VERSION"]] + "\t--version\t" + versions["KAGENT_VERSION"],
+			record["ghcr.io/kagent-dev/kagent/helm/kagent-crds:"+versions["KAGENT_VERSION"]],
 		"helm\ttemplate\tagentgateway-crds\toci://cr.agentgateway.dev/charts/agentgateway-crds@" +
-			record["cr.agentgateway.dev/charts/agentgateway-crds:v"+versions["AGENTGATEWAY_VERSION"]] + "\t--version\tv" + versions["AGENTGATEWAY_VERSION"],
+			record["cr.agentgateway.dev/charts/agentgateway-crds:v"+versions["AGENTGATEWAY_VERSION"]],
 	}, f.callsTo(t, "helm"))
 	curl := f.callsTo(t, "curl")
 	require.Len(t, curl, 1)

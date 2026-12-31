@@ -80,8 +80,8 @@ for chart in agentgateway-crds agentgateway; do
       --set-string podSecurityContext.seccompProfile.type=RuntimeDefault
     )
   fi
+  # No --version beside a digest: Helm 4.3.3 then fails (https://github.com/helm/helm/issues/33052).
   "$HELM" upgrade --install "$chart" "$chart_repo/$chart@$digest" \
-    --version "v$AGENTGATEWAY_VERSION" \
     --namespace agentgateway-system --create-namespace \
     ${set_args[@]+"${set_args[@]}"} \
     --wait --timeout 5m

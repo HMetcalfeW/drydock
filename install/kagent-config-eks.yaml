@@ -5,6 +5,9 @@
 # install/kagent-config.yaml says about each setting holds here too.
 install:
   defaultModelProvider: Ollama
+  # The bundled PostgreSQL, which the CLI applies from a manifest of its own. It must equal POSTGRES_IMAGE
+  # in install/versions.env.
+  bundledPostgresImage: "postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
   # Lower CPU requests so the stack fits a 2 vCPU node; the same files are used locally and in CI.
   kagent:
     valuesFiles: [values/kagent.yaml, values/kagent-eks.yaml]
