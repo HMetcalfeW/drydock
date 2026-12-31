@@ -266,7 +266,10 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   with "could not find schema".
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
-  write `RoleBinding` there.
+  write `RoleBinding` there. It also needs a peer in the agentgateway controller's NetworkPolicy
+  (`charts/drydock/templates/security/networkpolicy-agentgateway.yaml`, port 9978), or its proxy cannot
+  fetch its configuration. `TestGatewayNamespacesMatchControllerPolicy`
+  (`charts/platform_network_policies_test.go`) fails when the two lists of namespaces differ.
 - Every Deployment the chart renders meets the restricted Pod Security Standard, turns service links off, sets
   a memory limit and an ephemeral-storage limit, and mounts no ServiceAccount token unless it calls the
   Kubernetes API (the filter does). `TestPodsMeetRestricted` checks every rendered Deployment, a new one

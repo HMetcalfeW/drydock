@@ -580,6 +580,28 @@ After the upgrade, no pod but the gateway proxies reaches agentgateway's control
 and only the kagent controller and Substrate's API server reach the bundled PostgreSQL. An in-cluster metrics
 scraper or a database backup pod that you run stops working.
 
+### Two admission policies act on every namespace of the cluster
+
+The release now installs two admission policies that act on every namespace of the cluster, not only on
+drydock's. Both refuse when they cannot be evaluated.
+
+- `drydock-ownerreference-names`: the API server refuses to create or update an object whose `ownerReferences`
+  name is not a valid object name (it holds `/` or `%`, or is `.` or `..`). An object that is already stored is
+  not checked until something updates it.
+- `drydock-garbage-collector-no-proxy`: the API server refuses the garbage collector's ServiceAccount and
+  `kube-controller-manager` a connection to the proxy of a pod, a Service or a node.
+
+If one refuses what it should not, delete its binding. Run only the line for that policy:
+
+```sh
+kubectl delete validatingadmissionpolicybinding drydock-ownerreference-names
+kubectl delete validatingadmissionpolicybinding drydock-garbage-collector-no-proxy
+```
+
+On the local kind cluster, run `.bin/kubectl --kubeconfig .kube/config --context kind-drydock` in place of
+`kubectl`. The next `make profile` puts a deleted binding back. See
+[the threat model](threat-model.md#admission-rules-and-gateway-limits).
+
 ### Every declared agent is now callable
 
 An agent that you declared and left off `orchestration.allowedAgents` becomes callable at your next apply,

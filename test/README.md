@@ -26,6 +26,11 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   agentgateway controller and the gateway proxies run the pinned images by digest in pods that meet the
   restricted Pod Security standard, and that the controller's deployer role is bound only in the gateway
   namespaces.
+- Cluster protections: `e2e/security_test.go` checks what the two cluster-wide admission policies refuse and
+  admit, and `TestMain` (`e2e/main_test.go`) fails the run unless they refused exactly what the tests observed.
+  The database and agentgateway's controller refuse other pods and still admit their clients
+  (`e2e/admitted_clients_test.go`). `e2e/gateway_hardening_test.go` also checks the limits of the gateway
+  proxies and that `drydock-inference` refuses a privileged pod.
 - Orchestration: the HTTPS gateway serves MCP and A2A, rejects bad callers, keeps a reference after a
   failed call and recovers a lost acknowledgement without a second run.
 - Crashed runs: `e2e/crash_recovery_test.go` (`TestCrashedRunEndsFailed`) force-deletes the worker pod in the

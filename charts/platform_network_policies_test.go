@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -124,6 +125,77 @@ func selectsKagentPod(policy object, labels object) bool {
 		}
 	}
 	return true
+}
+
+var gatewayNamespacesAssignment = regexp.MustCompile(`gateway_namespaces\+?=\(([^)]*)\)`)
+
+// scriptGatewayNamespaces reads the list gateway_namespaces from the text of hack/install-gateway.sh. A second
+// assignment of it, an append included, fails the test, because the first one would not be the whole list.
+func scriptGatewayNamespaces(t *testing.T) []string {
+	t.Helper()
+	script, err := os.ReadFile(filepath.Join(chartDir, "..", "..", "hack", "install-gateway.sh"))
+	require.NoError(t, err)
+	assignments := gatewayNamespacesAssignment.FindAllStringSubmatch(string(script), -1)
+	require.Len(t, assignments, 1)
+	names := strings.Fields(assignments[0][1])
+	require.NotEmpty(t, names)
+	return names
+}
+
+// admittedNamespaces lists the namespace of every peer that a policy's ingress rules admit. A peer that names
+// no namespace by its name label is listed as "".
+func admittedNamespaces(t *testing.T, policy object) []string {
+	t.Helper()
+	rules, ok := at(t, policy, "spec", "ingress").([]any)
+	require.True(t, ok)
+	var names []string
+	for i := range rules {
+		peers, ok := at(t, rules, i, "from").([]any)
+		require.True(t, ok)
+		for j := range peers {
+			peer, ok := at(t, peers, j).(object)
+			require.True(t, ok)
+			names = append(names, str(peer, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"))
+		}
+	}
+	return names
+}
+
+// A namespace that may hold a Gateway needs a peer in the controller's policy, or its proxy cannot fetch its
+// configuration.
+func TestGatewayNamespacesMatchControllerPolicy(t *testing.T) {
+	t.Parallel()
+	listed := scriptGatewayNamespaces(t)
+	docs := parseDocs(t, renderOK(t))
+	admitted := admittedNamespaces(t, named(t, docs, "NetworkPolicy", controllerIngressPolicy))
+	assert.ElementsMatch(t, listed, admitted,
+		"gateway_namespaces in hack/install-gateway.sh and the namespaces in %s differ", controllerIngressSource)
+}
+
+func TestGatewayNamespacesMismatchIsDetected(t *testing.T) {
+	t.Parallel()
+	listed := scriptGatewayNamespaces(t)
+	good := parseDocs(t, renderOK(t))
+	otherNamespace := object{"matchLabels": object{"kubernetes.io/metadata.name": "other"}}
+	for name, change := range map[string]func([]any) []any{
+		"the policy admits a namespace that the script does not list": func(from []any) []any {
+			return append(from, object{"namespaceSelector": otherNamespace})
+		},
+		"the script lists a namespace that the policy does not admit": func(from []any) []any { return from[1:] },
+		"a peer names no namespace": func(from []any) []any {
+			return append(from, object{"podSelector": object{}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := find(clone(t, good), "NetworkPolicy", controllerIngressPolicy)
+			rule, ok := at(t, policy, "spec", "ingress", 0).(object)
+			require.True(t, ok)
+			from, ok := rule["from"].([]any)
+			require.True(t, ok)
+			rule["from"] = change(from)
+			assert.NotElementsMatch(t, listed, admittedNamespaces(t, policy))
+		})
+	}
 }
 
 func TestPlatformNetworkPolicies(t *testing.T) {
