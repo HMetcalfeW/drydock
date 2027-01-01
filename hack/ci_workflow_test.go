@@ -565,15 +565,16 @@ func TestCIWorkflowE2EShards(t *testing.T) {
 
 	t.Run("the shard reaches the script through env, and every other step is the same in all", func(t *testing.T) {
 		t.Parallel()
-		step := findStepByName(t, e2e, "E2E")
-		assert.Equal(t, map[string]string{"E2E_SHARD": "${{ matrix.shard }}"}, step.Env)
-		assert.Equal(t, `hack/orchestration-kind.sh test "$E2E_SHARD"`, strings.TrimSpace(step.Run))
-		assert.Equal(t, "hack/orchestration-kind.sh up", strings.TrimSpace(findStepByName(t, e2e, "Up").Run))
+		for name, action := range map[string]string{"Up": "up", "E2E": "test"} {
+			step := findStepByName(t, e2e, name)
+			assert.Equal(t, map[string]string{"E2E_SHARD": "${{ matrix.shard }}"}, step.Env, "step %q", name)
+			assert.Equal(t, `hack/orchestration-kind.sh `+action+` "$E2E_SHARD"`, strings.TrimSpace(step.Run), "step %q", name)
+		}
 		for _, s := range e2e.Steps {
 			assert.NotContains(t, s.If, "matrix.", "step %q must run in every shard", s.Name)
 			assert.NotContains(t, s.Run, "matrix.", "step %q", s.Name)
 			assert.NotContains(t, fmt.Sprint(s.With), "matrix.", "step %q", s.Name)
-			if s.Name != "E2E" {
+			if s.Name != "Up" && s.Name != "E2E" {
 				assert.NotContains(t, fmt.Sprint(s.Env), "matrix.", "step %q", s.Name)
 			}
 			assert.Nil(t, s.ContinueOnError, "step %q", s.Name)
