@@ -120,6 +120,12 @@ func TestModelCatalog(t *testing.T) {
 			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
 		},
 		{
+			// An ID has one entry, so on a shared opaque ARN the name that sorts last gives the tags (docs/bedrock.md).
+			name:   "Opus and Sonnet behind one application inference profile",
+			ids:    map[string]string{opus: application + "a1b2c3d4e5f6", "claude-sonnet-5-5": application + "a1b2c3d4e5f6"},
+			tagged: []string{"claude-sonnet-5-5"},
+		},
+		{
 			name:   "a plain ID for a geography the catalog lacks",
 			ids:    map[string]string{"claude-sonnet-5-5": "jp.anthropic.claude-sonnet-5-5"},
 			tagged: []string{opus, "claude-sonnet-5-5"},

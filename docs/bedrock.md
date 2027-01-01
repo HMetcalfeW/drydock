@@ -121,6 +121,8 @@ So the chart adds your ID to the catalog as a model with adaptive thinking in tw
 - You give the ID for one of those three names, and it is an ARN that names no Claude model, as the ARN of an
   application inference profile does. The chart cannot see which model is behind it and goes by the name. An older
   Claude model there refuses adaptive thinking, so give it a name of its own.
+  Give each of the three names an ARN of its own: the catalog holds one entry for each ID, so two names that share
+  one such ARN both get the tags of the name that sorts last (Opus and Sonnet on one ARN both get Sonnet's).
 
 A model of your own name behind any other ARN is not added. Nor is an ARN under one of those three names that
 names a Claude model outside the three. Set no level on either unless its model takes a budget. Claude Opus 5.5,
