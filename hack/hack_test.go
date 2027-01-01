@@ -2729,8 +2729,8 @@ esac`)
 		knownLog.WriteString(answered([]string{name}, nil, nil))
 		knownLines.WriteString(answer(name, "-", "-"))
 	}
-	for _, name := range strings.Fields("DirectResponse NotFound NoHealthyBackend Internal InvalidRequest JwtAuth " +
-		"Oidc BasicAuth APIKeyAuth ExtAuth Authorization Timeout ExtProc RateLimit Overload Guardrail " +
+	for _, name := range strings.Fields("DirectResponse NotFound NoHealthyBackend Internal InvalidRequest RequestBodyReadFailed " +
+		"JwtAuth Oidc BasicAuth APIKeyAuth ExtAuth Authorization Timeout ExtProc RateLimit Overload Guardrail " +
 		"ModelRouting MCP UpstreamFailure DownstreamDisconnect") {
 		knownLog.WriteString(answered(nil, nil, name))
 		knownLines.WriteString(answer("-", "-", name))
@@ -4162,7 +4162,7 @@ printf '%b\n%s' "$body" "$code"`)
 	return f
 }
 
-// The replies the gateway gives to the live check's two requests, in the shape agentgateway 1.8.1 returns
+// The replies the gateway gives to the live check's two requests, in the shape agentgateway 1.9.0 returns
 // them. LIVE-REPLY-TEXT stands for the model's words, which the script must never log.
 const (
 	liveChatReply = `{"model":"m","usage":{"prompt_tokens":10,"completion_tokens":3},"choices":[{"message":` +

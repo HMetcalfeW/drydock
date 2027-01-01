@@ -1,8 +1,8 @@
 # Digests of the upstream charts and images drydock installs, one "REFERENCE DIGEST" per line.
 # Written by hack/drift.sh --update-digests. A digest that changes under the same tag means upstream
 # moved the tag: find out why before you commit it (AGENTS.md, Versions).
-cr.agentgateway.dev/charts/agentgateway-crds:v1.8.1 sha256:52711651d4afe72d690bc2c500094054a0a63f665ccc85b50b76062487d4d408
-cr.agentgateway.dev/charts/agentgateway:v1.8.1 sha256:cd6f775d60e421c877823c51b4b07bfedefae35d5c62eee0a40431794ba4f03a
+cr.agentgateway.dev/charts/agentgateway-crds:v1.9.0 sha256:9434b25b982b808624db6c992b7e5c76d96502d0ec172f91a3d4b7a430d6bfd1
+cr.agentgateway.dev/charts/agentgateway:v1.9.0 sha256:c8eeb64cbd2d63e55e6271c0a5bcc9b67844e8967a6fe11b231a42c983bb6374
 ghcr.io/kagent-dev/kagent/controller:1.1.1 sha256:3da84fec87b638a48eb85ca42486f39420285f1db09f47f02ddc347983428e17
 ghcr.io/kagent-dev/kagent/helm/kagent-crds:1.1.1 sha256:a0d04c8bec25cde5e1105d3cfa9dceedcbf146869a50a15da01761e12362c346
 ghcr.io/kagent-dev/kagent/helm/kagent:1.1.1 sha256:0dbdcf96ac630381b8760f1dac8619fa691f574757a5fdbb9fc7d2b295bfe351

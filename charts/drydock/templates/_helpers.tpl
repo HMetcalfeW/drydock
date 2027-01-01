@@ -60,7 +60,8 @@ The overlay on the pinned agentgateway's model catalog, as JSON, or nothing when
 The gateway turns reasoning_effort into adaptive thinking only for an upstream model id that its catalog
 tags adaptive_thinking. For any other id it sends thinking: enabled with a token budget, which the models
 in $shipped refuse with a 400. $untagged lists the ones the built-in catalog lacks under every id: drop a name
-once the pinned agentgateway's catalog has it (AGENTS.md, "Versions").
+once the pinned agentgateway's catalog has it (AGENTS.md, "Versions"). It is empty while the catalog has them
+all, and then only a bedrock model can need an entry.
 
 An entry is keyed by the id the gateway sends upstream: the name itself for anthropic, the provider's
 modelIds value for bedrock. The gateway looks that id up whole, and the catalog holds no ARN and not every
@@ -71,7 +72,7 @@ none, because an older one needs the budget; the exception is a key in $untagged
 other provider type turns a request into Messages thinking.
 */}}
 {{- define "drydock.modelCatalog" -}}
-{{- $untagged := list "claude-opus-5-6" -}}
+{{- $untagged := list -}}
 {{- $shipped := list "claude-opus-5-6" "claude-sonnet-5-5" "claude-haiku-5-5" -}}
 {{- $providers := dict -}}
 {{- range $name, $model := .Values.models -}}

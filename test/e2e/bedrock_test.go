@@ -29,7 +29,7 @@ const (
 	// routeHint is the failure message for a request that did not reach the mock's Messages route.
 	// agentgateway chooses Messages or Converse for Bedrock from the model name after the chart's
 	// model transformation (is_anthropic_model, crates/llm/src/bedrock.rs:64 and :248, called from
-	// process_chat_request in crates/agentgateway/src/llm/mod.rs after read_body_resolving_model has
+	// process_chat_request in crates/agentgateway/src/llm/mod.rs after read_body_and_default_model has
 	// run the mutations), so the fixture IDs must contain "anthropic.claude".
 	routeHint = "gateway did not use the Bedrock Messages route; see bedrock.rs is_anthropic_model"
 )
@@ -194,7 +194,7 @@ func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 }
 
 // testAdaptiveThinking sends a reasoning_effort for Opus and checks what reached Bedrock's route. The pinned
-// gateway's model catalog does not have claude-opus-5-6, so without the chart's catalog overlay it sends
+// gateway's model catalog does not have the fixture's Opus ID, so without the chart's catalog overlay it sends
 // thinking: enabled with a token budget, which the model refuses. The overlay reaches the proxy in a rollout
 // of its own, so the request is repeated until the pods that hold it serve.
 func testAdaptiveThinking(t *testing.T, fx bedrockFixture) {

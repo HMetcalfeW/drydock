@@ -10,14 +10,15 @@ import (
 )
 
 // TestModelCatalog pins when the catalog overlay renders and under which upstream id. The pinned gateway's
-// catalog lacks claude-opus-5-6, so without its entry a reasoning effort would reach the model as a token
-// budget, which it refuses. TestInvariants checks the same for every render case.
+// catalog lacks many bedrock ids (every ARN, and some geographies), and without an entry a reasoning effort
+// would reach the model as a token budget, which it refuses. It has the three names that the anthropic provider
+// sends, so those get no entry. TestInvariants checks the same for every render case.
 func TestModelCatalog(t *testing.T) {
 	t.Parallel()
 	const opus = "claude-opus-5-6"
 	anthropic := []string{"-f", overlay("anthropic")}
 	// An id with every character class the schema admits: the JSON must carry it unchanged.
-	const oddID = "synthetic/anthropic.claude-example_1:0"
+	const oddID = "synthetic/anthropic.claude-opus-5-6_1:0"
 
 	tests := []struct {
 		name string
@@ -27,7 +28,7 @@ func TestModelCatalog(t *testing.T) {
 		{name: "defaults", args: nil},
 		{name: "mock", args: mockArgs()},
 		{name: "openrouter alone leaves Opus on the mock", args: openrouterArgs()},
-		{name: "anthropic", args: anthropic, want: map[string]string{"anthropic": opus}},
+		{name: "anthropic: the catalog has every shipped name", args: anthropic},
 		{name: "bedrock", args: bedrockArgs(), want: map[string]string{"aws.bedrock": fixtureModelID(opus)}},
 		{
 			name: "bedrock with another id",
@@ -35,9 +36,17 @@ func TestModelCatalog(t *testing.T) {
 			want: map[string]string{"aws.bedrock": oddID},
 		},
 		{
+			name: "an Opus ID that names no model and is no ARN",
+			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=synthetic/anthropic.claude-example_1:0"),
+		},
+		{
+			// An older model takes a budget and refuses adaptive thinking, under the Opus name too.
+			name: "an older model under the Opus name",
+			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=us.anthropic.claude-opus-4-1-20250805-v1:0"),
+		},
+		{
 			name: "Opus on Anthropic, the other Claude names on the mock",
 			args: append(append([]string{}, anthropic...), "--set", "models.claude-sonnet-5-5.provider=mock", "--set", "models.claude-haiku-5-5.provider=mock"),
-			want: map[string]string{"anthropic": opus},
 		},
 		{
 			name: "Opus moved to the mock beside Claude names on Anthropic",
@@ -174,24 +183,25 @@ func TestModelCatalog(t *testing.T) {
 
 	t.Run("the orchestration gateway never names it", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, append(decisionOrchestrationArgs(), anthropic...)...))
+		docs := parseDocs(t, renderOK(t, append(decisionOrchestrationArgs(), bedrockArgs()...)...))
+		require.NotNil(t, find(docs, "ConfigMap", "inference-model-catalog"), "the inference gateway has an overlay to name")
 		assert.False(t, hasKey(named(t, docs, "AgentgatewayParameters", "orchestration"), "modelCatalog"))
 	})
 
 	t.Run("it follows the release namespace", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, append([]string{"--namespace", "other"}, anthropic...)...))
-		assert.Empty(t, catalogViolations(docs, "other", map[string]string{"anthropic": opus}))
+		docs := parseDocs(t, renderOK(t, append([]string{"--namespace", "other"}, bedrockArgs()...)...))
+		assert.Empty(t, catalogViolations(docs, "other", map[string]string{"aws.bedrock": fixtureModelID(opus)}))
 	})
 
 	t.Run("the detector fires", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, anthropic...))
-		want := map[string]string{"anthropic": opus}
+		docs := parseDocs(t, renderOK(t, bedrockArgs()...))
+		want := map[string]string{"aws.bedrock": fixtureModelID(opus)}
 		require.Empty(t, catalogViolations(docs, releaseNS, want))
 		assert.NotEmpty(t, catalogViolations(docs, releaseNS, nil), "an overlay where none is wanted")
-		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"aws.bedrock": opus}), "the wrong catalog provider")
-		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"anthropic": "claude-opus-5-5"}), "the wrong id")
+		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"anthropic": fixtureModelID(opus)}), "the wrong catalog provider")
+		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"aws.bedrock": opus}), "the wrong id")
 		assert.NotEmpty(t, catalogViolations(parseDocs(t, renderOK(t)), releaseNS, want), "a missing overlay")
 		assert.NotEmpty(t, gatewayViolations(t, docs, releaseNS, false, nil), "modelCatalog where none is wanted")
 		assert.NotEmpty(t, gatewayViolations(t, parseDocs(t, renderOK(t)), releaseNS, false, want), "modelCatalog missing")

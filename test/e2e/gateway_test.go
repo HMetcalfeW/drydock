@@ -318,7 +318,7 @@ func TestInferenceAccessLogKeepsRequestTextOnOneLine(t *testing.T) {
 	// The marker has to show up: if the gateway stops logging this text, the test proves nothing and fails.
 	line, entry := accessLogEntry(t, marker)
 	assert.False(t, strings.HasPrefix(line, marker), "request text started a log line: %s", line)
-	assert.Equal(t, sent, entry["gen_ai.request.encoding_formats"])
+	assert.Equal(t, []any{sent}, entry["gen_ai.request.encoding_formats"])
 
 	// `make diag` reads these keys at the top level of the line (request_log in hack/diag.sh). The log
 	// carries the seed, so it marks this test's own answered request.

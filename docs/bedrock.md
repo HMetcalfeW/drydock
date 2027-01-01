@@ -87,8 +87,9 @@ model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `
 `threat-model` and `finding-check` carry `high` from their persona files. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
-The pinned agentgateway's model catalog does not have `claude-opus-5-6`. The chart adds your Bedrock ID for
-it to the catalog, so the gateway sends a level as adaptive thinking with that effort and no token budget.
+The pinned agentgateway's model catalog does not have every Bedrock ID of `claude-opus-5-6`. The chart adds
+your ID to the catalog when it contains that name, or is an ARN that names no Claude model, so the gateway sends
+a level as adaptive thinking with that effort and no token budget.
 CI checks that against the mock. Whether Bedrock accepts the request for the model ID in your private file
 drydock has not verified (see [What is proved where](#what-is-proved-where)). If Opus requests fail with a 400 that names thinking
 after you set a level, take the key out of the private file or set it to `null`:
@@ -121,9 +122,9 @@ So the chart adds your ID to the catalog as a model with adaptive thinking in tw
   application inference profile does. The chart cannot see which model is behind it and goes by the name. An older
   Claude model there refuses adaptive thinking, so give it a name of its own.
 
-Any ID you give for `claude-opus-5-6` is added as well. A model of your own name behind any other ARN is not, so
-set no level on it unless its model takes a budget. Claude Opus 5.5, for one, does not: give it by its model ID or
-system inference-profile ID, which the gateway's catalog has for most geographies, and not by an ARN.
+A model of your own name behind any other ARN is not added, so set no level on it unless its model takes a budget.
+Claude Opus 5.5, for one, does not: give it by its model ID or system inference-profile ID, which the gateway's
+catalog has for most geographies, and not by an ARN.
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
@@ -182,7 +183,8 @@ which prints nothing when no level is set. For an agent with a level, read `clau
    and drop the condition. For the first checks, name only the cheapest model.
 
    This policy was checked against AWS's documentation, not against AWS. `bedrock:CountTokens` is
-   deliberately absent, so AWS refuses a client that counts tokens (Claude Code does).
+   deliberately absent. Each model refuses `/v1/messages/count_tokens` with a 403, so when a client counts
+   tokens (Claude Code does) that call never reaches AWS.
 3. [`docs/aws-bootstrap.md`](aws-bootstrap.md) describes how to create the role, a monthly budget and
    its stop in your own account with OpenTofu (`make aws-plan`, `make aws-up`, `make aws-down`). This
    page does not repeat those steps.
@@ -503,11 +505,11 @@ Messages client too. So read the message and not the type. A 429 or 503 is an
 and `api_error` for a 503.
 
 **An answer on Converse can be cut short with no error.** When AWS sends an exception in the middle of a
-ConverseStream, the pinned gateway (agentgateway 1.8.1) drops it for a chat completions client: the stream ends with
+ConverseStream, the pinned gateway (agentgateway 1.9.0) drops it for a chat completions client: the stream ends with
 `[DONE]` and no `finish_reason`, as if it were whole. kagent's agents are such clients, so the task completes with
 the part that arrived. Only a cut in the middle of a tool call's arguments fails the task, with
 `MALFORMED_FUNCTION_CALL` in its text. A Messages client gets an `error` event. On the Messages route both clients
-get the error and the task fails.
+get the error and the task fails; a chat completions stream then ends without `[DONE]`.
 
 What to look for:
 
