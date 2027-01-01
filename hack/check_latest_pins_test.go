@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -616,11 +617,39 @@ func TestCheckLatestPinsSIGTERMKillsTheFetchInProgress(t *testing.T) {
 	assert.Len(t, strings.Fields(readFileString(t, pidFile)), 1, "no second fetch started after the signal")
 }
 
-// The nightly's check fails only if the recipe hands on govulncheck's status and reads every package.
-func TestMakeVulncheckRecipe(t *testing.T) {
+// A nightly check fails only if make hands on its command's status, so each recipe is one line, pinned as
+// written: `make -n` drops a `-` prefix.
+func TestNightlyCheckRecipes(t *testing.T) {
 	t.Parallel()
-	f := makeFixture(t)
-	res := f.make(t, "-n", "vulncheck")
-	require.Equal(t, 0, res.code, res.stderr)
-	assert.Equal(t, "go tool govulncheck ./...\n", res.stdout)
+	makefile := readRepoFile(t, "Makefile")
+	assert.Empty(t, regexp.MustCompile(`(?m)^ *\.IGNORE\b.*`).FindString(makefile), "make would go on past a failure")
+	for _, tt := range []struct{ target, recipe string }{
+		{"vulncheck", "\tgo tool govulncheck ./..."},
+		{"scan-published", "\thack/image-scan.sh --published"},
+		{"scan-platform", "\thack/image-scan.sh --platform"},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			t.Parallel()
+			var recipe []string
+			rules, inRecipe := 0, false
+			for _, line := range strings.Split(makefile, "\n") {
+				switch trimmed := strings.TrimSpace(line); {
+				case strings.HasPrefix(line, "\t"):
+					if inRecipe {
+						recipe = append(recipe, line)
+					}
+				case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+					// A recipe goes on past a blank or a comment line.
+				default:
+					targets, _, isRule := strings.Cut(line, ":")
+					inRecipe = isRule && slices.Contains(strings.Fields(targets), tt.target)
+					if inRecipe {
+						rules++
+					}
+				}
+			}
+			assert.Equal(t, 1, rules, "rules for %s", tt.target)
+			assert.Equal(t, []string{tt.recipe}, recipe)
+		})
+	}
 }

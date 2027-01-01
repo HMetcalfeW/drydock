@@ -786,13 +786,4 @@ func TestImageScanPlatform(t *testing.T) {
 		assert.Contains(t, res.stderr, "run make tools")
 		assert.Empty(t, f.plantedRuns(t))
 	})
-
-	t.Run("make scan-platform runs this mode", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
-		res := f.make(t, "-n", "scan-platform")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, "hack/image-scan.sh --platform")
-	})
 }
