@@ -18,14 +18,17 @@ Preconditions:
 - The repository is a `github.com` repository at a full 40-character commit SHA, public or
   [listed as private](../../../docs/private-repos.md). Its code goes to the model provider
   ([Before you send anything](../../../docs/security-audit.md#before-you-send-anything)).
-- The stack is up (`make up` creates it), and the person's deployment file declares `deepseek-v4-pro` through
-  OpenRouter.
+- The stack is up (`make up` creates it), and the person's deployment file declares the model of the persona you
+  pick (below) through OpenRouter: `deepseek-v4-1-flash` for `security-audit-flash`, and `deepseek-v4-pro` for
+  the other two.
 - The person has stored the OpenRouter key and set a credit limit on it. A person answers the keychain
   prompt (Allow, never Always Allow). Every run is billed.
 
 Pick the persona:
 
 - `security-audit`: the default.
+- `security-audit-flash`: only when the person asks for a quick, cheap or first-pass audit. It uses a smaller
+  model ([the lighter variant](../../../docs/security-audit.md#the-lighter-variant-security-audit-flash)).
 - `security-audit-max`: only when the person asks for the deepest audit. Slower and costlier
   ([its limits](../../../docs/security-audit.md#the-deepest-variant-security-audit-max)).
 

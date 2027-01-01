@@ -18,8 +18,8 @@ fits two goals is listed under the first, and its sections are linked under the 
   agent on it: what is sent, the secret scan, where the files stay, setup and errors.
 - [`build-agent.md`](build-agent.md): turn on the opt-in build agents, have one change a public repository and
   apply the patch it returns, with the limits, what a build sandbox can still do and what was not verified.
-- [`security-audit.md`](security-audit.md): install the opt-in `security-audit` agent, or the deeper
-  `security-audit-max`, run it on a
+- [`security-audit.md`](security-audit.md): install the opt-in `security-audit` agent, the lighter
+  `security-audit-flash` or the deeper `security-audit-max`, run it on a
   repository at a pinned commit through the gateway and read its findings and coverage. Then
   [check the findings with a second model](security-audit.md#check-the-findings-with-a-second-model): the
   opt-in `finding-check` agent, on `claude-opus-5-6` by default. It did not pass our trial, and the guide says why.

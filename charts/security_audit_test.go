@@ -26,6 +26,10 @@ const (
 	// security-audit-max is security-audit's prompt on the same model at level max.
 	auditMaxName  = auditName + "-max"
 	auditMaxModel = auditModel + ".max"
+	// security-audit-flash is security-audit's prompt and levels on a smaller model.
+	auditFlashName  = auditName + "-flash"
+	auditFlashModel = "deepseek-v4-1-flash"
+	auditFlashLevel = auditFlashModel + ".xhigh"
 )
 
 var (
@@ -379,6 +383,84 @@ func TestSecurityAuditMaxTakesAWorkspace(t *testing.T) {
 		assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
 		assert.Empty(t, admissionViolations(docs, true))
 	})
+}
+
+func TestSecurityAuditFlashSharesThePrompt(t *testing.T) {
+	t.Parallel()
+	agent, prompt := loadPersona(t, auditName)
+	flash, flashPrompt := loadPersona(t, auditFlashName)
+	assert.Equal(t, prompt, flashPrompt, "change the two prompts together")
+	assert.Equal(t, agent["harness"], flash["harness"])
+	assert.Equal(t, []any{object{"use": auditFlashModel, "reasoningEffort": "xhigh", "allowedEfforts": []any{"high", "max"}}}, flash["models"])
+
+	description, _ := flash["description"].(string)
+	assert.LessOrEqual(t, len(description), 256)
+	for _, hint := range []string{"Lighter, cheaper", "than " + auditName, "only when the request asks for a quick, cheap or first-pass"} {
+		assert.Contains(t, description, hint, "the description is the routing input")
+	}
+}
+
+// TestSecurityAuditFlashOverlay shows what the persona file adds beside each profile that declares its model.
+func TestSecurityAuditFlashOverlay(t *testing.T) {
+	t.Parallel()
+	agent, prompt := loadPersona(t, auditFlashName)
+	for name, base := range auditProfiles(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := parseDocs(t, renderOK(t, base...))
+			docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(auditFlashName)...)...))
+			require.Len(t, docs, len(baseline)+8, "an AgentTemplate, its Agent and the level's ModelConfig; two templates and "+
+				"two ModelConfigs for the allowed levels, and the gateway model of max")
+
+			template := named(t, docs, "AgentTemplate", auditFlashName)
+			assert.Equal(t, object{
+				"description":  agent["description"],
+				"modelConfig":  object{"name": auditFlashLevel},
+				"systemPrompt": prompt,
+			}, template["spec"])
+			level := named(t, docs, "ModelConfig", auditFlashLevel)
+			assert.Equal(t, "xhigh", str(level, "spec", "openAI", "reasoningEffort"))
+			added := named(t, docs, "Agent", auditFlashName)
+			assert.Equal(t, object{
+				"harnessRef": object{"name": "kagent-default"},
+				"template":   object{"ref": object{"name": auditFlashName}},
+			}, added["spec"])
+
+			existing := without(docs, append(allowedObjects(t, docs, auditFlashName, auditFlashModel, "high", "max"), added, template, level)...)
+			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those")
+			assert.Empty(t, admissionViolations(docs, false))
+		})
+	}
+}
+
+func TestSecurityAuditFlashRefusedWithoutItsModel(t *testing.T) {
+	t.Parallel()
+	// The example puts sample on the same model, so sample moves off it before the model is removed.
+	args := append(openrouterArgs(), "--set", "agents.sample.models[0].use=claude-sonnet-5-5")
+	args = append(args, nullModels(auditFlashModel)...)
+	res := helmTemplate(t, append(args, personaArgs(auditFlashName)...)...)
+	assert.NotZero(t, res.exit, "must be rejected")
+	assert.Empty(t, res.stdout, "nothing renders")
+	assert.Contains(t, res.stderr, fmt.Sprintf("agents.%s.models: %q is not declared under models", auditFlashName, auditFlashModel))
+}
+
+func TestSecurityAuditFlashBesideTheOtherAudits(t *testing.T) {
+	t.Parallel()
+	args := append(openrouterArgs(), orchestrationArgs()...)
+	for _, name := range []string{auditName, auditFlashName, auditMaxName} {
+		args = append(args, personaArgs(name)...)
+	}
+	docs := parseDocs(t, renderOK(t, args...))
+	env := envOf(t, docs)
+
+	var defs map[string]definition
+	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
+	assert.Equal(t, definition{Model: auditFlashModel, Provider: "openrouter"}, defs[auditFlashName])
+	assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditFlashName)
+	var efforts map[string]map[string]any
+	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_EFFORTS"]), &efforts))
+	assert.Equal(t, map[string]any{"default": "xhigh", "allowed": []any{"high", "max"}}, efforts[auditFlashName])
+	assert.Empty(t, admissionViolations(docs, true))
 }
 
 // auditReader is the command of docs/security-audit.md that reads a reply: the one shell block that runs jq
