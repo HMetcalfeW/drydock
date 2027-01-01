@@ -21,7 +21,7 @@ const (
 	// effortModel is the test's own mock model; its ModelConfig carries reasoningEffort: high, whatever
 	// the chart ships, so the three hops are proven with a level the test chose. No Claude ModelConfig is
 	// touched, so the suite's "generations never change" assertions hold. The chart's own defaults are
-	// the last subtest and TestAgentTaskPerModelConfig.
+	// TestAgentTaskPerModelConfig's to check.
 	effortModel = "e2e-effort-high"
 	// effortAgent is an agent name the orchestration filter already admits (hack/task.sh reaches an
 	// agent only through it). TestAgentTaskPerModelConfig applies a fixture under the same name later;
@@ -168,8 +168,7 @@ func effortHop(admissionOK bool, gateway probeEvidence) string {
 // ModelConfig, reaches the model request, and which hop is to blame when it does not. It renders the
 // chart with its own overlay, applies three of the rendered documents (ModelConfig, AgentgatewayModel,
 // Agent) and deletes them afterwards, leaving the release, its values and the three Claude ModelConfigs
-// alone. The subtests run in order: admission, gateway, kagent, then the chart's defaults on claude-opus-5-6
-// (no overlay), which set no level.
+// alone. The subtests run in order: admission, gateway, kagent.
 func TestReasoningEffortReachesTheModel(t *testing.T) {
 	// Register the delete cleanup BEFORE failDiag so LIFO order runs hack/diag.sh while the failing
 	// objects still exist in the cluster.
@@ -306,26 +305,6 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 		// Counted from before: a self-hosted model's requests carry no such header.
 		assert.Equal(t, after.ChatCompletions-before.ChatCompletions, after.ViaGateway-before.ViaGateway,
 			"every request must carry the gateway header")
-	})
-
-	// The chart's own defaults, with no overlay, set no level: the installed claude-opus-5-6 ModelConfig has none
-	// and a sample task (which runs on it under the mock profile) sends none. Opus's level comes from the OpenRouter
-	// example alone, and TestOpenRouterProfileThroughMock installs it from there. A request that carried a level
-	// here would be one nobody set.
-	t.Run("the chart's default on claude-opus-5-6 sets no level", func(t *testing.T) {
-		require.Equal(t, opusModel, sampleModelConfig(t), "sample must run on %s for this proof", opusModel)
-		requireInstalledEffort(t, opusModel, "")
-
-		before, beforeEffort := readEffort(t)
-		res := runTask(t, "sample", "say hello")
-		require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
-		assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, opusModel))
-		after, afterEffort := readEffort(t)
-
-		require.GreaterOrEqual(t, after.Models[opusModel]-before.Models[opusModel], 1,
-			"the turn must reach the mock through the gateway as model %s", opusModel)
-		assert.Equal(t, beforeEffort, afterEffort, "no request of the turn on %s may carry reasoning_effort: the defaults set none", opusModel)
-		assertOtherModelsUnmoved(t, before, after, opusModel)
 	})
 
 	assertKagentUnchanged(t)

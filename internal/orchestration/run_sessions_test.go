@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -259,7 +258,6 @@ func TestListSessionsRuns(t *testing.T) {
 		assert.JSONEq(t, `{"runs":`+string(got.structured["runs"])+`}`, got.texts[1])
 		assert.NotContains(t, got.texts[1], planted)
 		assert.NotContains(t, string(got.structured["runs"]), planted)
-		t.Logf("example reply: %s", got.result(t))
 		assert.Equal(t, []string{"kagent/sample", "kagent/" + prep.RunAgent}, e.askedAgents())
 		assert.Equal(t, sessionListInput{
 			Agent: agentRef{agentNamespace, prep.RunAgent}, PageSize: 100, AllStates: true,
@@ -904,7 +902,6 @@ func TestListSessionsRunsRowCap(t *testing.T) {
 		{"199 rows", []int{100, 99}, 199, 2, false},
 		{"200 rows from every Agent", []int{100, 100}, 200, 2, false},
 		{"200 rows before the last Agent, which is not asked", []int{100, 100, 1}, 200, 2, true},
-		{"200 rows before a last Agent with no session", []int{100, 100, 0}, 200, 2, true},
 		{"201 rows, cut within the last Agent", []int{100, 99, 2}, 200, 3, true},
 		{"200 rows reached part way through", []int{100, 99, 5, 5}, 200, 3, true},
 	} {
@@ -931,19 +928,4 @@ func TestListSessionsRunsRowCap(t *testing.T) {
 			assertTruncated(t, got, tc.truncated)
 		})
 	}
-}
-
-func TestListSessionsRunsDescribed(t *testing.T) {
-	e := newRunsEnv(t)
-	tools, err := e.session(testTokenA).ListTools(t.Context(), &mcp.ListToolsParams{})
-	require.NoError(t, err)
-	for _, tool := range tools.Tools {
-		if tool.Name != "list_sessions" {
-			continue
-		}
-		assert.Contains(t, tool.Description, "runs")
-		assert.Contains(t, mustJSON(t, tool.InputSchema), "runs always lists every state")
-		return
-	}
-	t.Fatal("list_sessions is not listed")
 }

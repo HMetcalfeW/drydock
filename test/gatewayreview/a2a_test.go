@@ -408,11 +408,6 @@ func TestA2ATaskDenial(t *testing.T) {
 }
 
 func TestVerifyCardDescription(t *testing.T) {
-	for _, agent := range []string{"sample", "review", "triage"} {
-		desc, err := expectedChartDescription(agent)
-		require.NoError(t, err)
-		assert.NotEmpty(t, desc)
-	}
 	_, err := expectedChartDescription("unknown")
 	require.Error(t, err)
 

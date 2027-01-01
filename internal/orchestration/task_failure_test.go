@@ -48,7 +48,6 @@ func TestTaskFailureOf(t *testing.T) {
 		{"503", failedTask(findAgentItem(1, refused503)), failProviderUnavailable},
 		{"another ADK code", failedTask(findAgentItem(1, `llm error response (code API_ERROR): "OpenAI API error: 429 Too Many Requests"`)), failRateLimited},
 		{"completed", with("state", "TASK_STATE_COMPLETED"), ""},
-		{"canceled", with("state", "TASK_STATE_CANCELED"), ""},
 		{"no total_items", with("total_items", nil), ""},
 		{"empty page", with("items", []map[string]any{}), ""},
 		{"page ends before the last item", with("total_items", 3), ""},

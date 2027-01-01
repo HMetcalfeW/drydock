@@ -393,9 +393,7 @@ func TestNewGateway_Refuses(t *testing.T) {
 	t.Run("the endpoint", func(t *testing.T) {
 		g, err := NewGateway(env("https://GATEWAY.example.invalid:18443/", ca), strings.NewReader(header))
 		require.NoError(t, err)
-		host, port, err := net.SplitHostPort("gateway.example.invalid:18443")
-		require.NoError(t, err)
-		assert.Equal(t, "https://"+host+":"+port+"/snapshots", g.endpoint)
+		assert.Equal(t, "https://gateway.example.invalid:18443/snapshots", g.endpoint)
 	})
 }
 

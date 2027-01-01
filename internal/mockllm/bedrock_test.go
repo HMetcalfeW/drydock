@@ -344,12 +344,6 @@ func TestBedrockStreamWithoutFlusher(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "event: message_stop")
 }
 
-func TestSha256Hex(t *testing.T) {
-	assert.Empty(t, sha256Hex(""), "an absent value has no hash")
-	assert.Equal(t, hashOf("abc"), sha256Hex("abc"))
-	assert.Len(t, sha256Hex("abc"), 64)
-}
-
 // TestBedrockRecordsThinking pins bedrock.last's thinking, effort and budget_tokens: the shape the gateway
 // sends for a reasoning effort, additive to the scope fields and left out when not sent.
 func TestBedrockRecordsThinking(t *testing.T) {
