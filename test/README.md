@@ -116,7 +116,7 @@ make down    # when you are done
 `make e2e` allows 50 minutes, and CI shard `main` 90, because the workspace tests clone and wait for sandboxes.
 
 CI runs the same tests in job `e2e` on arm64, in ten shards, each on its own cluster. In each,
-`hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
+`hack/orchestration-kind.sh up SHARD` creates the cluster (with metrics-server in shard `main` alone) and `make down` removes it. `hack/orchestration-kind.sh test main`
 installs the gateway fixture, runs the `gatewayreview` acceptance and history tests and its two-caller tests
 (workspace runs and stopping a run) and then `make e2e` without the tests of the other shards. Each other shard
 installs the same fixture and runs the tests the script lists for it, each of which must pass:
