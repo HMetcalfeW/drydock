@@ -66,7 +66,7 @@ stops a hung test after 10 minutes, before the job's limit of 15 (`TEST_TIMEOUT`
 `e2e` is eight shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
-which waits out a four-minute grace, with the hostile repository test beside it), `cluster`
+which waits out a three-minute grace, with the hostile repository test beside it), `cluster`
 (`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
 `TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
 both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks` and `build`
