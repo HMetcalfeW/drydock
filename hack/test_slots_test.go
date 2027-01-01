@@ -353,11 +353,25 @@ func TestMakeTestSplitRunsWhatTestRuns(t *testing.T) {
 	all, allRest := recipe("test")
 	unit, unitRest := recipe("test-unit")
 	hack, hackRest := recipe("test-hack")
-	require.Len(t, unitRest, 3, "hack/aws.sh test, the Python tests and the coverage gate: %q", unitRest)
+	require.Len(t, unitRest, 1, "the coverage gate: %q", unitRest)
 	assert.Equal(t, allRest, unitRest)
 	assert.Empty(t, hackRest)
 
-	// run runs one recipe line against a stub go and returns its exit code and go calls other than list.
+	// The tofu and Python tests stand before the Go run on its line, the same for both (lint_target_test.go
+	// runs them). Only the script of the Go run itself is run below.
+	beside := func(line string) (nonGo, script string) {
+		nonGo, script, ok := strings.Cut(line, " -c '")
+		require.True(t, ok, line)
+		_, nonGo, _ = strings.Cut(nonGo, "non-go-tests ")
+		return nonGo, strings.TrimSuffix(script, "'")
+	}
+	allNonGo, all := beside(all)
+	unitNonGo, unit := beside(unit)
+	_, hack = beside(hack)
+	assert.Contains(t, unitNonGo, "hack/aws.sh test && /usr/bin/python3 -I -B -m unittest discover -s hack")
+	assert.Equal(t, allNonGo, unitNonGo)
+
+	// run runs one recipe script against a stub go and returns its exit code and go calls other than list.
 	run := func(t *testing.T, line, listBody string, extra ...string) (int, []string) {
 		t.Helper()
 		bin, log := t.TempDir(), filepath.Join(t.TempDir(), "go.log")
@@ -401,7 +415,7 @@ func TestMakeTestSplitRunsWhatTestRuns(t *testing.T) {
 	code, _ = run(t, hack, list, "HACK_RC=1")
 	assert.NotEqual(t, 0, code, "a failing ./hack run fails make test-hack")
 
-	gate := strings.TrimPrefix(unitRest[2], "@")
+	gate := strings.TrimPrefix(unitRest[0], "@")
 	code, _ = run(t, gate, list, "COVERED=85.0")
 	assert.Equal(t, 0, code, "85.0%% passes the gate")
 	code, _ = run(t, gate, list, "COVERED=84.9")

@@ -282,8 +282,8 @@ func TestMakeTestRunsSystemPython(t *testing.T) {
 	writeFile(t, filepath.Join(f.root, ".bin", "python3"), "#!/bin/sh\n: > '"+f.rec+"/planted-python'\n", 0o700)
 	res := f.makeWithEnv(t, nil, "-n", "test")
 	require.Equal(t, 0, res.code, res.stderr)
-	assert.Contains(t, res.stdout, "\n/usr/bin/python3 -I -B -m unittest discover -s hack")
-	assert.NotRegexp(t, `(?m)^python3 `, res.stdout)
+	assert.Contains(t, res.stdout, "&& /usr/bin/python3 -I -B -m unittest discover -s hack")
+	assert.NotRegexp(t, `(?m)(^|[\s;&|'"])python3 `, res.stdout)
 	assert.NoFileExists(t, filepath.Join(f.rec, "planted-python"))
 }
 
