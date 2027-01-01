@@ -139,7 +139,7 @@ func TestCIWorkflowLatestPinsStep(t *testing.T) {
 		assert.Equal(t, latestPinsStepName, static.Steps[len(static.Steps)-1].Name)
 	})
 
-	t.Run("sits in static, whose result the nightly report reads", func(t *testing.T) {
+	t.Run("runs in static only", func(t *testing.T) {
 		t.Parallel()
 		for name, job := range wf.Jobs {
 			if name == "static" {

@@ -500,6 +500,8 @@ func TestWorkspaceInvoke(t *testing.T) {
 		prep := e.prepare(s, wsArg())
 		res := e.invoke(s, prep)
 		assertFailure(t, res, "workspace_preparing")
+		assert.Contains(t, toolText(res), "with the same message_id after about 15 seconds; do not prepare a new message_id",
+			"a new ID would pay for a second run")
 		assert.Equal(t, map[string]any{
 			"kind": "preparing", "run_agent": prep.RunAgent, "message_id": prep.MessageID, "retry_after_seconds": float64(15),
 		}, structuredMap(t, res))
@@ -539,22 +541,25 @@ func TestWorkspaceInvoke(t *testing.T) {
 			name   string
 			setup  func(*wsKube)
 			code   string
+			text   string
 			create int
 		}{
-			{"admission not enforcing", func(k *wsKube) { k.canaryStatus, k.canaryBody = http.StatusCreated, `{}` }, "failed_precondition", 0},
+			{"admission not enforcing", func(k *wsKube) { k.canaryStatus, k.canaryBody = http.StatusCreated, `{}` }, "failed_precondition", "admission is not enforcing", 0},
 			{"the quota is full", func(k *wsKube) {
 				k.createStatus, k.createBody = http.StatusForbidden, statusBody(403, "Forbidden", quotaMessage)
-			}, "resource_exhausted", 1},
+			}, "resource_exhausted", "try again later with the same message_id", 1},
 			{"the create is refused", func(k *wsKube) {
 				k.createStatus, k.createBody = http.StatusForbidden, statusBody(403, "Forbidden", "denied by someone")
-			}, "permission_denied", 1},
+			}, "permission_denied", "refused the per-request Agent", 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newWSEnv(t)
 				s := e.session(testTokenA)
 				prep := e.prepare(s, wsArg())
 				tc.setup(e.kube)
-				assertFailure(t, e.invoke(s, prep), tc.code)
+				res := e.invoke(s, prep)
+				assertFailure(t, res, tc.code)
+				assert.Contains(t, toolText(res), tc.text)
 				assert.Equal(t, tc.create, e.events.count("create"))
 				assert.Zero(t, e.ctrl.sends.sendCount.Load())
 			})
