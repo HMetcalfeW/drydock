@@ -334,6 +334,11 @@ jobs:
           - shard: pool
             timeout: 75
     timeout-minutes: ${{ matrix.timeout }}
+    # All read: what the push lookup of "Check changed files" asks GitHub about.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -345,7 +350,52 @@ jobs:
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
+          E2E_SHARD: ${{ matrix.shard }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # A push to main skips only on proof that this shard's E2E step passed, on this very tree, in the CI run
+          # of the merged pull request. A failed or odd answer is a doubt, not an error: the shard runs.
+          if [ "$EVENT_NAME" = "push" ]; then
+            proof() {
+              local repo="repos/$GITHUB_REPOSITORY" tree answer found number head run re
+              tree="$(git rev-parse --verify --quiet 'HEAD^{tree}')" || return 1
+
+              answer="$(gh api "$repo/commits/$GITHUB_SHA/pulls")" || return 1
+              found="$(jq -r --arg sha "$GITHUB_SHA" '.[]
+                | select(.merge_commit_sha == $sha and .merged_at != null and .base.ref == "main")
+                | "\(.number) \(.head.sha)"' <<< "$answer")" || return 1
+              # Anchored to the whole answer, so two matching pull requests are a doubt too.
+              re='^([1-9][0-9]*) ([0-9a-f]{40})$'
+              [[ "$found" =~ $re ]] || return 1
+              number="${BASH_REMATCH[1]}"
+              head="${BASH_REMATCH[2]}"
+
+              answer="$(gh api "$repo/git/commits/$head")" || return 1
+              found="$(jq -r '.tree.sha' <<< "$answer")" || return 1
+              [ "$found" = "$tree" ] || return 1
+
+              answer="$(gh api "$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head")" || return 1
+              run="$(jq -r --arg sha "$head" 'first(.workflow_runs[]
+                | select(.head_sha == $sha and .status == "completed" and .conclusion == "success") | .id)' \
+                <<< "$answer")" || return 1
+              re='^[1-9][0-9]*$'
+              [[ "$run" =~ $re ]] || return 1
+
+              # A green job is not enough: the shards of a docs-only pull request are green with E2E skipped.
+              answer="$(gh api "$repo/actions/runs/$run/jobs?per_page=100")" || return 1
+              found="$(jq -r --arg job "kind e2e ($E2E_SHARD)" '[.jobs[] | select(.name == $job)]
+                | select(length == 1) | .[0].steps[] | select(.name == "E2E") | .conclusion' <<< "$answer")" || return 1
+              [ "$found" = success ] || return 1
+
+              echo "pull request $number passed E2E on this tree in run $run; skipping kind e2e"
+            }
+            if proof; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0

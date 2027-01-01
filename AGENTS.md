@@ -56,7 +56,8 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 ## Gates
 
 CI runs jobs `static`, `unit`, `hack` and `e2e` in parallel (the two required checks must be green before
-merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). `static` runs `make tools`,
+merge; docs-only pull requests skip `e2e`, and a push to `main` skips a shard only when GitHub's records show
+that its `E2E` step passed on the same tree in the merged pull request's CI run). `static` runs `make tools`,
 `lint`, `build`, `image` and `drift`; `unit` runs `make tools` and `test-unit`; `hack` runs `make tools` and
 `test-hack`. The required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
 they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
@@ -148,7 +149,7 @@ request after a long idle spell.
 
 Locally, run the tests for what you changed, not the whole suite: `go test ./hack -run '<Name>'` for a
 script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every
-pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
+pull request, so opening a pull request is how you get it. Use `make test` locally
 only when you really need the whole suite (a change to shared helpers such as `hack/lib.sh`, or the coverage
 gate). The Go test runs of `make test`, `make test-unit` and `make test-hack` (not the `tofu` and python steps
 before them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
