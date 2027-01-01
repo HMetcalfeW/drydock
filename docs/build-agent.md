@@ -417,7 +417,7 @@ A task whose worker is lost ends `TASK_STATE_FAILED`. drydock never sends the me
 **No real model has been tried.** Every run so far used the mock, which follows a fixed script. Whether a real
 model changes code well, runs the right checks and ends with `drydock-patch` is not known.
 
-In CI on kind, a job of its own builds the image, installs the chart with a build agent, and runs scripted turns
+In CI on kind, jobs of their own build the image, install the chart with a build agent, and run scripted turns
 through the gateway (`test/e2e/build_test.go`):
 
 - `TestBuildAgentRunsThroughGateway`: a receipt, a run and a patch that comes back whole. A failing build, no change
