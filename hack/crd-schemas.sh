@@ -22,7 +22,8 @@ KINDS="$KINDS,gateway.networking.k8s.io/Gateway,gateway.networking.k8s.io/HTTPRo
 
 # Every core Kubernetes kind the chart, charts/testdata/golden or test/e2e/testdata renders, as the file
 # name kubeconform asks for: <kind>[-<first label of the API group>]-<version>. A kind that is rendered
-# but missing here fails hack/lint-chart.sh with "could not find schema"; add it and run --update.
+# but missing here fails hack/lint-chart.sh with "could not find schema"; add it here and to coreKinds in
+# hack/crd_schemas_test.go, then run --update.
 CORE_KINDS="configmap-v1 resourcequota-v1 service-v1 serviceaccount-v1"
 CORE_KINDS="$CORE_KINDS deployment-apps-v1 networkpolicy-networking-v1"
 CORE_KINDS="$CORE_KINDS clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1"

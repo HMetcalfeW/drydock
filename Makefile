@@ -294,7 +294,7 @@ test-unit: ## make test without ./hack: the mocked tofu tests, the Python tests,
 test-hack: ## The ./hack tests of make test, without the race detector
 	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(call STOPPABLE,$(HACK_TEST))'
 
-drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, an image base is stale, or install/binaries.sha256 differs from the binaries in the pinned tool archives of every platform
+drift: ## Fail if the kagent install plan differs from install/kagent-export, install/crd-schemas differs from the pinned CRDs, install/core-schemas differs from the pinned upstream schemas, an image base is stale, or install/binaries.sha256 differs from the binaries in the pinned tool archives of every platform
 	hack/drift.sh
 	hack/crd-schemas.sh
 	hack/check-images.sh

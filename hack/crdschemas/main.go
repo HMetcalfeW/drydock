@@ -27,12 +27,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"sigs.k8s.io/yaml"
 )
 
 const draft07 = "http://json-schema.org/draft-07/schema#"
+
+// coreDraft is the $schema of every published core schema.
+const coreDraft = "http://json-schema.org/schema#"
 
 var docSplit = regexp.MustCompile(`(?m)^---[ \t]*$`)
 
@@ -164,7 +168,7 @@ func writeCRD(c crd, out string) (int, error) {
 
 // stripCore writes each core Kubernetes schema of files, as published by yannh/kubernetes-json-schema,
 // into out under its own name without its descriptions. Nothing else changes, so what the schema
-// accepts and rejects does not either.
+// accepts and rejects does not either. A schema that strip cannot vouch for fails.
 func stripCore(out string, files []string) error {
 	if err := os.MkdirAll(out, 0o750); err != nil {
 		return err
@@ -200,43 +204,56 @@ func stripDocument(data []byte) ([]byte, error) {
 	if len(asMap(schema["properties"])) == 0 {
 		return nil, errors.New("not an object schema with properties")
 	}
-	stripped, err := strip(schema)
+	stripped, err := strip(schema, "")
 	if err != nil {
 		return nil, err
 	}
 	return marshal(stripped)
 }
 
-// strip copies a schema without its description annotations. It descends only into the keywords whose
-// values are schemas, so a property named description, and any value of enum or default, stay.
-func strip(node any) (any, error) {
+// plainKeywords are the keywords of the committed core schemas whose values hold no schema. They are copied
+// as they are, so what looks like a keyword inside an enum value is data.
+var plainKeywords = map[string]bool{
+	"enum": true, "format": true, "required": true, "type": true,
+	"x-kubernetes-group-version-kind": true, "x-kubernetes-list-map-keys": true, "x-kubernetes-list-type": true,
+	"x-kubernetes-map-type": true, "x-kubernetes-patch-merge-key": true, "x-kubernetes-patch-strategy": true,
+	"x-kubernetes-unions": true,
+}
+
+// strip copies the schema found at path without its description annotations. It knows only the keywords the
+// committed core schemas use and refuses any other by name: one copied without a look inside could hold a
+// $ref, which kubeconform would resolve from another file or the network, as it might another $schema. A value that is not of its
+// keyword's shape is an error too, never an empty schema that accepts more.
+func strip(node any, path string) (any, error) {
+	if b, ok := node.(bool); ok {
+		return b, nil // as in additionalProperties: false
+	}
 	in, ok := node.(map[string]any)
 	if !ok {
-		return node, nil // a boolean schema, as in additionalProperties: false
+		return nil, fmt.Errorf("%s: not a schema", path)
 	}
 	out := make(map[string]any, len(in))
 	for k, v := range in {
+		at := path + "/" + k
 		var err error
-		switch k {
-		case "description":
+		switch {
+		case k == "description":
 			continue
-		case "$ref":
-			// kubeconform would resolve it from another file or the network.
-			return nil, errors.New("schema has a $ref; only standalone schemas are supported")
-		case "properties", "patternProperties", "definitions":
-			out[k], err = stripNamed(v)
-		case "allOf", "anyOf", "oneOf":
-			out[k], err = stripList(v)
-		case "items":
-			if _, isList := v.([]any); isList {
-				out[k], err = stripList(v)
-			} else {
-				out[k], err = strip(v)
+		case k == "$schema":
+			if v != coreDraft {
+				err = fmt.Errorf("%s: %v is not %s", at, v, coreDraft)
 			}
-		case "additionalProperties", "additionalItems", "not":
-			out[k], err = strip(v)
-		default:
 			out[k] = v
+		case k == "properties":
+			out[k], err = stripNamed(v, at)
+		case k == "oneOf":
+			out[k], err = stripList(v, at)
+		case k == "items" || k == "additionalProperties":
+			out[k], err = strip(v, at)
+		case plainKeywords[k]:
+			out[k] = v
+		default:
+			err = fmt.Errorf("%s: unsupported keyword", at)
 		}
 		if err != nil {
 			return nil, err
@@ -245,10 +262,14 @@ func strip(node any) (any, error) {
 	return out, nil
 }
 
-func stripNamed(node any) (map[string]any, error) {
-	out := map[string]any{}
-	for name, sub := range asMap(node) {
-		s, err := strip(sub)
+func stripNamed(node any, path string) (map[string]any, error) {
+	in, ok := node.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: not an object", path)
+	}
+	out := make(map[string]any, len(in))
+	for name, sub := range in {
+		s, err := strip(sub, path+"/"+name)
 		if err != nil {
 			return nil, err
 		}
@@ -257,10 +278,14 @@ func stripNamed(node any) (map[string]any, error) {
 	return out, nil
 }
 
-func stripList(node any) ([]any, error) {
-	out := []any{}
-	for _, sub := range asSlice(node) {
-		s, err := strip(sub)
+func stripList(node any, path string) ([]any, error) {
+	in, ok := node.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: not a list", path)
+	}
+	out := make([]any, 0, len(in))
+	for i, sub := range in {
+		s, err := strip(sub, path+"/"+strconv.Itoa(i))
 		if err != nil {
 			return nil, err
 		}

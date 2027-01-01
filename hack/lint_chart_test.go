@@ -636,11 +636,9 @@ func TestLintChartCommittedCoreSchemas(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(repoRoot(t), "install", "core-schemas")
 	files := tree(t, dir)
-	want := []string{
-		"clusterrole-rbac-v1.json", "clusterrolebinding-rbac-v1.json", "configmap-v1.json", "deployment-apps-v1.json",
-		"networkpolicy-networking-v1.json", "resourcequota-v1.json", "role-rbac-v1.json", "rolebinding-rbac-v1.json",
-		"service-v1.json", "serviceaccount-v1.json", "validatingadmissionpolicy-admissionregistration-v1.json",
-		"validatingadmissionpolicybinding-admissionregistration-v1.json", "SOURCE",
+	want := []string{"SOURCE"}
+	for _, kind := range coreKinds {
+		want = append(want, kind+".json")
 	}
 	var got []string
 	total := 0

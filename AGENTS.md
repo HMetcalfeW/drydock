@@ -271,9 +271,9 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - Add no labels or annotations to templated objects; Helm records ownership at install.
 - A change to a template or to values needs the golden diff, the schema tests and `make lint` green.
 - A new rendered resource kind needs its JSON schema: in `hack/crd-schemas.sh` add a custom resource's
-  `group/Kind` to `KINDS`, or a core kind's file name (such as `job-batch-v1`) to `CORE_KINDS` and to the lists
-  in its tests, and run `hack/crd-schemas.sh --update`. Without it `hack/lint-chart.sh` fails
-  with "could not find schema".
+  `group/Kind` to `KINDS`, or a core kind's file name (such as `job-batch-v1`) to `CORE_KINDS` and to
+  `coreKinds` in `hack/crd_schemas_test.go`, and run `hack/crd-schemas.sh --update`. Without it
+  `hack/lint-chart.sh` fails with "could not find schema".
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
   write `RoleBinding` there. It also needs a peer in the agentgateway controller's NetworkPolicy
