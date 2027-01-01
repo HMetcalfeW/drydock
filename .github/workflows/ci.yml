@@ -363,15 +363,18 @@ jobs:
             exit 0
           fi
           # No shard uses a file of unused_re, or of inert_re (Markdown and Go unit tests) outside read_re,
-          # where a shard reads by directory. Any other file runs the shards.
+          # where a shard reads by directory. Helm renders every file of rendered_re, so such a file runs
+          # the shards whatever its name, as does any other file.
           unused_re='^(docs/.*|(.*/)?README\.md|AGENTS\.md|LICENSE|infra/aws/.*)$'
           inert_re='(\.md|_test\.go)$'
           read_re='^(test|charts/drydock|images/[^/]+)/|(^|/)testdata/'
+          rendered_re='^charts/drydock/templates/'
           seen=0
           skip_all=true
           while IFS= read -r -d '' file; do
             seen=$((seen + 1))
-            if [[ ! "$file" =~ $unused_re ]] && { [[ ! "$file" =~ $inert_re ]] || [[ "$file" =~ $read_re ]]; }; then
+            if [[ "$file" =~ $rendered_re ]] ||
+              { [[ ! "$file" =~ $unused_re ]] && { [[ ! "$file" =~ $inert_re ]] || [[ "$file" =~ $read_re ]]; }; }; then
               skip_all=false
               break
             fi

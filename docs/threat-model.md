@@ -190,7 +190,7 @@ administrator rights can merge a change whose checks have not passed.
 **From** names the project whose code enforces the claim. "drydock config" means that drydock turns on, and
 checks, a control that another project built.
 
-Cluster tests run on every push to `main` and on pull requests that change more than documentation. The
+Cluster tests run on every push to `main` and on pull requests that change a file the cluster tests use. The
 nightly run does not include them.
 
 ## Repository author

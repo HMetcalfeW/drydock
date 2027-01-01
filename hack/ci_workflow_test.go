@@ -2,12 +2,15 @@ package hack_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -927,6 +930,11 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 		{"test/README.md", "true"},
 		{"charts/x/README.md", "true"},
 		{"charts/drydock/README.md", "true"},
+		// Helm renders every file of the chart's templates, whatever its name.
+		{"charts/drydock/templates/README.md", "false"},
+		{"charts/drydock/templates/security/README.md", "false"},
+		{"charts/drydock/templatesx/README.md", "true"},
+		{"x/charts/drydock/templates/README.md", "true"},
 		{"docs2/x.yaml", "false"},
 		{"adocs/x.yaml", "false"},
 		{"x/docs/y.yaml", "false"},
@@ -1124,6 +1132,12 @@ done
 // ciRepoLines runs a command at the repository's root and returns the lines it prints.
 func ciRepoLines(t *testing.T, env []string, name string, args ...string) []string {
 	t.Helper()
+	return strings.Split(strings.TrimSpace(ciRepoOutput(t, env, name, args...)), "\n")
+}
+
+// ciRepoOutput runs a command at the repository's root and returns what it prints.
+func ciRepoOutput(t *testing.T, env []string, name string, args ...string) string {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), name, args...) //nolint:gosec // fixed tools and arguments
 	cmd.Dir = repoRoot(t)
 	cmd.Env = append(os.Environ(), env...)
@@ -1131,7 +1145,15 @@ func ciRepoLines(t *testing.T, env []string, name string, args ...string) []stri
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	require.NoError(t, err, "%s %v: %s", name, args, stderr.String())
-	return strings.Split(strings.TrimSpace(string(out)), "\n")
+	return string(out)
+}
+
+// ciGoPackage is what `go list -json` says about a package.
+type ciGoPackage struct {
+	ImportPath, Dir                                                string
+	Module                                                         *struct{ Main bool }
+	GoFiles, EmbedFiles, TestGoFiles, XTestGoFiles, InvalidGoFiles []string
+	Error                                                          *struct{ Err string }
 }
 
 // TestCIWorkflowSkipLeavesClusterInputs: no file that job e2e compiles, or reads by its directory, may be skipped.
@@ -1149,27 +1171,49 @@ func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
 		t.Parallel()
 		root, err := filepath.EvalSymlinks(repoRoot(t))
 		require.NoError(t, err)
-		// The runner's platform, so that a file built only there is listed.
-		env := []string{"GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0", "GOFLAGS="}
-		const format = `{{if and .Module .Module.Main}}{{$d := .Dir}}` +
-			`{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}` +
-			`{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{end}}`
+		// The runner's platform, so that a file built only there is listed. Job hack has only the modules of
+		// ./hack: GOPROXY=off keeps go list from downloading the others, and -e lets them be missing.
+		env := []string{"GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0", "GOFLAGS=", "GOPROXY=off"}
 		list := func(args ...string) []string {
+			args = append([]string{
+				"list", "-e", "-deps",
+				"-json=ImportPath,Dir,Module,GoFiles,EmbedFiles,TestGoFiles,XTestGoFiles,InvalidGoFiles,Error",
+			}, args...)
 			var out []string
-			for _, line := range ciRepoLines(t, env, "go", append([]string{"list", "-deps", "-f", format}, args...)...) {
-				rel, err := filepath.Rel(root, line)
-				require.NoError(t, err)
-				// -deps lists a dependency's unit tests too, which nothing compiles here. The test binaries'
-				// generated main lies in the build cache.
-				compiled := !strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "test/")
-				if line != "" && compiled && !strings.HasPrefix(rel, "..") && !strings.Contains(line, "_testmain.go") {
-					out = append(out, filepath.ToSlash(rel))
+			for dec := json.NewDecoder(strings.NewReader(ciRepoOutput(t, env, "go", args...))); dec.More(); {
+				var p ciGoPackage
+				require.NoError(t, dec.Decode(&p))
+				// -e hides every error. Only another module's package may fail, and only for lack of its module.
+				if p.Error != nil {
+					require.False(t, strings.HasPrefix(p.ImportPath, "github.com/HMetcalfeW/drydock") ||
+						strings.HasPrefix(p.ImportPath, "."), "package %s: %s", p.ImportPath, p.Error.Err)
+					require.Contains(t, p.Error.Err, "module lookup disabled by GOPROXY=off", "package %s", p.ImportPath)
+					continue
+				}
+				// A test binary's generated main lies in the build cache.
+				if p.Module == nil || !p.Module.Main || strings.HasSuffix(p.ImportPath, ".test") {
+					continue
+				}
+				require.Empty(t, p.InvalidGoFiles, "package %s", p.ImportPath)
+				for _, name := range slices.Concat(p.GoFiles, p.EmbedFiles, p.TestGoFiles, p.XTestGoFiles) {
+					rel, err := filepath.Rel(root, filepath.Join(p.Dir, name))
+					require.NoError(t, err)
+					// -deps lists a dependency's unit tests too, which nothing compiles here.
+					if !strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "test/") {
+						out = append(out, filepath.ToSlash(rel))
+					}
 				}
 			}
 			return out
 		}
 		files := list("-test", "-tags", "e2e", "./test/e2e", "./test/gatewayreview")
 		files = append(files, list("./cmd/mock-llm", "./cmd/orchestration-filter", "./cmd/snapshot-store")...)
+		for _, dir := range []string{
+			"test/e2e", "test/gatewayreview", "cmd/mock-llm", "cmd/orchestration-filter", "cmd/snapshot-store",
+		} {
+			require.True(t, slices.ContainsFunc(files, func(f string) bool { return path.Dir(f) == dir }),
+				"go list found no file of %s", dir)
+		}
 		require.Contains(t, files, "test/e2e/suite_test.go", "the list must hold the e2e tests")
 		require.Contains(t, files, "internal/mockllm/fault.go", "the list must hold their dependencies")
 		assert.Empty(t, ciSkipped(t, script, files))
@@ -1177,13 +1221,23 @@ func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
 
 	t.Run("the files of the directories the shards read", func(t *testing.T) {
 		t.Parallel()
+		// Where a shard reads by directory, so that Markdown there can be an input.
+		readByDir := regexp.MustCompile(`^(test|charts/drydock|images/[^/]+)/|(^|/)testdata/`)
 		var files []string
 		for _, f := range ciRepoLines(t, nil, "git", "ls-files", "--",
 			"test", "charts/drydock", "charts/testdata", "infra/kind", "install",
 			"hack", "profiles", "examples", "images", "Makefile", "Dockerfile", ".dockerignore", "go.mod", "go.sum") {
-			// README.md is documentation wherever it is; the unit tests of hack and images run in other jobs.
-			unitTest := strings.HasSuffix(f, "_test.go") && !strings.HasPrefix(f, "test/")
-			if filepath.Base(f) != "README.md" && !unitTest {
+			var used bool
+			switch {
+			case strings.HasPrefix(f, "charts/drydock/templates/"): // Helm renders every file there.
+				used = true
+			case filepath.Base(f) == "README.md": // Documentation anywhere else.
+			case strings.HasSuffix(f, ".md"):
+				used = readByDir.MatchString(f)
+			default: // The unit tests of hack and images run in other jobs.
+				used = !strings.HasSuffix(f, "_test.go") || strings.HasPrefix(f, "test/")
+			}
+			if used {
 				files = append(files, f)
 			}
 		}
