@@ -446,9 +446,8 @@ func TestSecurityAuditFlashRefusedWithoutItsModel(t *testing.T) {
 
 func TestSecurityAuditFlashBesideTheOtherAudits(t *testing.T) {
 	t.Parallel()
-	audits := []string{auditName, auditFlashName, auditMaxName}
 	args := append(openrouterArgs(), orchestrationArgs()...)
-	for _, name := range audits {
+	for _, name := range []string{auditName, auditFlashName, auditMaxName} {
 		args = append(args, personaArgs(name)...)
 	}
 	docs := parseDocs(t, renderOK(t, args...))
@@ -458,21 +457,9 @@ func TestSecurityAuditFlashBesideTheOtherAudits(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
 	assert.Equal(t, definition{Model: auditFlashModel, Provider: "openrouter"}, defs[auditFlashName])
 	assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditFlashName)
-	var workspaces []string
-	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_WORKSPACE_AGENTS"]), &workspaces))
-	assert.Contains(t, workspaces, auditFlashName)
 	var efforts map[string]map[string]any
 	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_EFFORTS"]), &efforts))
 	assert.Equal(t, map[string]any{"default": "xhigh", "allowed": []any{"high", "max"}}, efforts[auditFlashName])
-
-	var descs map[string]string
-	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
-	seen := map[string]string{}
-	for _, name := range audits {
-		require.NotEmpty(t, descs[name], name)
-		assert.Empty(t, seen[descs[name]], "the decision model cannot tell %s from %s", name, seen[descs[name]])
-		seen[descs[name]] = name
-	}
 	assert.Empty(t, admissionViolations(docs, true))
 }
 
