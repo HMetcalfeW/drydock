@@ -214,9 +214,11 @@ chart runs it as the store for uploaded folders, Deployment `drydock-snapshots`,
 - **Build context.** [`Dockerfile.dockerignore`](snapshot-store/Dockerfile.dockerignore) limits the context
   to `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`, without their test files.
 - **Image check.** `make image` runs `hack/check-snapshot-image.sh`. For `linux/amd64` and `linux/arm64` it
-  fails unless the image holds exactly the files listed in the script, the record names the four packages and
-  `os-release` says `alpine`. On the Docker server's platform it also checks the user and runs the git
-  commands that the store uses, with no network, a read-only root and no capabilities.
+  fails unless the image holds exactly the files listed in the script, the record names the four packages,
+  `os-release` says `alpine` and the programs and libraries are built for that platform, with modes that let
+  user 65532 run the programs. On the Docker server's platform it also checks the user, starts the store with
+  no configuration, which must exit naming the missing setting, and runs the git commands that the store uses,
+  with no network, a read-only root and no capabilities.
 - **Vulnerability scan.** The nightly runs `make scan-built` on the image that `main` builds, and
   `make scan-published` on the released one.
 - **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the `kagent` stage differs from

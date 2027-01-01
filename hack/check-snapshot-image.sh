@@ -2,15 +2,17 @@
 # Usage: check-snapshot-image.sh
 #
 # Checks the snapshot store image that this checkout builds (images/snapshot-store/Dockerfile): that it stays
-# minimal, that git works in it and that a vulnerability scanner can see what is in it. `make image` runs it. For
-# linux/amd64 and linux/arm64 it fails unless the image holds exactly the files of want_files, its package record
-# names git, musl, pcre2 and zlib and nothing else, and os-release says alpine. On the Docker server's own
-# platform it also fails unless the user is 65532:65532, git is the version of the record and the git commands of
-# internal/snapshotstore work with no network, a read-only root and no capabilities. Nothing of the other platform
-# is run.
+# minimal, that the store and git run in it and that a vulnerability scanner can see what is in it. `make image`
+# runs it. For linux/amd64 and linux/arm64 it fails unless the image holds exactly the files of want_files; the
+# store, git, the loader and the libraries are ELF files of the platform's machine; others may execute the store,
+# git and the loader; its package record names git, musl, pcre2 and zlib and nothing else; and os-release says
+# alpine. On the Docker server's own platform it also fails unless the user is 65532:65532, the store, started
+# with no configuration, exits saying that DRYDOCK_SNAPSHOT_ROOT must be set, git is the version of the record
+# and the git commands of internal/snapshotstore work. Both run with no network, a read-only root and no
+# capabilities. Nothing of the other platform is run.
 #
 # The build context holds tracked files only (check_snapshot_files). It makes no cluster call and reads no secret,
-# and it removes the image tag and the container that it makes. Exit status: 0 passed, 1 failed, 2 usage.
+# and it removes the image tag and the containers that it makes. Exit status: 0 passed, 1 failed, 2 usage.
 #
 # Environment: DRYDOCK_PLATFORM (any: no cluster is called).
 set -euo pipefail
@@ -24,6 +26,7 @@ use_docker_path
 
 DOCKERFILE=images/snapshot-store/Dockerfile
 NAME="drydock-snapshot-check-$$"
+STORE="$NAME-store"
 IMAGE="drydock/snapshot-store:check-$$"
 
 [ "$#" -eq 0 ] || {
@@ -36,7 +39,7 @@ use_docker_host
 use_docker_buildx
 
 cleanup() {
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -f "$NAME" "$STORE" >/dev/null 2>&1 || true
   docker image rm "$IMAGE" >/dev/null 2>&1 || true
   remove_private_dirs
 }
@@ -57,8 +60,26 @@ want_files() {
     usr/lib/libpcre2-8.so.0 usr/lib/libz.so.1
 }
 
-# check_files PLATFORM LOADER: the files, the package record and os-release of PLATFORM's image, read from a tar
-# of it, so that nothing in it runs. Sets GIT_VERSION to the version that the record gives git.
+# check_programs PLATFORM LOADER MACHINE TAR TYPES: the programs and libraries of PLATFORM's image are ELF files
+# of its machine (MACHINE is e_machine, the two bytes at offset 18 of the header, as the file holds them), and the
+# image's user, who owns none of them, may execute the store, git and the loader (TYPES is TAR's long listing).
+check_programs() {
+  local platform="$1" loader="lib/ld-musl-$2.so.1" machine="$3" tar="$4" types="$5"
+  local file="$SCRATCH_HOME/program" name header
+  for name in snapshot-store usr/bin/git "$loader" usr/lib/libpcre2-8.so.0 usr/lib/libz.so.1; do
+    tar -xOf "$tar" "$name" >"$file" || die "$platform: cannot read $name from the image"
+    header="$(od -An -v -tx1 -N20 "$file" | tr -d ' \n')"
+    [ "${header:0:8}" = 7f454c46 ] && [ "${header:36:4}" = "$machine" ] ||
+      die "$platform: $name is not an ELF file of this platform's machine; build or copy it for $platform in $DOCKERFILE"
+  done
+  for name in snapshot-store usr/bin/git "$loader"; do
+    awk -v name="$name" '$NF == name && substr($1, 10, 1) ~ /[xt]/ { found = 1 } END { exit !found }' <<<"$types" ||
+      die "$platform: $name is not executable by others, so the image's user cannot run it; fix its mode in $DOCKERFILE"
+  done
+}
+
+# check_files PLATFORM LOADER MACHINE: the files, the package record and os-release of PLATFORM's image, read from
+# a tar of it, so that nothing in it runs. Sets GIT_VERSION to the version that the record gives git.
 GIT_VERSION=""
 check_files() {
   local platform="$1" tar="$SCRATCH_HOME/image.tar" names types odd want extra missing record packages release
@@ -73,6 +94,7 @@ check_files() {
   missing="$(comm -13 <(printf '%s\n' "$names") <(printf '%s\n' "$want") | tr '\n' ' ')"
   [ -z "$extra$missing" ] ||
     die "$platform: the image's files differ from want_files in hack/check-snapshot-image.sh (extra: ${extra:-none }; missing: ${missing:-none }); fix $DOCKERFILE, or the list if the change is meant"
+  check_programs "$platform" "$2" "$3" "$tar" "$types"
   record="$(tar -xOf "$tar" lib/apk/db/installed)" || die "$platform: cannot read lib/apk/db/installed from the image"
   packages="$(sed -n 's/^P://p' <<<"$record" | sort | tr '\n' ' ')"
   [ "$packages" = "git musl pcre2 zlib " ] ||
@@ -92,15 +114,34 @@ esac
 
 version=""
 for arch in amd64 arm64; do
-  loader=x86_64
-  [ "$arch" = amd64 ] || loader=aarch64
-  check_files "linux/$arch" "$loader"
+  loader=x86_64 machine=3e00
+  [ "$arch" = amd64 ] || loader=aarch64 machine=b700
+  check_files "linux/$arch" "$loader" "$machine"
   [ "$arch" != "$server" ] || version="$GIT_VERSION"
 done
 
 build "linux/$server" -t "$IMAGE"
 user="$(docker image inspect --format '{{.Config.User}}' "$IMAGE")" || die "docker cannot inspect $IMAGE"
 [ "$user" = 65532:65532 ] || die "the image's user is '$user', not 65532:65532; set USER in $DOCKERFILE"
+
+# The store itself, locked down as git is below: with no configuration it says which setting is missing and exits.
+# One that cannot run says something else, and one that serves all the same never exits. macOS has no timeout(1),
+# so the wait is a count of looks, a second apart.
+docker run -d --name "$STORE" --network none --read-only --cap-drop ALL "$IMAGE" >/dev/null ||
+  die "the store does not start in the linux/$server image (error above); fix $DOCKERFILE"
+looks=0
+while :; do
+  state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$STORE")" ||
+    die "docker cannot inspect the store's container"
+  case "$state" in 'exited '*) break ;; esac
+  [ "$looks" -lt 30 ] ||
+    die "the store in the linux/$server image has not exited after a start with no configuration (state: ${state% *}); see cmd/snapshot-store and $DOCKERFILE"
+  looks=$((looks + 1))
+  sleep 1
+done
+said="$(docker logs "$STORE" 2>&1)" || die "docker cannot read the log of the store's container"
+{ [ "$state" != 'exited 0' ] && grep -qF 'DRYDOCK_SNAPSHOT_ROOT must be set' <<<"$said"; } ||
+  die "the store in the linux/$server image did not fail on its missing DRYDOCK_SNAPSHOT_ROOT (exit status ${state#exited }, log: ${said:-none}); fix $DOCKERFILE or cmd/snapshot-store"
 
 # The container keeps a tmpfs while git runs in it, as the store's volume keeps its repositories: its own git
 # waits for input that never comes, and the commands run beside it, in the store's environment (git.go).
@@ -143,4 +184,4 @@ printf '003ewant %s no-progress\n00000009done\n' "$commit" |
 grep -aq PACK "$SCRATCH_HOME/fetch" ||
   die "git upload-pack sent no pack in the linux/$server image; fix $DOCKERFILE"
 
-log "passed: linux/amd64 and linux/arm64 hold the listed files only; git ${version%-r*} works on linux/$server"
+log "passed: linux/amd64 and linux/arm64 hold the listed files only; the store starts and git ${version%-r*} works on linux/$server"

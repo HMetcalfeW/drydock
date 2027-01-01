@@ -91,7 +91,7 @@ make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks
 make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
-make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not; `make image` then builds the snapshot store image for both and checks that it holds only its listed files and package records and that git works in it (hack/check-snapshot-image.sh)
+make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not; `make image` then builds the snapshot store image for both and checks that it holds only its listed files and package records, that its programs are built for each platform and that the store and git run in it (hack/check-snapshot-image.sh)
 make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image; images/snapshot-store takes git from its golang-adk image and ends in `FROM scratch` (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 

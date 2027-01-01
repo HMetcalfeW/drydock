@@ -33,7 +33,15 @@ case "$1" in
     [ -z "$dest" ] || { cd "$REC/tree-$platform" && COPYFILE_DISABLE=1 tar -cf "$dest" -- *; }
     ;;
   image) [ "$2" != inspect ] || echo "${CSI_USER-65532:65532}" ;;
-  run) echo container ;;
+  run)
+    case "$*" in *'-store --network'*) [ -z "${CSI_STORE_NO_RUN:-}" ] || exit 126 ;; esac
+    echo container
+    ;;
+  inspect)
+    if [ -n "${CSI_STORE_SLOW:-}" ] && [ ! -f "$REC/looked" ]; then : >"$REC/looked"; echo 'running 0'
+    else echo "${CSI_STORE_STATE:-exited 1}"; fi
+    ;;
+  logs) echo "${CSI_STORE_SAYS:-ERROR snapshot store stopped error=DRYDOCK_SNAPSHOT_ROOT must be set to an absolute directory}" >&2 ;;
   exec)
     shift 4
     case "$*" in *"${CSI_FAIL:-no such command}"*) echo 'fatal: it broke' >&2; exit 128 ;; esac
@@ -63,24 +71,47 @@ func csiRecord(packages map[string]string) string {
 	return b.String()
 }
 
+// e_machine of the two platforms.
+const (
+	csiAMD64 = 0x3e
+	csiARM64 = 0xb7
+)
+
+// csiELF is the start of a little-endian ELF header with that e_machine, as far as the script reads it.
+func csiELF(machine byte) string {
+	return "\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 9) + "\x03\x00" + string([]byte{machine, 0})
+}
+
+func csiChmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	require.NoError(t, os.Chmod(path, mode))
+}
+
 // csiFixture holds the two platforms' file trees as the Dockerfile makes them.
 func csiFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "check-snapshot-image.sh")
 	f.gitInit(t)
 	f.stub(t, "docker", csiDocker)
-	for arch, loader := range map[string]string{"amd64": "x86_64", "arm64": "aarch64"} {
+	for arch, of := range map[string]struct {
+		loader  string
+		machine byte
+	}{"amd64": {"x86_64", csiAMD64}, "arm64": {"aarch64", csiARM64}} {
 		tree := filepath.Join(f.rec, "tree-"+arch)
+		loader := "lib/ld-musl-" + of.loader + ".so.1"
 		for name, content := range map[string]string{
-			"etc/os-release":                  "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\n",
-			"lib/apk/db/installed":            csiRecord(csiPackages),
-			"lib/ld-musl-" + loader + ".so.1": "loader",
-			"snapshot-store":                  "store",
-			"usr/bin/git":                     "git",
-			"usr/lib/libpcre2-8.so.0":         "pcre2",
-			"usr/lib/libz.so.1":               "zlib",
+			"etc/os-release":          "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\n",
+			"lib/apk/db/installed":    csiRecord(csiPackages),
+			loader:                    csiELF(of.machine),
+			"snapshot-store":          csiELF(of.machine),
+			"usr/bin/git":             csiELF(of.machine),
+			"usr/lib/libpcre2-8.so.0": csiELF(of.machine),
+			"usr/lib/libz.so.1":       csiELF(of.machine),
 		} {
 			writeFile(t, filepath.Join(tree, name), content, 0o600)
+		}
+		for _, program := range []string{loader, "snapshot-store", "usr/bin/git"} {
+			csiChmod(t, filepath.Join(tree, program), 0o755)
 		}
 	}
 	return f
@@ -110,6 +141,7 @@ func TestCheckSnapshotImagePasses(t *testing.T) {
 		{name: "an amd64 server", server: "amd64", platform: "amd64"},
 		{name: "a server that says x86_64", server: "x86_64", platform: "amd64"},
 		{name: "another drydock platform", server: "arm64", platform: "arm64", env: []string{"DRYDOCK_PLATFORM=existing"}},
+		{name: "a store that takes a second to exit", server: "arm64", platform: "arm64", env: []string{"CSI_STORE_SLOW=1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,7 +159,9 @@ func TestCheckSnapshotImagePasses(t *testing.T) {
 			assert.Regexp(t, regexp.QuoteMeta(build+"linux/"+tc.platform+dockerfile+"\t-t\t")+`drydock/snapshot-store:check-\d+\t`, calls)
 			assert.Regexp(t, `docker\trun\t-d\t-i\t--name\tdrydock-snapshot-check-\d+\t--network\tnone\t--read-only\t--cap-drop\tALL\t`, calls)
 			assert.Contains(t, calls, "\t-e\tGIT_CONFIG_NOSYSTEM=1\t")
-			assert.Regexp(t, `docker\trm\t-f\tdrydock-snapshot-check-\d+`, calls, "the container is removed")
+			assert.Regexp(t, `(?m)^docker\trun\t-d\t--name\tdrydock-snapshot-check-\d+-store\t--network\tnone\t--read-only\t--cap-drop\tALL\tdrydock/snapshot-store:check-\d+$`,
+				calls, "the store is started with its own entrypoint, as locked down as git")
+			assert.Regexp(t, `docker\trm\t-f\tdrydock-snapshot-check-\d+\tdrydock-snapshot-check-\d+-store`, calls, "the containers are removed")
 			assert.Regexp(t, `docker\timage\trm\tdrydock/snapshot-store:check-\d+`, calls, "the tag is removed")
 
 			assert.Equal(t, []string{
@@ -163,6 +197,18 @@ func TestCheckSnapshotImageRefusesAnImage(t *testing.T) {
 		packages := maps.Clone(csiPackages)
 		change(packages)
 		return csiRecord(packages)
+	}
+	overwrite := func(name, content string) func(*testing.T, string) {
+		return func(t *testing.T, tree string) {
+			t.Helper()
+			writeFile(t, filepath.Join(tree, name), content, 0o600) // the file keeps its mode
+		}
+	}
+	chmod := func(name string, mode os.FileMode) func(*testing.T, string) {
+		return func(t *testing.T, tree string) {
+			t.Helper()
+			csiChmod(t, filepath.Join(tree, name), mode)
+		}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -202,6 +248,27 @@ func TestCheckSnapshotImageRefusesAnImage(t *testing.T) {
 			t.Helper()
 			writeFile(t, filepath.Join(tree, "etc/os-release"), "ID=debian\n", 0o600)
 		}, wantErr: "etc/os-release does not say ID=alpine"},
+		{name: "a store of the wrong machine on one platform", arch: "arm64", change: overwrite("snapshot-store", csiELF(csiAMD64)),
+			wantErr: "linux/arm64: snapshot-store is not an ELF file of this platform's machine"},
+		{name: "a big-endian store", arch: "amd64",
+			change:  overwrite("snapshot-store", "\x7fELF\x02\x02\x01"+strings.Repeat("\x00", 9)+"\x00\x02\x00\x16"),
+			wantErr: "linux/amd64: snapshot-store is not an ELF file of this platform's machine"},
+		{name: "a store that is a script", change: overwrite("snapshot-store", "#!/bin/sh\nexec sleep 1000000\n"),
+			wantErr: "linux/amd64: snapshot-store is not an ELF file"},
+		{name: "a git of the wrong machine", arch: "amd64", change: overwrite("usr/bin/git", csiELF(csiARM64)),
+			wantErr: "linux/amd64: usr/bin/git is not an ELF file of this platform's machine"},
+		{name: "a loader of the wrong machine", arch: "amd64", change: overwrite("lib/ld-musl-x86_64.so.1", csiELF(csiARM64)),
+			wantErr: "linux/amd64: lib/ld-musl-x86_64.so.1 is not an ELF file of this platform's machine"},
+		{name: "a pcre2 of the wrong machine", arch: "arm64", change: overwrite("usr/lib/libpcre2-8.so.0", csiELF(csiAMD64)),
+			wantErr: "linux/arm64: usr/lib/libpcre2-8.so.0 is not an ELF file of this platform's machine"},
+		{name: "a zlib of the wrong machine", arch: "arm64", change: overwrite("usr/lib/libz.so.1", csiELF(csiAMD64)),
+			wantErr: "linux/arm64: usr/lib/libz.so.1 is not an ELF file of this platform's machine"},
+		{name: "a store that others cannot execute", change: chmod("snapshot-store", 0o754),
+			wantErr: "linux/amd64: snapshot-store is not executable by others"},
+		{name: "a git that others cannot execute", change: chmod("usr/bin/git", 0o750),
+			wantErr: "linux/amd64: usr/bin/git is not executable by others"},
+		{name: "a loader that nobody can execute", arch: "arm64", change: chmod("lib/ld-musl-aarch64.so.1", 0o644),
+			wantErr: "linux/arm64: lib/ld-musl-aarch64.so.1 is not executable by others"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,6 +282,7 @@ func TestCheckSnapshotImageRefusesAnImage(t *testing.T) {
 			assert.Equal(t, 1, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantErr)
 			assert.Empty(t, gitCalls(t, f), "nothing of a refused image runs")
+			assert.NotContains(t, strings.Join(f.callsTo(t, "docker"), "\n"), "docker\trun\t", "nothing of a refused image runs")
 		})
 	}
 }
@@ -235,6 +303,12 @@ func TestCheckSnapshotImageRefusesAtRunTime(t *testing.T) {
 		{"no pack sent", "CSI_NO_PACK=1", "sent no pack"},
 		{"a server of another architecture", "CSI_SERVER=ppc64le", "the Docker server is 'ppc64le'"},
 		{"a build that fails", "CSI_BUILD_FAILS=1", "docker build of the snapshot store for linux/amd64 failed"},
+		{"a store that docker cannot start", "CSI_STORE_NO_RUN=1", "the store does not start in the linux/arm64 image"},
+		{"a store that cannot be executed", "CSI_STORE_SAYS=exec /snapshot-store: exec format error",
+			"did not fail on its missing DRYDOCK_SNAPSHOT_ROOT (exit status 1, log: exec /snapshot-store: exec format error)"},
+		{"a store that fails on something else", "CSI_STORE_SAYS=panic: it broke",
+			"did not fail on its missing DRYDOCK_SNAPSHOT_ROOT (exit status 1, log: panic: it broke)"},
+		{"a store that exits 0", "CSI_STORE_STATE=exited 0", "did not fail on its missing DRYDOCK_SNAPSHOT_ROOT (exit status 0, "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -246,6 +320,20 @@ func TestCheckSnapshotImageRefusesAtRunTime(t *testing.T) {
 				"a failed check cleans up")
 		})
 	}
+}
+
+// A store that serves with no configuration never exits: the check gives up after its count of looks.
+func TestCheckSnapshotImageBoundsAStoreThatServes(t *testing.T) {
+	t.Parallel()
+	f := csiFixture(t)
+	f.stub(t, "sleep", "")
+	res := f.run(t, "check-snapshot-image.sh", nil, "CSI_STORE_STATE=running 0")
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "has not exited after a start with no configuration (state: running)")
+	assert.Len(t, f.callsTo(t, "sleep"), 30)
+	assert.Empty(t, gitCalls(t, f))
+	assert.Regexp(t, `docker\trm\t-f\tdrydock-snapshot-check-\d+\tdrydock-snapshot-check-\d+-store`,
+		strings.Join(f.callsTo(t, "docker"), "\n"), "the store's container is removed")
 }
 
 func TestCheckSnapshotImageStopsBeforeDocker(t *testing.T) {

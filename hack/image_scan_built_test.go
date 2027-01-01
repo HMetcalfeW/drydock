@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,11 +23,25 @@ func builtScanFixture(t *testing.T, fail string) *fixture {
 	return f
 }
 
+// onDistro is report as Grype writes it for an image whose distribution it names name; an image it does not
+// recognise gets an empty name.
+func onDistro(t *testing.T, name, report string) string {
+	t.Helper()
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(report), &doc))
+	doc["distro"] = map[string]any{"name": name}
+	b, err := json.Marshal(doc)
+	require.NoError(t, err)
+	return string(b) + "\n"
+}
+
 func TestImageScanBuilt(t *testing.T) {
 	t.Parallel()
 	high := scanMatch{"CVE-2026-0002", "High", "git", "2.54.1-r0", "fixed"}
 	medium := scanMatch{"CVE-2026-100408", "Medium", "git", "2.54.1-r0", "unknown"}
 	const label = "snapshot-store as this checkout builds it"
+	const unknown = "error: the scanner did not recognise the image as Alpine"
+	alpine := func(matches ...scanMatch) string { return onDistro(t, "alpine", grypeReport(matches...)) }
 	for _, tc := range []struct {
 		name     string
 		accepted string
@@ -36,21 +51,33 @@ func TestImageScanBuilt(t *testing.T) {
 		stderr   []string
 		not      []string
 	}{
-		{name: "findings below High pass", answers: map[string]string{"out.json": grypeReport(medium)},
+		{name: "findings below High pass", answers: map[string]string{"out.json": alpine(medium)},
 			stdout: []string{"scan passed: " + label + " (1 findings below High, 0 accepted)\n"}},
 		{name: "a High on one platform fails", code: 1,
-			answers: map[string]string{"out-snapshot-store-amd64.json": grypeReport(), "out-snapshot-store-arm64.json": grypeReport(high)},
+			answers: map[string]string{"out-snapshot-store-amd64.json": alpine(), "out-snapshot-store-arm64.json": alpine(high)},
 			stderr:  []string{"error: " + label + " (linux/arm64) has 1 Critical or High findings that are not accepted:", "CVE-2026-0002 High git"},
 			not:     []string{"(linux/amd64)", "scan passed"}},
-		{name: "a High accepted for snapshot-store passes", answers: map[string]string{"out.json": grypeReport(high)},
+		{name: "a High accepted for snapshot-store passes", answers: map[string]string{"out.json": alpine(high)},
 			accepted: scanAccepted(scanAcceptance(high.id, "snapshot-store", scanDay(30))),
 			stdout:   []string{"(0 findings below High, 1 accepted)\n"}},
-		{name: "a High accepted for another image does not count", answers: map[string]string{"out.json": grypeReport(high)},
+		{name: "a High accepted for another image does not count", answers: map[string]string{"out.json": alpine(high)},
 			accepted: scanAccepted(scanAcceptance(high.id, "mock-llm", scanDay(30))), code: 1, stderr: []string{"CVE-2026-0002 High git"}},
-		{name: "an entry that only a published image needs is not called unused", answers: map[string]string{"out.json": grypeReport()},
+		{name: "an entry that only a published image needs is not called unused", answers: map[string]string{"out.json": alpine()},
 			accepted: scanAccepted(scanAcceptance(high.id, "snapshot-store", scanDay(30))), not: []string{"matches no"}},
 		{name: "a scan that gives no report fails", answers: map[string]string{"out.json": "{}\n"}, code: 1,
-			stderr: []string{"the scan of " + label + " (linux/amd64) did not complete"}, not: []string{"scan passed"}},
+			stderr: []string{"the scan of " + label + " (linux/amd64) did not complete"}, not: []string{"scan passed", unknown}},
+		{name: "a report with no distro fails", answers: map[string]string{"out.json": grypeReport()}, code: 1,
+			stderr: []string{unknown, "the scan of " + label + " (linux/amd64) did not complete",
+				"the scan of " + label + " (linux/arm64) did not complete"},
+			not: []string{"scan passed"}},
+		{name: "a distro that Grype did not recognise fails", answers: map[string]string{"out.json": onDistro(t, "", grypeReport())}, code: 1,
+			stderr: []string{unknown, "(linux/amd64) did not complete"}, not: []string{"scan passed"}},
+		{name: "another distro on one platform fails", code: 1,
+			answers: map[string]string{
+				"out-snapshot-store-amd64.json": alpine(), "out-snapshot-store-arm64.json": onDistro(t, "debian", grypeReport()),
+			},
+			stderr: []string{unknown, "the scan of " + label + " (linux/arm64) did not complete"},
+			not:    []string{"(linux/amd64) did not complete", "scan passed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -78,7 +105,7 @@ func TestImageScanBuilt(t *testing.T) {
 	t.Run("it builds and saves both platforms, scans the files and removes the tags", func(t *testing.T) {
 		t.Parallel()
 		f := builtScanFixture(t, "")
-		writeFile(t, filepath.Join(f.rec, "out.json"), grypeReport(), 0o600)
+		writeFile(t, filepath.Join(f.rec, "out.json"), onDistro(t, "alpine", grypeReport()), 0o600)
 		res := f.run(t, "image-scan.sh", []string{"--built"})
 		require.Equal(t, 0, res.code, res.stderr)
 
@@ -158,7 +185,7 @@ func TestImageScanBuilt(t *testing.T) {
 func TestImageScanBuiltLeavesNoScratch(t *testing.T) {
 	t.Parallel()
 	f := builtScanFixture(t, "")
-	writeFile(t, filepath.Join(f.rec, "out.json"), grypeReport(), 0o600)
+	writeFile(t, filepath.Join(f.rec, "out.json"), onDistro(t, "alpine", grypeReport()), 0o600)
 	tmp := shortTmp(t)
 	res := scanIn(t, f, f.root, []string{"--built"}, "TMPDIR="+tmp)
 	require.Equal(t, 0, res.code, res.stderr)

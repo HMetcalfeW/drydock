@@ -443,11 +443,11 @@ jobs:
             exit 1
           fi
 
-  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt) and of
-  # the upstream images of the platform, in a job of their own: the database alone is over 4 GB and takes minutes
-  # to set up. It is no part of `check`, so no pull request, push or manual run waits for it. The job's limit is
-  # above both scan steps' limits together, so that a hung scan fails and nightly-report sees it: GitHub cancels a job
-  # at its limit.
+  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt), of the
+  # snapshot store image that main builds and of the upstream images of the platform, in a job of their own: the
+  # database alone is over 4 GB and takes minutes to set up. It is no part of `check`, so no pull request, push or
+  # manual run waits for it. The job's limit is above the three scan steps' limits together, so that a hung scan
+  # fails and nightly-report sees it: GitHub cancels a job at its limit.
   image-scan:
     name: scan the images
     if: github.event_name == 'schedule'

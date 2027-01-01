@@ -12,6 +12,8 @@
 # --built needs Docker and no registry: it builds the store's image for both platforms from tracked files, saves each
 # to a file in the scratch directory for Grype and removes the tags it made. The acceptances that count are those of
 # snapshot-store. --published tells what the released images hold, this mode whether a release would hold it too.
+# With --built a report that does not name alpine as the image's distribution is a scan that did not complete:
+# Grype matches no package of a distribution it does not recognise, so such a report would look clean.
 #
 # IMAGE is a name such as snapshot-store. REF is that image pinned by digest on localhost:5000 (read over HTTP) or
 # ghcr.io. The only variable of the caller it keeps is GITHUB_STEP_SUMMARY (see clean_env in lib.sh), so Grype
@@ -227,7 +229,8 @@ use_grype() {
 }
 
 # findings SOURCE PLATFORM INSECURE IDS: scans one platform of SOURCE and prints one line per finding, tagged below,
-# accepted (its id is in the JSON list IDS) or found. It fails when Grype gave no report that can be read.
+# accepted (its id is in the JSON list IDS) or found. It fails when Grype gave no report that can be read and,
+# with --built, when the report does not name alpine as the distribution.
 findings() {
   GRYPE_DB_CACHE_DIR="$SCRATCH_HOME/grype-db" GRYPE_CHECK_FOR_APP_UPDATE=false \
     GRYPE_REGISTRY_INSECURE_USE_HTTP="$3" TMPDIR="$SCRATCH_HOME/tmp" \
@@ -251,7 +254,12 @@ findings() {
       | unique[]
     else error("not a report with a list of matches, each with an id without spaces and a severity that Grype defines")
     end
-  ' "$SCRATCH_HOME/report.json"
+  ' "$SCRATCH_HOME/report.json" || return 1
+  # Only --built knows its image: the others scan distroless images too, and some with no distribution.
+  [ "$mode" != built ] || "$jq" -e '.distro.name? == "alpine"' "$SCRATCH_HOME/report.json" >/dev/null || {
+    log "error: the scanner did not recognise the image as Alpine, so it matched none of its packages"
+    return 1
+  }
 }
 
 # The tags that build_snapshot_store makes.
