@@ -524,6 +524,8 @@ func TestEKSScanRefuses(t *testing.T) {
 		{name: "a cluster name that is short", setup: tfvars(account + region + "cluster_name = \"ab\"\n"), want: "cluster_name"},
 		{name: "a cluster name without quotes", setup: tfvars(account + region + "cluster_name = other-eks\n"), want: "cluster_name"},
 		{name: "two cluster names", setup: tfvars(account + region + "cluster_name = \"one-eks\"\ncluster_name = \"two-eks\"\n"), want: "cluster_name"},
+		{name: "a cluster named drydock", setup: tfvars(account + region + "cluster_name = \"drydock\"\n"), want: "start with drydock-"},
+		{name: "a cluster name that starts with drydock-", setup: tfvars(account + region + "cluster_name = \"drydock-eks\"\n"), want: "start with drydock-"},
 		// tofu reads a name in the first two and none in the others; a reader of lines sees the opposite.
 		{name: "a cluster name after a byte order mark", setup: tfvars("\ufeffcluster_name = \"real-eks\"\n" + account + region), want: blockText},
 		{name: "a cluster name after a block comment", setup: tfvars(account + region + "/**/ cluster_name = \"real-eks\"\n"), want: blockText},
@@ -563,8 +565,9 @@ func TestEKSScanReadsTheClusterName(t *testing.T) {
 		"a commented line is not one": {
 			lines: "# cluster_name = \"old-eks\"\n// cluster_name = \"older-eks\"\n", want: "eks-drydock",
 		},
-		"a line with a comment and a CR":  {lines: "  cluster_name=\"lab-eks\" # the lab\r\n", want: "lab-eks"},
-		"the last line without a newline": {lines: "cluster_name = \"lab-eks\"", want: "lab-eks"},
+		"a line with a comment and a CR":       {lines: "  cluster_name=\"lab-eks\" # the lab\r\n", want: "lab-eks"},
+		"the last line without a newline":      {lines: "cluster_name = \"lab-eks\"", want: "lab-eks"},
+		"a name that only begins like drydock": {lines: "cluster_name = \"drydocks\"\n", want: "drydocks"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
