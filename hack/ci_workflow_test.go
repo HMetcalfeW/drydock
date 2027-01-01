@@ -1238,6 +1238,7 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 		calls               [][]string
 		limits              []string
 	}
+	tools := ciToolDir(t) // one pair for all cases: macOS checks every new executable
 	// run executes the step in a fresh repository.
 	run := func(t *testing.T, tc pushRun) pushResult {
 		t.Helper()
@@ -1254,7 +1255,7 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 		if tc.raw != nil {
 			tc.raw(&records)
 		}
-		path := ciToolDir(t)
+		path := t.TempDir()
 		gh := &fakeGH{log: filepath.Join(t.TempDir(), "none")}
 		if !tc.noGH {
 			gh = newCIRecordsGH(t, path, records, tc.fail)
@@ -1264,7 +1265,7 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", script) //nolint:gosec // repository workflow script
 		cmd.Dir = repo
 		cmd.Env = []string{
-			"PATH=" + path,
+			"PATH=" + path + string(os.PathListSeparator) + tools,
 			"EVENT_NAME=push",
 			"E2E_SHARD=" + tc.shard,
 			"GITHUB_REPOSITORY=" + ciRepoName,
@@ -1349,9 +1350,10 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 		"run in progress": {edit: func(p *ciProof) {
 			p.run["status"], p.run["conclusion"] = "in_progress", nil
 		}},
-		"run of another head": {edit: func(p *ciProof) { p.run["head_sha"] = ciOtherSHA }},
-		"run id with a path":  {edit: func(p *ciProof) { p.run["id"] = "1/../2" }},
-		"no run id":           {edit: func(p *ciProof) { p.run["id"] = nil }},
+		"run not completed, though a success": {edit: func(p *ciProof) { p.run["status"] = "in_progress" }},
+		"run of another head":                 {edit: func(p *ciProof) { p.run["head_sha"] = ciOtherSHA }},
+		"run id with a path":                  {edit: func(p *ciProof) { p.run["id"] = "1/../2" }},
+		"no run id":                           {edit: func(p *ciProof) { p.run["id"] = nil }},
 	}
 	// E2E itself is green in every one of these records, so only the step after it can tell.
 	jobs := map[string]pushRun{
