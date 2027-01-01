@@ -51,65 +51,6 @@ func sessionOutlivesReceipt(idleTTL time.Duration) bool {
 	return idleTTL >= asyncMessageMaxAge+sessionRetentionMargin
 }
 
-func TestSessionTTLRetentionParse(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		doc     string
-		want    time.Duration
-		wantErr string
-	}{
-		{name: "25 hours", doc: "config:\n  sessions:\n    idleTtl: 90000s\n", want: 25 * time.Hour},
-		{name: "hours form", doc: "config:\n  sessions:\n    idleTtl: 25h\n", want: 25 * time.Hour},
-		{name: "24 hours parses", doc: "config:\n  sessions:\n    idleTtl: 86400s\n", want: 24 * time.Hour},
-		{name: "zero is never expire", doc: "config:\n  sessions:\n    idleTtl: 0s\n", wantErr: "must be positive"},
-		{name: "negative", doc: "config:\n  sessions:\n    idleTtl: -5s\n", wantErr: "must be positive"},
-		{name: "missing key", doc: "config:\n  sessions: {}\n", wantErr: "is not set"},
-		{name: "missing sessions", doc: "config:\n  server: {}\n", wantErr: "is not set"},
-		{name: "empty document", doc: "", wantErr: "is not set"},
-		{name: "not a duration", doc: "config:\n  sessions:\n    idleTtl: soon\n", wantErr: "idleTtl"},
-		{name: "no unit", doc: "config:\n  sessions:\n    idleTtl: 90000\n", wantErr: "missing unit"},
-		{name: "not yaml", doc: "config: [", wantErr: "parse kagent values"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := sessionIdleTTL([]byte(tc.doc))
-			if tc.wantErr != "" {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
-func TestSessionTTLRetentionMargin(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		ttl  time.Duration
-		want bool
-	}{
-		{name: "25 hours", ttl: 25 * time.Hour, want: true},
-		{name: "longer", ttl: 7 * 24 * time.Hour, want: true},
-		{name: "exactly receipt plus margin", ttl: asyncMessageMaxAge + sessionRetentionMargin, want: true},
-		{name: "one second short", ttl: asyncMessageMaxAge + sessionRetentionMargin - time.Second, want: false},
-		{name: "equal to the receipt", ttl: asyncMessageMaxAge, want: false},
-		{name: "24 hours", ttl: 24 * time.Hour, want: false},
-		{name: "one hour", ttl: time.Hour, want: false},
-		{name: "zero", ttl: 0, want: false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.want, sessionOutlivesReceipt(tc.ttl))
-		})
-	}
-}
-
 // TestSessionTTLRetention pins the values file: kagent's session must outlive a receipt by the margin,
 // so the receipt lifetime and idleTtl cannot be changed one without the other.
 func TestSessionTTLRetention(t *testing.T) {

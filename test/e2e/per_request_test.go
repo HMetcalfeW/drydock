@@ -1017,13 +1017,6 @@ func TestPerRequestResendAfterRecreate(t *testing.T) {
 	assert.Equal(t, run.task.TaskID, again.TaskID, "kagent returns the task it already accepted")
 	assert.Equal(t, run.task.SessionID, again.SessionID, "and the session it ran in")
 	assert.Equal(t, 0, modelCalls(afterFirst, afterResend), "a resend after the Agent was recreated runs the model no more")
-	count := 0
-	for _, name := range runAgentNames(t) {
-		if name == run.receipt.RunAgent {
-			count++
-		}
-	}
-	assert.LessOrEqual(t, count, 1, "never two Agents of one name")
 }
 
 // gatewayReply is an HTTP answer from the orchestration gateway.

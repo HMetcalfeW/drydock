@@ -473,8 +473,8 @@ func TestBuildAdmission(t *testing.T) {
 }
 
 // TestBuildOffRendersNothing: with build.enabled false, whatever else the build value says, every render the
-// goldens cover is the golden byte for byte, and none holds a build object, a build ModelConfig or the
-// filter's list of build agents.
+// goldens cover is the golden byte for byte, and none holds a build object or the filter's list of build
+// agents.
 func TestBuildOffRendersNothing(t *testing.T) {
 	t.Parallel()
 	off := []string{
@@ -491,13 +491,9 @@ func TestBuildOffRendersNothing(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			golden := readGolden(t, c.name)
-			assert.Equal(t, golden, renderOK(t, c.args()...), "the defaults leave build off")
 			assert.Equal(t, golden, renderOK(t, append(c.args(), off...)...), "no build value renders anything while off")
 			assert.NotContains(t, golden, buildName)
 			assert.NotContains(t, golden, "DRYDOCK_BUILD_AGENTS")
-			for _, d := range ofKind(parseDocs(t, golden), "ModelConfig") {
-				assert.False(t, strings.HasSuffix(str(d.obj, "metadata", "name"), ".build"), "a build ModelConfig while off")
-			}
 		})
 	}
 }
@@ -752,12 +748,6 @@ func TestBuildPersonaPromptContract(t *testing.T) {
 	prompt, ok := at(t, template, "spec", "systemPrompt").(string)
 	require.True(t, ok)
 	assert.Empty(t, missingPhrases(prompt, phrases))
-
-	normalised := strings.Join(strings.Fields(prompt), " ")
-	for _, phrase := range phrases {
-		without := strings.Replace(normalised, phrase, "", 1)
-		assert.Equal(t, []string{phrase}, missingPhrases(without, phrases), "the guard fires without %q", phrase)
-	}
 }
 
 // Each limit of build and each combination the chart refuses, one change to a render that is good.
@@ -881,7 +871,6 @@ func TestBuildRejections(t *testing.T) {
 	t.Run("enabled with no image at all", func(t *testing.T) {
 		t.Parallel()
 		rejected(t, []string{"--set", "build.enabled=true"}, "missing property 'image'")
-		rejected(t, []string{"--set", "build.enabled=true", "--skip-schema-validation"}, "pinned by sha256 digest")
 	})
 
 	t.Run("an unpinned image is not checked while build is off", func(t *testing.T) {

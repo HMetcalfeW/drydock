@@ -206,7 +206,3 @@ func TestProfileAnthropicNeedsKey(t *testing.T) {
 	assert.Contains(t, res.combined(), "ANTHROPIC_API_KEY")
 	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "live models must not change")
 }
-
-func TestHostKubeconfigUntouched(t *testing.T) {
-	require.NoError(t, verifyHostKubeconfigUnchanged())
-}

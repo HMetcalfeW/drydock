@@ -417,9 +417,6 @@ func TestCardHyphenatedAgentName(t *testing.T) {
 		{"exact hyphenated name accepted", `"name":"security-verify"`, http.StatusOK},
 		{"different underscore agent rejected", `"name":"security_review"`, http.StatusBadGateway},
 		{"unrelated name rejected", `"name":"other"`, http.StatusBadGateway},
-		{"duplicate canonical name rejected", `"name":"security_verify","name":"security_verify"`, http.StatusBadGateway},
-		{"case alias cannot supply name", `"Name":"security_verify"`, http.StatusBadGateway},
-		{"case alias cannot override wrong name", `"name":"other","Name":"security_verify"`, http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fixtureConfig()

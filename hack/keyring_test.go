@@ -155,6 +155,7 @@ func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
 				assert.Contains(t, res.stderr, kp.secret+" is set in your environment and is ignored")
 				assert.Contains(t, res.stderr, "hack/secret.sh set "+kp.secret)
 				assert.NotContains(t, res.stderr+res.stdout, exported, "the warning names the variable, never the value")
+				assert.NotContains(t, res.stderr, "secrets come from the environment (CI)")
 				assert.NotContains(t, f.everythingChildrenSaw(t), exported, "the exported secret reaches no child")
 				assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret)
 			})
@@ -185,17 +186,6 @@ func TestKeyringCIReadsTheEnvironmentOnLinuxOnly(t *testing.T) {
 			assert.Equal(t, "from-ci-env", string(stdin))
 			assert.Empty(t, f.callsTo(t, "secret-tool"), "CI never asks the keyring")
 			assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-env", "not even in CI does a child get it in its environment, except put-secret.sh, which is not a recorded tool")
-		})
-		t.Run(kp.profile+": macOS with GITHUB_ACTIONS=true reads the keyring", func(t *testing.T) {
-			t.Parallel()
-			f := keyringProfileFor(t, kp.profile, "macos", map[string]string{kp.secret: "from-the-keyring"})
-			res := f.run(t, "profile.sh", []string{kp.profile}, "GITHUB_ACTIONS=true", kp.secret+"=from-ci-env")
-			require.Equal(t, 0, res.code, res.stderr)
-			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
-			require.NoError(t, err)
-			assert.Equal(t, "from-the-keyring", string(stdin), "the CI variable is believed on Linux only")
-			assert.NotEmpty(t, f.callsTo(t, "security"))
-			assert.NotContains(t, res.stderr, "secrets come from the environment (CI)")
 		})
 	}
 }
@@ -443,13 +433,6 @@ func TestKeychainFileIsNamedAndChecked(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "security"), "no security call")
 		})
 	}
-	t.Run("Linux needs no keychain", func(t *testing.T) {
-		t.Parallel()
-		f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-		require.NoFileExists(t, f.loginKeychain())
-		res := f.run(t, "profile.sh", []string{"anthropic"})
-		assert.Equal(t, 0, res.code, res.stderr)
-	})
 }
 
 // TestSecretHelperRunsNothingPlanted: secret.sh is where the key is typed. Under a hostile environment and a

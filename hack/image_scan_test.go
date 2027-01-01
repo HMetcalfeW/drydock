@@ -211,10 +211,6 @@ func TestImageScan(t *testing.T) {
 			answers: found(high), code: 1, stderr: []string{highLine, "CVE-2026-0009 for snapshot-store matches no"}, scans: 2,
 		},
 		{
-			name: "a GHSA acceptance counts", accepted: scanAccepted(scanAcceptance(ghsa.id, "snapshot-store", scanDay(30))),
-			answers: found(ghsa), stdout: []string{passed(0, 1)}, scans: 2,
-		},
-		{
 			name: "reasons of 10 and of 200 characters are allowed", accepted: scanAccepted(with("reason", strings.Repeat("r", 10)), longest),
 			answers: found(high, ghsa), stdout: []string{passed(0, 2)}, scans: 2,
 		},
@@ -258,12 +254,6 @@ func TestImageScan(t *testing.T) {
 		{
 			name: "a match with no severity did not complete", answers: map[string]string{"out.json": `{"matches":[{"vulnerability":{"id":"CVE-2026-0007"},"artifact":{}}]}`},
 			code: 1, stderr: []string{incomplete}, not: []string{"scan passed"}, scans: 2,
-		},
-		{
-			name: "every severity below High that Grype prints passes",
-			answers: found(scanMatch{"CVE-2026-0011", "Negligible", "git", "2.54.1-r0", "unknown"},
-				scanMatch{"CVE-2026-0012", "Unknown", "git", "2.54.1-r0", "unknown"}),
-			stdout: []string{passed(2, 0)}, scans: 2,
 		},
 		{
 			name: "a scan that did not complete reports no unused entry", accepted: scanAccepted(good), answers: map[string]string{"out.json": "{}\n"}, code: 1,

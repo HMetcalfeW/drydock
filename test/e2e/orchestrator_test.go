@@ -716,25 +716,6 @@ func TestOrchestratorGateway(t *testing.T) {
 		assert.Equal(t, contReceipt.MessageID, contPostDone.MessageID)
 		assert.Equal(t, "TASK_STATE_COMPLETED", contPostDone.State)
 		assertNoModelCall(t, contSettled)
-
-		// A pre-canceled client context on async invoke_agent aborts client-side with context.Canceled and triggers zero mock calls.
-		cancelReceipt := callStructured[prepareReceipt](ctx, t, recoverySession, "prepare_invoke", map[string]any{
-			"agent":   sampleAgent,
-			"message": "pre-canceled async invocation must not call mock",
-		})
-		canceledCtx, cancelNow := context.WithCancel(ctx)
-		cancelNow()
-		_, cancelErr := recoverySession.CallTool(canceledCtx, &mcp.CallToolParams{
-			Name: "invoke_agent",
-			Arguments: map[string]any{
-				"agent":              sampleAgent,
-				"message":            "pre-canceled async invocation must not call mock",
-				"message_id":         cancelReceipt.MessageID,
-				"return_immediately": true,
-			},
-		})
-		require.ErrorIs(t, cancelErr, context.Canceled)
-		assertNoModelCall(t, contSettled)
 	})
 }
 

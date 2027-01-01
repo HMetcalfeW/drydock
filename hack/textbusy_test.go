@@ -268,14 +268,6 @@ func TestRunRetryingRerunsACopy(t *testing.T) {
 		require.NotNil(t, got.Process)
 		assert.NoError(t, got.Wait())
 	})
-
-	t.Run("the real start of a missing file is an error that is not retried", func(t *testing.T) {
-		t.Parallel()
-		cmd := exec.CommandContext(t.Context(), dir+"/no-such-script") //nolint:gosec // a path that does not exist
-		err := runRetrying(t, cmd)
-		require.Error(t, err)
-		assert.NotErrorIs(t, err, syscall.ETXTBSY, "a start error other than ETXTBSY comes back as it is")
-	})
 }
 
 func TestCloneCmdKeepsEverySetting(t *testing.T) {

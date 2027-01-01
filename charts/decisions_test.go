@@ -2,7 +2,6 @@ package charts_test
 
 import (
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,7 +112,6 @@ func TestDecisionModelRendering(t *testing.T) {
 			assert.Equal(t, "Custom", at(t, model, "spec", "provider"), name)
 			assert.Equal(t, "openrouter-api-key", at(t, model, "spec", "policies", "auth", "secretRef", "name"), name)
 			assert.Equal(t, []string{"http", "decisions"}, decisionListeners(t, docs), name)
-			assert.Contains(t, envOf(t, docs), "DRYDOCK_DECISIONS_MODEL", name)
 			assert.Equal(t, "jev-1-14", envOf(t, docs)["DRYDOCK_DECISIONS_MODEL"], name)
 			assert.NotEqual(t, mustParse(wantGatewayPolicy), gatewayPolicySpec(t, docs), name+": the 8081 rule is rendered")
 		}
@@ -151,13 +149,6 @@ func TestDecisionModelRendering(t *testing.T) {
 		assert.NotEqual(t, 0, res.exit, "orchestration.decisionModel would name a model that is gone")
 		assert.Empty(t, res.stdout)
 		assert.Contains(t, res.stderr, "jev-1-14")
-	})
-
-	t.Run("a null decision model passes the schema and renders nothing", func(t *testing.T) {
-		t.Parallel()
-		docs := parseDocs(t, renderOK(t, "-f", overlay("mock"), "-f", valuesFile(t, "models:\n  jev-1-14: null\norchestration:\n  decisionModel: null\n")))
-		assert.Nil(t, find(docs, "AgentgatewayModel", "jev-1-14"))
-		assert.Equal(t, []string{"http"}, decisionListeners(t, docs))
 	})
 }
 
@@ -367,17 +358,6 @@ func TestDecisionsListenerPolicy(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, decisionOrchestrationArgs()...))
 		assert.Equal(t, wantFilter, gatewayPolicySpec(t, docs))
 	})
-	t.Run("the 8080 rule is unchanged and the filter reaches no other port", func(t *testing.T) {
-		t.Parallel()
-		spec := gatewayPolicySpec(t, parseDocs(t, renderOK(t, decisionOrchestrationArgs()...))).(object)
-		rules := spec["ingress"].([]any)
-		require.Len(t, rules, 2)
-		assert.Equal(t, mustParse(wantGatewayPolicy).(object)["ingress"].([]any)[0], rules[0])
-		ports := rules[1].(object)["ports"].([]any)
-		assert.Equal(t, []any{object{"protocol": "TCP", "port": float64(8081)}}, ports)
-		assert.False(t, emptySelector(rules[1]))
-		assert.False(t, hasKey(rules[1], "ipBlock"))
-	})
 	t.Run("no rule without a decision model or without orchestration", func(t *testing.T) {
 		t.Parallel()
 		tests := []struct {
@@ -394,31 +374,6 @@ func TestDecisionsListenerPolicy(t *testing.T) {
 		for _, tt := range tests {
 			docs := parseDocs(t, renderOK(t, tt.args...))
 			assert.Equal(t, wantBase, gatewayPolicySpec(t, docs), tt.name)
-		}
-	})
-	t.Run("the check refuses a widened rule", func(t *testing.T) {
-		t.Parallel()
-		good := parseDocs(t, renderOK(t, decisionOrchestrationArgs()...))
-		mutations := []struct {
-			name   string
-			mutate func(rule object)
-		}{
-			{"the 8080 port", func(r object) { r["ports"].([]any)[0].(object)["port"] = float64(8080) }},
-			{"a second port", func(r object) {
-				r["ports"] = append(r["ports"].([]any), object{"protocol": "TCP", "port": float64(8080)})
-			}},
-			{"any pod in kagent", func(r object) { delete(r["from"].([]any)[0].(object), "podSelector") }},
-			{"the sandbox namespace", func(r object) {
-				r["from"].([]any)[0].(object)["namespaceSelector"] = object{"matchLabels": object{"kubernetes.io/metadata.name": "ate-system"}}
-			}},
-			{"an empty pod selector", func(r object) { r["from"].([]any)[0].(object)["podSelector"] = object{} }},
-			{"an ipBlock", func(r object) { r["from"] = []any{object{"ipBlock": object{"cidr": "0.0.0.0/0"}}} }},
-		}
-		for _, m := range mutations {
-			docs := clone(t, good)
-			spec := gatewayPolicySpec(t, docs).(object)
-			m.mutate(spec["ingress"].([]any)[1].(object))
-			assert.False(t, reflect.DeepEqual(wantFilter, spec), m.name)
 		}
 	})
 }

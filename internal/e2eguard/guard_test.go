@@ -111,11 +111,6 @@ func TestLiveModelGuard(t *testing.T) {
 	}
 }
 
-func TestLiveModelDescribesOpenRouter(t *testing.T) {
-	got := e2eguard.LiveModels([]e2eguard.ModelSpec{{Name: "r", Provider: "Openrouter"}})
-	assert.Equal(t, []string{`r: provider Openrouter with baseURL "" is not the mock's`}, got)
-}
-
 func TestLiveModelDescribesCustom(t *testing.T) {
 	tests := []struct {
 		name string

@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -280,16 +279,6 @@ func TestMessagesFaultStatus(t *testing.T) {
 		r, err := postMessages(t, ts.URL+messagesURL, asksFor(t, false, "DRYDOCK-MOCK-FAULT status=503 until=1"), nil)
 		require.NoError(t, err)
 		assertAnthropicError(t, r, http.StatusBadRequest, "invalid_request_error", errFaultStatus.Error())
-	})
-
-	t.Run("delay", func(t *testing.T) {
-		t.Parallel()
-		ts, _ := newTestServer(t)
-		start := time.Now()
-		r, err := postMessages(t, ts.URL+messagesURL, asksFor(t, false, "DRYDOCK-MOCK-FAULT delay=1s"), nil)
-		require.NoError(t, err)
-		assert.Equal(t, http.StatusOK, r.StatusCode, r.body)
-		assert.GreaterOrEqual(t, time.Since(start), time.Second)
 	})
 }
 

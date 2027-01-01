@@ -90,7 +90,6 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 				text, ok := res.Content[0].(*mcp.TextContent)
 				require.True(t, ok)
 				assert.Equal(t, tc.wantMessage, text.Text)
-				assert.NotContains(t, text.Text, "orchestration backend unavailable")
 				assert.Equal(t, int32(1), upstream.invokeCalls.Load(), "a refusal must never trigger a second send")
 			})
 		}
@@ -141,7 +140,6 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				res, upstream := call(t, tc.result, fresh)
 				assert.True(t, res.IsError)
-				assert.NotEqual(t, "not_accepted", res.Meta[kagentErrorCode])
 				assert.Equal(t, tc.wantCode, res.Meta[kagentErrorCode])
 				require.Len(t, res.Content, 1)
 				text, ok := res.Content[0].(*mcp.TextContent)

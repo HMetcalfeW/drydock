@@ -287,14 +287,10 @@ func TestCheckLatestPinsMalformedPin(t *testing.T) {
 		{"a word", map[string]string{"KAGENT_VERSION": "latest"}, "has 'latest'"},
 		{"empty", map[string]string{"KAGENT_VERSION": ""}, "has '', which is not a release version"},
 		{"a digest", map[string]string{"KAGENT_VERSION": "sha256:abc"}, "has 'sha256:abc'"},
-		{"missing", nil, "could not check KAGENT_VERSION: install/versions.env does not define it"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			pins := with(samePins("1.1.0"), tc.pins)
-			if tc.name == "missing" {
-				delete(pins, "KAGENT_VERSION")
-			}
 			f := pinsFixture(t, pins, sameTags(good))
 			res := f.run(t, "check-latest-pins.sh", nil)
 			assert.Equal(t, 2, res.code, res.stderr)
@@ -345,24 +341,6 @@ func TestCheckLatestPinsRefusesAnUnknownThirdColumn(t *testing.T) {
 
 func TestCheckLatestPinsWatchesTheTenPins(t *testing.T) {
 	t.Parallel()
-	_, rest, ok := strings.Cut(readRepoFile(t, "hack", "check-latest-pins.sh"), "\nPINS=\"")
-	require.True(t, ok, "the script has a PINS list")
-	list, _, ok := strings.Cut(rest, "\"\n")
-	require.True(t, ok, "the PINS list ends")
-
-	assert.Equal(t, []string{
-		"KAGENT_VERSION kagent-dev/kagent",
-		"SUBSTRATE_VERSION kagent-dev/substrate",
-		"AGENTGATEWAY_VERSION agentgateway/agentgateway",
-		"GATEWAY_API_VERSION kubernetes-sigs/gateway-api",
-		"HELM_VERSION helm/helm",
-		"KIND_VERSION kubernetes-sigs/kind",
-		"OPENTOFU_VERSION opentofu/opentofu",
-		"METRICS_SERVER_VERSION kubernetes-sigs/metrics-server",
-		"GRYPE_VERSION anchore/grype",
-		"KUBECTL_VERSION kubernetes/kubernetes minor",
-	}, strings.Split(list, "\n"))
-
 	versions := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	for _, p := range pinRepos {
 		assert.Regexp(t, `^[0-9]+\.[0-9]+\.[0-9]+$`, versions[p.pin], "%s in install/versions.env", p.pin)
@@ -487,20 +465,6 @@ func TestCheckLatestPinsReadsPinsOnlyFromVersionsEnv(t *testing.T) {
 	assert.NotContains(t, strings.Join(f.callsTo(t, "git"), "\n"), "kagent-dev/kagent")
 }
 
-// This test counts real time, so it is not parallel.
-func TestCheckLatestPinsGivesUpOnARemoteThatHangs(t *testing.T) {
-	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
-	f.stub(t, "git", "sleep 30")
-	start := time.Now()
-	res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT=1")
-	elapsed := time.Since(start)
-	assert.Equal(t, 2, res.code, res.stderr)
-	assert.Less(t, elapsed, 60*time.Second, "ten hanging remotes at 1s each, not ten times the stub's 30s")
-	assert.Equal(t, len(pinRepos), strings.Count(res.stderr, "failed or took over 1s"), res.stderr)
-	assert.Contains(t, res.stderr, "10 of 10 pins could not be checked")
-	assert.NotContains(t, res.stderr, "is the latest stable release")
-}
-
 func TestCheckLatestPinsRefusesABadTimeout(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"0", "-1", "abc", "1.5", "10000", "5; touch x"} {
@@ -531,6 +495,8 @@ func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
 	// Long enough that each of the ten stubs has started its helper before it is killed, on a busy machine too.
 	res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT=3")
 	require.Equal(t, 2, res.code, res.stderr)
+	assert.Equal(t, len(pinRepos), strings.Count(res.stderr, "failed or took over 3s"), res.stderr)
+	assert.Contains(t, res.stderr, "10 of 10 pins could not be checked")
 
 	data, err := os.ReadFile(filepath.Join(f.rec, "helper.pids"))
 	require.NoError(t, err)

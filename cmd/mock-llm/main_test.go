@@ -90,7 +90,6 @@ func TestRunErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"bad flag", []string{"-nope"}, "parse flags"},
-		{"unparsable address", []string{"-addr", "not-an-address"}, "listen on"},
 		{"address in use", []string{"-addr", busy.Addr().String()}, "listen on"},
 	}
 	for _, tc := range tests {

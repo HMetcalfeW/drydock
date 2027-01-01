@@ -452,7 +452,8 @@ func TestCheckDoesNotKeepPaths(t *testing.T) {
 			select {
 			case <-stop:
 				return
-			default:
+			// The pause leaves the processor to the walk that is measured: collecting without one slows it many times.
+			case <-time.After(10 * time.Millisecond):
 				runtime.GC()
 				runtime.ReadMemStats(&now)
 				most = max(most, now.HeapAlloc)

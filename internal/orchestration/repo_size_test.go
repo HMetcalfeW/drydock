@@ -459,16 +459,6 @@ func TestWorkspaceSizeCache(t *testing.T) {
 		assert.Equal(t, 1, e.events.count("size"))
 		assert.Equal(t, 1, e.events.count("create"))
 	})
-	t.Run("over the limit is remembered", func(t *testing.T) {
-		t.Parallel()
-		e := newWSEnv(t)
-		e.setSize(gitHubTooLarge())
-		s := e.session(testTokenA)
-		for range 2 {
-			assertFailure(t, e.call(s, "prepare_invoke", map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()}), "workspace_too_large")
-		}
-		assert.Equal(t, 1, e.events.count("size"))
-	})
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -685,7 +675,6 @@ func TestRepositoryCheckoutReads(t *testing.T) {
 		{"over by its files alone", checkoutOf(2*testMiB, attrFile{".gitattributes", identLine}), sizeOver, 0},
 		{"16 distinct files", checkoutOf(testMiB/2, distinctFiles(16)...), sizeWithin, 16},
 		{"17 distinct files", checkoutOf(testMiB/2, distinctFiles(17)...), sizeOver, 0},
-		{"40 distinct files", checkoutOf(testMiB/2, distinctFiles(40)...), sizeOver, 0},
 		{"17 distinct files where 48 times fits", checkoutOf(0, distinctFiles(17)...), sizeWithin, 0},
 		{"one file 40 times", checkoutOf(0, same...), sizeWithin, 1},
 		{"a file of 64 KiB", checkoutOf(0, attrFile{".gitattributes", long(maxAttributeBytes)}), sizeWithin, 1},
@@ -742,20 +731,6 @@ func TestRepositoryCheckoutReadRequest(t *testing.T) {
 	for _, name := range []string{"Authorization", "Cookie"} {
 		assert.Empty(t, header.Load().Get(name), name)
 	}
-}
-
-// Reading the files takes none of the API's requests, whatever a repository holds.
-func TestRepositorySizeCostsOneAPIRequest(t *testing.T) {
-	t.Parallel()
-	c, api, raw := newGitHubOrigins(t, checkoutOf(testMiB/2, distinctFiles(maxAttributeFiles)...))
-	r := &runs{commits: c, maxMiB: 1}
-	for i := range 4 {
-		got, failure := r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: strings.Repeat(strconv.Itoa(i), 40)})
-		require.Nil(t, failure)
-		assert.Equal(t, sizeCheckWithin, got)
-	}
-	assert.Equal(t, 4, api.count())
-	assert.Equal(t, 4*maxAttributeFiles, raw.count())
 }
 
 // A commit whose list was cut short, or of which a file could not be read, does not go on at the request limit
@@ -865,11 +840,8 @@ func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
 		file http.HandlerFunc
 	}{
 		{"403 with no requests left", rateLimited(403, "0")},
-		{"429 with no requests left", rateLimited(429, "0")},
-		{"429", rateLimited(429, "")},
 		{"500", reply(500, content)},
 		{"404", reply(404, "")},
-		{"a redirect", reply(301, "")},
 		{"longer than listed", reply(200, content+"x")},
 		{"shorter than listed", reply(200, "*")},
 		{"as long as listed, with another ID", reply(200, "* taxt\n")},

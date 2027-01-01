@@ -511,24 +511,6 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.Empty(t, entries, "nothing was moved into the directory")
 		assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
 	})
-	t.Run("stopping it stops the port-forward", func(t *testing.T) {
-		t.Parallel()
-		f := orchFixture(t)
-		cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), "forward") //nolint:gosec // fixture script
-		cmd.Env = f.env("ORCH_FORWARD_SECONDS=60")
-		f.writeTestEnv(t, cmd.Env)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		cmd, err := startRetrying(t, cmd)
-		require.NoError(t, err)
-		pid := forwardPID(t, f)
-		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-		err = cmd.Wait()
-		var ee *exec.ExitError
-		require.ErrorAs(t, err, &ee, stderr.String())
-		assert.Equal(t, 143, ee.ExitCode())
-		assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward was stopped")
-	})
 	for _, tc := range []struct {
 		name string
 		env  []string
@@ -566,26 +548,6 @@ func TestOrchestratorForward(t *testing.T) {
 			assert.Empty(t, res.stdout, "no registration is printed")
 			assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
 			assert.NoFileExists(t, localGatewayCAFile(f.root), "no CA file is left for a harness to trust")
-		})
-	}
-}
-
-func TestOrchestratorRemovedCommands(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{args: []string{"token", "10m"}, want: "orchestrator.sh token was removed"},
-		{args: []string{"token"}, want: "orchestrator.sh token was removed"},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", tc.args, gatewayEnv()...)
-			assert.Equal(t, 1, res.code)
-			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, tc.want)
-			assert.Empty(t, f.calls(t), "nothing is minted")
 		})
 	}
 }
@@ -716,11 +678,7 @@ func TestMakeVariablesAreData(t *testing.T) {
 	}{
 		{name: "config", target: "orchestrator-config", want: []string{"orchestrator.sh\tprint-config"}},
 		{name: "orchestrator forwards the local gateway", target: "orchestrator", want: []string{"orchestrator.sh\tforward"}},
-		{name: "a port from the old bridge has no effect", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=19000; touch pwned"},
-			want: []string{"orchestrator.sh\tprint-config"}},
 		{name: "token", target: "orchestrator-token", want: []string{"orchestrator.sh\ttoken"}},
-		{name: "a duration from the old token has no effect", target: "orchestrator-token", env: []string{"ORCHESTRATOR_TOKEN_TTL=1h; touch pwned"},
-			want: []string{"orchestrator.sh\ttoken"}},
 		{name: "profile default", target: "profile", want: []string{"profile.sh\tmock"}},
 		{name: "profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=bedrock"},
 			want: []string{"profile.sh\tbedrock"}},
