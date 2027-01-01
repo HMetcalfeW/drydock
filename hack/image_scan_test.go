@@ -144,6 +144,7 @@ func TestImageScan(t *testing.T) {
 	longest := scanAcceptance(ghsa.id, "snapshot-store", scanDay(30))
 	longest["reason"] = strings.Repeat("r", 200)
 	const file = "install/accepted-vulnerabilities.json"
+	const noImage = "error: install/published-images.txt lists no image\n"
 	highLine := "GO-2026-7038 High stdlib go1.27.4 fix:fixed\n"
 	listed := func(platform string) string {
 		return "error: " + ref + " (" + platform + ") has 1 Critical or High findings that are not accepted:"
@@ -257,8 +258,8 @@ func TestImageScan(t *testing.T) {
 		},
 
 		// the published list
-		{name: "no published images", args: []string{"--published"}, stdout: []string{"no published images recorded\n"}},
-		{name: "comments and blank lines are no images", args: []string{"--published"}, published: "# a\n\n   \n  # b\n", stdout: []string{"no published images recorded\n"}},
+		{name: "a published list with no image fails", args: []string{"--published"}, code: 1, stderr: []string{noImage}},
+		{name: "comments and blank lines are no images", args: []string{"--published"}, published: "# a\n\n   \n  # b\n", code: 1, stderr: []string{noImage}},
 		{
 			name: "every published image is scanned, past a failing one", args: []string{"--published"}, published: "# list\n" + ref + "\n\n" + mockRef + "\n",
 			accepted: scanAccepted(scanAcceptance(high.id, "mock-llm", scanDay(30))), answers: found(high), code: 1,
@@ -272,7 +273,7 @@ func TestImageScan(t *testing.T) {
 		},
 		{
 			name: "an expired acceptance fails with nothing published", args: []string{"--published"},
-			accepted: scanAccepted(scanAcceptance(high.id, "mock-llm", scanDay(-1))), code: 1, stderr: []string{"expired on"}, not: []string{"no published images"},
+			accepted: scanAccepted(scanAcceptance(high.id, "mock-llm", scanDay(-1))), code: 1, stderr: []string{"expired on"}, not: []string{"lists no image"},
 		},
 	}
 
@@ -331,8 +332,8 @@ func TestImageScan(t *testing.T) {
 	for _, bad := range []string{"Snapshot-Store", "x", "-store", "a/b", strings.Repeat("a", 42), ""} {
 		tests = append(tests, scanCase{name: "the image name " + strconv.Quote(bad) + " is refused", args: []string{bad, ref}, code: 2, stderr: []string{"is not an image name"}})
 	}
-	for _, args := range [][]string{{}, {"snapshot-store"}, {"snapshot-store", ref, "extra"}, {"--published", "extra"}, {"--all"}} {
-		tests = append(tests, scanCase{name: "usage for " + strconv.Quote(strings.Join(args, " ")), args: append([]string{}, args...), code: 2, stderr: []string{"usage: image-scan.sh IMAGE REF | image-scan.sh --published"}})
+	for _, args := range [][]string{{}, {"snapshot-store"}, {"snapshot-store", ref, "extra"}, {"--published", "extra"}, {"--platform", "extra"}, {"--all"}} {
+		tests = append(tests, scanCase{name: "usage for " + strconv.Quote(strings.Join(args, " ")), args: append([]string{}, args...), code: 2, stderr: []string{"usage: image-scan.sh IMAGE REF | image-scan.sh --published | image-scan.sh --platform"}})
 	}
 	// Lines of the published list that are not a drydock image pinned by digest: exit 2, and nothing is scanned,
 	// not even the good line before.

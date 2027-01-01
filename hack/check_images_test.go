@@ -1,7 +1,9 @@
 package hack_test
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -95,6 +97,44 @@ func TestCheckImages(t *testing.T) {
 			}
 		})
 	}
+}
+
+// helmFindsFolders starts a fake helm that does as Helm 4.3.3 does: a folder of its working directory at the path
+// of a chart argument is that chart, and the registry is not asked. It records the working directory of each call.
+const helmFindsFolders = `pwd -P >>"$REC/helm-cwd"
+for a in "$@"; do
+  case "$a" in oci://*) [ ! -d "$a" ] || { echo "helm took the folder $a for the chart" >&2; exit 1; } ;; esac
+done
+`
+
+// plantChart makes a folder under dir at the path that helm looks up there for the chart argument ref.
+func plantChart(t *testing.T, dir, ref string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ref), 0o700))
+}
+
+// assertHelmRanFromRoot says that helm was called calls times, each time with / as its working directory.
+func (f *fixture) assertHelmRanFromRoot(t *testing.T, calls int) {
+	t.Helper()
+	assert.Equal(t, strings.Repeat("/\n", calls), readFileString(t, filepath.Join(f.rec, "helm-cwd")))
+}
+
+func TestCheckImagesIgnoresAChartFolderInTheWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "check-images.sh")
+	f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile())
+	f.write(t, "images/claude-subscription/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
+	f.write(t, "images/build-agent/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
+	writeFile(t, filepath.Join(f.rec, "configmap.yaml"), configMapWith(harnessRepo+digestA), 0o600)
+	f.stub(t, "helm", helmFindsFolders+`cat "$REC/configmap.yaml"`)
+	version := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))["KAGENT_VERSION"]
+	dir := t.TempDir()
+	plantChart(t, dir, "oci://ghcr.io/kagent-dev/kagent/helm/kagent@"+
+		ociRecord(t, f.recordPath())["ghcr.io/kagent-dev/kagent/helm/kagent:"+version])
+
+	res := f.runIn(t, dir, "check-images.sh")
+	require.Equal(t, 0, res.code, res.stderr)
+	f.assertHelmRanFromRoot(t, 1)
 }
 
 // TestCheckImagesSnapshotStore: the store's runtime base is the image of kagent's kagent harness.

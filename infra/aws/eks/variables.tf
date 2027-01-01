@@ -19,13 +19,18 @@ variable "region" {
 }
 
 variable "cluster_name" {
-  description = "The cluster's name. Every named resource carries it, so that two clusters and everything else in the account stay apart. Not drydock-*: the Bedrock module's provisioner policy (docs/aws-bootstrap.md) covers roles of that name."
+  description = "The cluster's name. Every named resource carries it, so that two clusters and everything else in the account stay apart. Not drydock or drydock-*: its roles would be named drydock-*, which the Bedrock module's provisioner policy (docs/aws-bootstrap.md) covers."
   type        = string
   default     = "eks-drydock"
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{2,24}$", var.cluster_name))
     error_message = "cluster_name must be 3 to 25 lower-case letters, digits and hyphens, starting with a letter."
+  }
+
+  validation {
+    condition     = var.cluster_name != "drydock" && !startswith(var.cluster_name, "drydock-")
+    error_message = "cluster_name must not be drydock or start with drydock-: its roles would be named drydock-*, which the Bedrock provisioner policy covers; see docs/eks.md."
   }
 }
 

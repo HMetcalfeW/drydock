@@ -146,7 +146,7 @@ func removalAge(line string) (time.Duration, error) {
 // become Ready (a well-formed commit that GitHub does not serve, so its checkout never succeeds) is gone soon
 // after the grace of the deployed filter, while an Agent of the same age that is Ready and the release's own
 // agent `sample` stay. The grace is one minute more than orchestration.runStartMinutes: 6 minutes by default,
-// 4 in CI's sweep shard. The test waits it out, so CI runs it in that shard.
+// 3 in CI's sweep shard. The test waits it out, so CI runs it in that shard.
 func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	requireWorkspaceFixture(t)
 	t.Parallel()
@@ -218,8 +218,8 @@ func TestSweepTimingOf(t *testing.T) {
 		want    sweepTiming
 		fail    string
 	}{
-		{"the shortest", "2", sweepTiming{3 * time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}, ""},
-		{"CI's sweep shard", "3", sweepTiming{4 * time.Minute, 3 * time.Minute, 6 * time.Minute, 3 * time.Minute}, ""},
+		{"the shortest, CI's sweep shard", "2", sweepTiming{3 * time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}, ""},
+		{"three minutes", "3", sweepTiming{4 * time.Minute, 3 * time.Minute, 6 * time.Minute, 3 * time.Minute}, ""},
 		{"the default", "5", sweepTiming{6 * time.Minute, 5 * time.Minute, 8 * time.Minute, 5 * time.Minute}, ""},
 		{"the longest", "30", sweepTiming{31 * time.Minute, 30 * time.Minute, 33 * time.Minute, 5 * time.Minute}, ""},
 		{"no ready budget", "1", sweepTiming{}, "needs 2 or more"},

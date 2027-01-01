@@ -28,9 +28,10 @@ import (
 // The build agent on a cluster: the chart's Harness, EgressPolicy, ModelConfig and template with the image the
 // shard built, runs that the filter creates, and tasks through the gateway in which the mock model drives Claude
 // Code's own tools. TestBuildHarnessProof asserts what decides whether the harness works and logs everything
-// else it observes; each test after it holds one thing the release promises about the build agent. They log
-// names, shapes and sizes, never a token or a header's value. None calls t.Parallel: they share the worker
-// pool, and the last of them kills its worker.
+// else it observes, and the three tests after it log what takes longest to observe; each test after those holds
+// one thing the release promises about the build agent. They log names, shapes and sizes, never a token or a
+// header's value. None calls t.Parallel: those of one shard share its worker pool, and the last test of shard
+// build kills its worker.
 const (
 	buildImageEnv = "DRYDOCK_E2E_BUILD_IMAGE"
 	// The chart's build agent (personas/build.yaml), the name of its Harness and EgressPolicy, its model on
@@ -172,13 +173,13 @@ func buildDelete(t *testing.T, o buildObject) {
 	assert.Zero(t, res.code, "removing %s %s: %s", o.resource, o.name, res.combined())
 }
 
-// requireBuildFixture skips a test outside CI's build shard. In it, it returns the image that the shard built
-// and requires a release with the one build agent.
+// requireBuildFixture skips a test outside CI's build shards (build, limits and pool). In them, it returns the
+// image that the shard built and requires a release with the one build agent.
 func requireBuildFixture(t *testing.T, why string) string {
 	t.Helper()
 	image := os.Getenv(buildImageEnv)
 	if image == "" {
-		t.Skip("set " + buildImageEnv + " to the build agent's image by digest, as hack/orchestration-kind.sh's build shard does")
+		t.Skip("set " + buildImageEnv + " to the build agent's image by digest, as hack/orchestration-kind.sh's build shards do")
 	}
 	requireCIKindCluster(t, why)
 	require.Regexp(t, buildImageRef, image)
@@ -576,6 +577,16 @@ func (p *buildProof) takeRun(t *testing.T) string {
 	return receipt.RunAgent
 }
 
+// readyRun makes the run's Agent Ready, on a node that has then pulled the image, with one turn, and has the
+// Agent removed when t ends.
+func (p *buildProof) readyRun(t *testing.T) {
+	t.Helper()
+	p.takeRun(t)
+	opened := p.send(t, "", "Say which model you are.")
+	require.Equal(t, "TASK_STATE_COMPLETED", p.await(t, opened, buildTurnBudget, nil).State,
+		"the turn that readies the run's Agent")
+}
+
 // send sends message and returns its task: the first turn of a new session, or the next one of session.
 func (p *buildProof) send(t *testing.T, session, message string) taskHandle {
 	t.Helper()
@@ -815,6 +826,15 @@ func assertNoTokenAtTheModel(t *testing.T) map[string]buildKeys {
 	return stats.APIKeyHeaders
 }
 
+// assertBuildEnd logs what reached the mock and the gateway since start and requires that no token reached the
+// model. It returns every model's x-api-key counts.
+func assertBuildEnd(t *testing.T, start time.Time) map[string]buildKeys {
+	t.Helper()
+	logBuildStats(t, "at the end")
+	logBuildRequests(t, start)
+	return assertNoTokenAtTheModel(t)
+}
+
 // workerMemory is the worker pod's working set as the node's kubelet reports it, or 0 when it cannot be read.
 func workerMemory(t *testing.T, node string) int64 {
 	t.Helper()
@@ -845,7 +865,7 @@ func workerMemory(t *testing.T, node string) int64 {
 
 // TestBuildHarnessProof runs the chart's build agent through what a build does, on the image the shard built.
 func TestBuildHarnessProof(t *testing.T) {
-	image := requireBuildFixture(t, "it runs the build agent's image in sandboxes and fills the worker pool")
+	image := requireBuildFixture(t, "it runs the build agent's image in sandboxes")
 	start := time.Now()
 	p := newBuildProof(t, buildBudget)
 
@@ -946,16 +966,6 @@ func TestBuildHarnessProof(t *testing.T) {
 		assert.Regexp(t, `(?m)^with cgo rc=[1-9]`, race, "with cgo on there is no C compiler to build the race detector's test")
 	})
 
-	t.Run("the shell's limits", func(t *testing.T) {
-		turn := p.script(t, 10*time.Minute, nil, buildLimitScript())
-		big := turn.results[3].text
-		t.Logf("a command of 150 s without a timeout ran to its end: %t", strings.Contains(turn.results[1].text, "waited 15"))
-		t.Logf("a command past its timeout: error=%t, result %q", turn.results[2].isError, buildClip(turn.results[2].text, 600))
-		t.Logf("about 228,900 bytes of output came back as %d bytes; holds the last line: %t; says persisted: %t; says truncated: %t",
-			len(big), strings.Contains(big, "END-OF-OUTPUT"), strings.Contains(big, "persisted"), strings.Contains(big, "truncated"))
-		assert.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State)
-	})
-
 	// sizes logs whether the patch of each step came back whole, through get_task.
 	sizes := func(t *testing.T, turn buildTurn, asked ...int) {
 		t.Helper()
@@ -991,81 +1001,114 @@ func TestBuildHarnessProof(t *testing.T) {
 		sizes(t, turn, 26, 28, 62)
 	})
 
-	t.Run("files and memory", func(t *testing.T) {
-		node := strings.TrimSpace(kubectl(t, "get", "nodes", "-o", "jsonpath={.items[0].metadata.name}"))
-		sampled, last := time.Time{}, int64(0)
-		sample := func() {
-			if time.Since(sampled) < 10*time.Second {
-				return
-			}
-			sampled = time.Now()
-			now := workerMemory(t, node)
-			t.Logf("worker pod working set %d MiB (%+d MiB)", now>>20, (now-last)>>20)
-			last = now
-		}
-		sample()
-		p.script(t, 14*time.Minute, sample, buildMemoryScript())
-		sampled = time.Time{}
-		sample()
-	})
-
-	t.Run("a full worker pool", func(t *testing.T) {
-		defer p.c.as(t)()
-		// Three sandboxes of 2000Mi on one worker of 4Gi: how the one that does not fit looks to its caller is
-		// logged, not asserted.
-		type acceptedRun struct {
-			task  taskHandle
-			seen  string
-			ended bool
-		}
-		var runs []*acceptedRun
-		began := time.Now()
-		for i := range 3 {
-			step := buildBash(buildWait(90) + "; echo woke-" + strconv.Itoa(i+1))
-			message := mockScript(t, []mockScriptStep{step}, map[string]string{})
-			receipt := p.c.prepareCall(p.ctx, map[string]any{"agent": agentArgOf(buildAgent), "message": message, "workspace": pinnedWorkspace()})
-			asked := time.Now()
-			res, err := p.c.try(p.ctx, "invoke_agent", invokeArgs(receipt, message, pinnedWorkspace()))
-			took := time.Since(asked).Round(time.Second)
-			switch {
-			case err != nil:
-				t.Logf("run %d: invoke_agent after %s: %s", i+1, took, err)
-			case res.IsError:
-				t.Logf("run %d: invoke_agent after %s answered %q: %s", i+1, took, errorCode(res), buildClip(buildRedact(toolText(res)), 600))
-			default:
-				task := decodeAs[taskHandle](t, res)
-				t.Logf("run %d: invoke_agent after %s: state %s", i+1, took, task.State)
-				runs = append(runs, &acceptedRun{task: task})
-			}
-		}
-		for left := len(runs); left > 0 && time.Since(began) < 6*time.Minute; time.Sleep(5 * time.Second) {
-			for i, r := range runs {
-				if r.ended {
-					continue
-				}
-				summary, ok := p.summary(t, r.task)
-				if ok && summary.progress() != r.seen {
-					r.seen = summary.progress()
-					t.Logf("accepted run %d, %s after the first was sent: %s", i+1, time.Since(began).Round(time.Second), r.seen)
-				}
-				if !summary.over() {
-					continue
-				}
-				r.ended, left = true, left-1
-				t.Logf("accepted run %d ended %s %s after the first was sent; reply: %s", i+1, summary.State,
-					time.Since(began).Round(time.Second), buildClip(buildRedact(summary.Reply), 600))
-			}
-		}
-	})
-
-	logBuildStats(t, "at the end")
-	logBuildRequests(t, start)
-	keys := assertNoTokenAtTheModel(t)
+	keys := assertBuildEnd(t, start)
 	sent := keys[buildControlModel]
 	t.Logf("x-api-key at the model for %s, which keeps it: token=%d placeholder=%d other=%d",
 		buildControlModel, sent.Token, sent.Placeholder, sent.Other)
 	assert.NotEqual(t, buildKeys{}, sent, "no x-api-key reached the mock for %s, so none for %s shows nothing",
 		buildControlModel, buildModel)
+}
+
+// TestBuildShellLimits logs what a build sandbox's shell does with a long command, a command past its timeout
+// and more output than it hands back.
+func TestBuildShellLimits(t *testing.T) {
+	requireBuildFixture(t, "it runs commands up to the limits of a build sandbox's shell")
+	start := time.Now()
+	p := newBuildProof(t, buildBudget)
+	p.readyRun(t)
+
+	turn := p.script(t, 10*time.Minute, nil, buildLimitScript())
+	big := turn.results[3].text
+	t.Logf("a command of 150 s without a timeout ran to its end: %t", strings.Contains(turn.results[1].text, "waited 15"))
+	t.Logf("a command past its timeout: error=%t, result %q", turn.results[2].isError, buildClip(turn.results[2].text, 600))
+	t.Logf("about 228,900 bytes of output came back as %d bytes; holds the last line: %t; says persisted: %t; says truncated: %t",
+		len(big), strings.Contains(big, "END-OF-OUTPUT"), strings.Contains(big, "persisted"), strings.Contains(big, "truncated"))
+	assert.Equal(t, "TASK_STATE_COMPLETED", turn.summary.State)
+
+	assertBuildEnd(t, start)
+}
+
+// TestBuildFilesAndMemory logs the worker's memory while a build sandbox fills its disks and builds the standard
+// library.
+func TestBuildFilesAndMemory(t *testing.T) {
+	requireBuildFixture(t, "it fills a build sandbox's disks and measures its worker")
+	start := time.Now()
+	p := newBuildProof(t, buildBudget)
+	p.readyRun(t)
+
+	node := strings.TrimSpace(kubectl(t, "get", "nodes", "-o", "jsonpath={.items[0].metadata.name}"))
+	sampled, last := time.Time{}, int64(0)
+	sample := func() {
+		if time.Since(sampled) < 10*time.Second {
+			return
+		}
+		sampled = time.Now()
+		now := workerMemory(t, node)
+		t.Logf("worker pod working set %d MiB (%+d MiB)", now>>20, (now-last)>>20)
+		last = now
+	}
+	sample()
+	p.script(t, 14*time.Minute, sample, buildMemoryScript())
+	sampled = time.Time{}
+	sample()
+
+	assertBuildEnd(t, start)
+}
+
+// TestBuildFullWorkerPool asks for more build runs than the worker holds and logs what each caller gets.
+func TestBuildFullWorkerPool(t *testing.T) {
+	requireBuildFixture(t, "it fills the worker pool")
+	start := time.Now()
+	p := newBuildProof(t, buildBudget)
+	p.readyRun(t)
+
+	// Three sandboxes of 2000Mi on one worker of 4Gi: how the one that does not fit looks to its caller is
+	// logged, not asserted.
+	type acceptedRun struct {
+		task  taskHandle
+		seen  string
+		ended bool
+	}
+	var runs []*acceptedRun
+	began := time.Now()
+	for i := range 3 {
+		step := buildBash(buildWait(90) + "; echo woke-" + strconv.Itoa(i+1))
+		message := mockScript(t, []mockScriptStep{step}, map[string]string{})
+		receipt := p.c.prepareCall(p.ctx, map[string]any{"agent": agentArgOf(buildAgent), "message": message, "workspace": pinnedWorkspace()})
+		asked := time.Now()
+		res, err := p.c.try(p.ctx, "invoke_agent", invokeArgs(receipt, message, pinnedWorkspace()))
+		took := time.Since(asked).Round(time.Second)
+		switch {
+		case err != nil:
+			t.Logf("run %d: invoke_agent after %s: %s", i+1, took, err)
+		case res.IsError:
+			t.Logf("run %d: invoke_agent after %s answered %q: %s", i+1, took, errorCode(res), buildClip(buildRedact(toolText(res)), 600))
+		default:
+			task := decodeAs[taskHandle](t, res)
+			t.Logf("run %d: invoke_agent after %s: state %s", i+1, took, task.State)
+			runs = append(runs, &acceptedRun{task: task})
+		}
+	}
+	for left := len(runs); left > 0 && time.Since(began) < 6*time.Minute; time.Sleep(5 * time.Second) {
+		for i, r := range runs {
+			if r.ended {
+				continue
+			}
+			summary, ok := p.summary(t, r.task)
+			if ok && summary.progress() != r.seen {
+				r.seen = summary.progress()
+				t.Logf("accepted run %d, %s after the first was sent: %s", i+1, time.Since(began).Round(time.Second), r.seen)
+			}
+			if !summary.over() {
+				continue
+			}
+			r.ended, left = true, left-1
+			t.Logf("accepted run %d ended %s %s after the first was sent; reply: %s", i+1, summary.State,
+				time.Since(began).Round(time.Second), buildClip(buildRedact(summary.Reply), 600))
+		}
+	}
+
+	assertBuildEnd(t, start)
 }
 
 // TestBuildSandboxHoldsNoCredential reads a build sandbox from inside: its shell and every process there hold
