@@ -59,7 +59,8 @@ CI runs jobs `static`, `unit`, `hack` and `e2e` in parallel (the two required ch
 merge; a pull request that changes only files the cluster tests do not use, such as documentation, Go unit tests
 or `infra/aws`, skips `e2e` ([`test/README.md`](test/README.md) has the exact set), while pushes to `main` always
 run it). `static` runs `make tools`, `lint`, `build`, `image` and `drift`; `unit` runs `make tools` and
-`test-unit`; `hack` runs `make tools` and `test-hack`. The required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
+`test-unit`; `hack` runs `make tools` and `test-hack`. The required check
+`lint, unit tests, build, image, drift` is job `check`, which runs whatever
 they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
 saves caches, except the tool archives, which `static` saves in any run that misses them. In CI `go test`

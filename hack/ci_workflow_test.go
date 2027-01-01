@@ -533,7 +533,7 @@ func TestCIWorkflowStructure(t *testing.T) {
 	const skipGuard = "steps.changes.outputs.skip != 'true'"
 	for _, name := range []string{"Set up Go", "Restore tool archives", "Prepare the runner", "Up", "E2E"} {
 		step := findStepByName(t, e2eJob, name)
-		assert.Equal(t, skipGuard, step.If, "e2e step %q must be guarded by docs-only skip", name)
+		assert.Equal(t, skipGuard, step.If, "e2e step %q must be guarded by the skip of step changes", name)
 	}
 
 	e2eGo := findStepByName(t, e2eJob, "Set up Go")
