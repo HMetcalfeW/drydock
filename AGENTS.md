@@ -86,9 +86,9 @@ local run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
-make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
-make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
+make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), run beside go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
+make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
@@ -151,7 +151,7 @@ script or its test, or `go test ./<package>` for the Go package you touched. CI 
 pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
 only when you really need the whole suite (a change to shared helpers such as `hack/lib.sh`, or the coverage
 gate). The Go test runs of `make test`, `make test-unit` and `make test-hack` (not the `tofu` and python steps
-before them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
+beside them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
 `${XDG_CACHE_HOME:-$HOME/.cache}/drydock/test-slots`, shared by every worktree, and print a line and wait while
 all are taken; the kernel frees a slot when its run and everything it started have exited, even after a SIGKILL
 (`hack/test-slots.py`). CI takes no slot. The ./hack tests run in parallel: a new test calls `t.Parallel()`
@@ -166,7 +166,8 @@ make e2e
 make down
 ```
 
-The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip` and `openssl`). `make lint` checks that
+The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip`, `openssl` and, for `make lint` and
+`make test`, the system's `/usr/bin/python3`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and
