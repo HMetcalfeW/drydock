@@ -110,9 +110,12 @@ The pinned `helm` renders each chart by its digest of `install/oci-digests.txt` 
 `install/kagent-export/values/<chart>.yaml`. A line that holds `@sha256:` must be
 `key: repository[:tag]@sha256:<64 lowercase hex>`, quoted or not, and its image is added whatever the key is. An
 `image`, `workerImage` or `guestImage` line without a digest must name a kagent or Substrate image of that record
-at its tag; an empty `workerImage` or `guestImage` is skipped. The images that only build or create something (the
-kind node, BuildKit, the SBOM scanner, the Go builder) are left out. It only reports: the job summary gets the
-counts of Critical and High findings for each image and platform and no finding fails the run. It fails when a scan
+at its tag; an empty `workerImage` or `guestImage` is skipped. Any other line without a digest that holds
+`ghcr.io/kagent-dev/` must be `key: reference`, quoted or not, whatever the key, with a reference of that record at
+its tag. An image of another registry named only by tag under another key is not recognised. The images that only
+build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are left out. It only
+reports: the job summary gets the counts of Critical and High findings for each image and platform and no finding
+fails the run. It fails when a scan
 did not complete, when the summary cannot be written, when the list is malformed or has no image, when a chart
 lacks its values file or its line in the record or cannot be rendered, when a line of a chart breaks the rules
 above, when a chart renders no image, or when `kagent` or `substrate` pins none by digest. After

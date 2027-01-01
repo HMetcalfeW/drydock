@@ -469,6 +469,19 @@ func TestImageScanPlatform(t *testing.T) {
 		assert.Len(t, platformScans(t, f), 2*len(images)+8)
 	})
 
+	t.Run("a recorded kagent-dev image by tag under another key is accepted", func(t *testing.T) {
+		t.Parallel()
+		f := clean(t)
+		// The chart names no image under image, workerImage or guestImage.
+		answer(t, f, "chart-substrate-atelet.yaml", "---\nkind: ConfigMap\n"+
+			"      claude: "+recordedImage(t, "atelet")+"\n"+
+			"      toolImage: \""+recordedImage(t, "ateapi")+"\"\n"+
+			"      - other.image_key-2: '"+recordedImage(t, "controller")+"'  \n")
+		res, _ := run(t, f)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, wantScans(images), platformScans(t, f))
+	})
+
 	// A chart that is not what this script reads, or that could not be rendered: nothing is scanned.
 	const unrecorded = "has an image without a digest that install/oci-digests.txt does not record"
 	const badRef = "has an image that is not key: repository[:tag]@sha256:<64 lowercase hex>"
@@ -516,6 +529,23 @@ func TestImageScanPlatform(t *testing.T) {
 		{"a pinned image in a comment", "# rustfs/rustfs@sha256:" + hex, badRef},
 	} {
 		appended(bad.name, "substrate", bad.line, bad.want)
+	}
+	// Under any other key, a line that names a kagent-dev image without a digest must be "key: reference" too.
+	unknown := "ghcr.io/kagent-dev/kagent/claude-harness:1.1.1"
+	for _, bad := range []struct{ name, line string }{
+		{"an unrecorded kagent-dev image under another key", "claude: " + unknown},
+		{"a quoted unrecorded kagent-dev image under another key", `codex: "` + unknown + `"`},
+		{"a recorded image at another tag under another key", "toolImage: " + recorded + "9"},
+		{"a kagent-dev image with no tag under another key", "toolImage: ghcr.io/kagent-dev/substrate/ateapi"},
+		{"a kagent-dev image in a flow mapping", "- {image: " + recorded + "}"},
+		{"a kagent-dev image under a quoted key", `"image": "` + recorded + `"`},
+		{"a kagent-dev image in a flow list", `images: ["` + recorded + `"]`},
+		{"a kagent-dev image as a list item with no key", "- " + recorded},
+		{"a kagent-dev image in an argument", "- --image=" + recorded},
+		{"a comment after a kagent-dev image", "toolImage: " + recorded + " # x"},
+		{"a kagent-dev image in a comment", "# " + recorded},
+	} {
+		appended(bad.name, "kagent", bad.line, unrecorded)
 	}
 	noImages := func(name, chart, render string) {
 		chartCases = append(chartCases, chartCase{name: chart + " with " + name, chart: chart, render: render, want: noImage, code: 2})

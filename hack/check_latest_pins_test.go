@@ -615,3 +615,12 @@ func TestCheckLatestPinsSIGTERMKillsTheFetchInProgress(t *testing.T) {
 		"the helper %d outlived the SIGTERM sent to the script", helper)
 	assert.Len(t, strings.Fields(readFileString(t, pidFile)), 1, "no second fetch started after the signal")
 }
+
+// The nightly's check fails only if the recipe hands on govulncheck's status and reads every package.
+func TestMakeVulncheckRecipe(t *testing.T) {
+	t.Parallel()
+	f := makeFixture(t)
+	res := f.make(t, "-n", "vulncheck")
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Equal(t, "go tool govulncheck ./...\n", res.stdout)
+}

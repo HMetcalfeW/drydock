@@ -22,8 +22,10 @@
 # install/kagent-export/values/<chart>.yaml. A line that holds @sha256: must be "key: repository[:tag]@sha256:<64
 # lowercase hex>", with one pair of quotes or none around the reference, and that image is added whatever the key
 # is. An image, workerImage or guestImage line without a digest must name a kagent or Substrate image of that
-# record at its tag; an empty workerImage or guestImage is skipped. The images that only build or create something
-# (the kind node, BuildKit, the SBOM scanner, the Go builder) are not among them.
+# record at its tag; an empty workerImage or guestImage is skipped. Any other line without a digest that holds
+# ghcr.io/kagent-dev/ must be "key: reference" in the same way, whatever the key, with a reference of that record at
+# its tag. An image of another registry named only by tag under another key is not recognised. The images that only
+# build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are not among them.
 # --platform prints a table with one line per image and platform that counts the Critical and High findings, and
 # appends the same table to the file GITHUB_STEP_SUMMARY names when that is set. A finding fails nothing, and the
 # accepted file is not read.
@@ -131,12 +133,15 @@ add_chart() {
       named=1 pinned=1
       continue
     fi
-    case "$key" in image | workerImage | guestImage) ;; *) continue ;; esac
-    # A chart leaves a worker or guest image empty when it has none.
-    [ -n "$value" ] || [ "$key" = image ] || continue
+    # A line that names a kagent-dev image is read whatever its key is, and when it has no key at all.
+    if [[ "$line" != *ghcr.io/kagent-dev/* ]]; then
+      case "$key" in image | workerImage | guestImage) ;; *) continue ;; esac
+      # A chart leaves a worker or guest image empty when it has none.
+      [ -n "$value" ] || [ "$key" = image ] || continue
+    fi
     [[ "$value" != *@* ]] || refuse "$chart: line $n $bad: ${line//[^ -~]/?}"
     if ! [[ "$value" =~ $tagged_re ]] || ! (oci_digest "$value") >/dev/null 2>&1; then
-      refuse "$chart: line $n has an image without a digest that $DIGESTS does not record: ${value//[^ -~]/?}"
+      refuse "$chart: line $n has an image without a digest that $DIGESTS does not record as key: repository:tag: ${line//[^ -~]/?}"
     fi
     named=1
   done <"$SCRATCH_HOME/$name.yaml"
