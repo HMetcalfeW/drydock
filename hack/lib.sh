@@ -1366,7 +1366,10 @@ fetch_verified() {
     rm -f "$tmp"
     die "download failed: $url"
   fi
-  got="$(sha256_of "$tmp")"
+  got="$(sha256_of "$tmp")" || {
+    rm -f "$tmp"
+    die "could not hash the download of $url"
+  }
   if [ "$got" != "$want" ]; then
     rm -f "$tmp"
     die "sha256 mismatch for $url: expected $want, got $got"

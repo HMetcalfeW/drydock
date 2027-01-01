@@ -180,6 +180,14 @@ exec /usr/bin/shasum -a 256 "$@"`)
 exec /bin/mv "$@"`)
 		}
 	}
+	nothingLeft := func(t *testing.T, tf *toolsFixture) {
+		t.Helper()
+		for _, pattern := range []string{".cache/binaries.*", ".cache/extract.*", ".cache/fetch.*", ".bin/.*.new"} {
+			left, err := filepath.Glob(filepath.Join(tf.root, pattern))
+			require.NoError(t, err)
+			assert.Empty(t, left, "nothing is left behind")
+		}
+	}
 	dropChecksum := func(t *testing.T, tf *toolsFixture) {
 		t.Helper()
 		path := filepath.Join(tf.root, "install", "checksums.txt")
@@ -225,6 +233,9 @@ exec /bin/mv "$@"`)
 		{name: "a download that cannot be moved into place", arrange: failMoving("*/.cache/kubectl-*"), want: func(tf *toolsFixture) string {
 			return "could not write " + filepath.Join(tf.root, ".cache", expectedAsset(tf.pins, "kubectl", "darwin-arm64"))
 		}},
+		{name: "a download that cannot be hashed", arrange: failHashing("*/.cache/fetch.*"), want: func(tf *toolsFixture) string {
+			return "could not hash the download of " + expectedURL(tf.pins, "kubectl", "darwin-arm64")
+		}},
 		{name: "a file that cannot be moved into place", arrange: failMoving("*/binaries.sha256"), want: func(tf *toolsFixture) string {
 			return "could not write " + filepath.Join(tf.root, "install", "binaries.sha256")
 		}},
@@ -241,11 +252,7 @@ exec /bin/mv "$@"`)
 			assert.NotEqual(t, 0, res.code)
 			assert.Contains(t, res.stderr, tc.want(tf))
 			assert.Equal(t, before, readFileString(t, path), "the file is unchanged")
-			for _, pattern := range []string{"binaries.*", "extract.*", "fetch.*"} {
-				left, err := filepath.Glob(filepath.Join(tf.root, ".cache", pattern))
-				require.NoError(t, err)
-				assert.Empty(t, left, "nothing is left behind")
-			}
+			nothingLeft(t, tf)
 			if tc.offline {
 				assert.Empty(t, tf.urls(t), "nothing is downloaded")
 			}
@@ -266,6 +273,30 @@ exec /bin/mv "$@"`)
 		assert.NotContains(t, res.stderr, "cached "+asset)
 		assert.NotContains(t, res.stderr, "verified")
 	})
+
+	for _, tc := range []struct {
+		name, want string
+		arrange    func(t *testing.T, tf *toolsFixture)
+		args       []string
+	}{
+		{"an install that cannot copy the binary", "could not install .bin/kubectl", func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			tf.stub(t, "install", "exit 1")
+		}, nil},
+		{"an install that cannot move the binary", "could not install .bin/kubectl", failMoving("*/.bin/.kubectl.new"), nil},
+		{"an install that cannot hash the download", "could not hash the download of ", failHashing("*/.cache/fetch.*"), nil},
+		{"a verification that cannot hash the download", "could not hash the download of ", failHashing("*/.cache/fetch.*"), []string{"--verify-all"}},
+	} {
+		t.Run("nothing is left by "+tc.name, func(t *testing.T) {
+			tf := newToolsFixture(t)
+			tc.arrange(t, tf)
+			res := tf.run(t, "tools.sh", tc.args)
+			assert.NotEqual(t, 0, res.code)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "kubectl"))
+			nothingLeft(t, tf)
+		})
+	}
 
 	writeBinaries := func(t *testing.T, tf *toolsFixture, edit func(lines []string) []string) {
 		t.Helper()
