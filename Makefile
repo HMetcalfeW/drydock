@@ -245,8 +245,12 @@ lint-cloud = hack/aws.sh lint
 lint-chart = hack/lint-chart.sh
 lint-secrets = gitleaks dir --config .gitleaks-dir.toml --redact --no-banner . && if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then echo "gitleaks git: scanning commit history"; gitleaks git --config .gitleaks.toml --redact --verbose --no-banner .; else echo "gitleaks git: no commits yet, skipping history scan"; fi
 
+# Each command of a part is printed before it runs, unexpanded, as make prints a recipe line, so a failure shows
+# which one it was. It is a bash DEBUG trap, which a part alone and RUN_PARTS_PY put before the part's commands.
+ECHO_EACH = trap "echo \"+ \$$BASH_COMMAND\"" DEBUG
+
 $(LINT_PARTS): lint-prereqs
-	$($@)
+	@$(ECHO_EACH); $($@)
 
 lint: lint-prereqs ## Run every static check, including the secrets scan, LINT_JOBS (4) parts at once; each of lint-{pins,go,shell,tofu,cloud,chart,secrets} runs alone too
 	@$(RUN_PARTS) "make lint" "$$LINT_JOBS" "$(SHELL)" $(foreach p,$(LINT_PARTS),$p '$($p)')
@@ -254,21 +258,26 @@ lint: lint-prereqs ## Run every static check, including the secrets scan, LINT_J
 # `lint`, `test` and `test-unit` run commands side by side with the program below. make cannot do it here:
 # .NOTPARALLEL holds, no recipe starts a sub-make, and make 3.81 has no --output-sync. Its arguments:
 #   LABEL JOBS SHELL [NAME COMMAND]... [-- NAME ARGV...]
-# Each COMMAND runs in SHELL, at most JOBS at once, and its output is printed whole when it ends. The part after
-# `--` streams instead, and the others print after it. Every part finishes, and the failed ones are named. Each
-# part has a process group of its own, which HUP, INT and TERM stop (KILL after 30 s).
+# Each COMMAND runs in SHELL after ECHO_EACH, at most JOBS at once, and its output is printed whole when it ends.
+# The part after `--` streams instead, and the others print after it. Every part finishes, and the failed ones are
+# named. Each part has a process group of its own. However the program ends while parts run (HUP, INT, QUIT, TERM
+# or an error such as a broken stdout), it stops their groups (KILL after 30 s); after a signal it then prints
+# what the parts wrote.
 define RUN_PARTS_PY
 import os, signal, subprocess, sys, tempfile, time
 
 label, jobs, shell, *args = sys.argv[1:]
 if not (jobs.isascii() and jobs.isdigit() and int(jobs) > 0):
     sys.exit("%s: LINT_JOBS must be a positive integer, not %r" % (label, jobs))
+if sys.stdout is None:
+    sys.exit("%s: standard output is closed" % label)
+echo = os.environ["DRYDOCK_ECHO_EACH"] + "; "
 cut = args.index("--") if "--" in args else len(args)
-pending = [(args[i], [shell, "-c", args[i + 1]], tempfile.TemporaryFile()) for i in range(0, cut, 2)]
+pending = [(args[i], [shell, "-c", echo + args[i + 1]], tempfile.TemporaryFile()) for i in range(0, cut, 2)]
 if args[cut + 1:]:
     pending.append((args[cut + 1], args[cut + 2:], None))
 running, done, failed, stop = {}, [], [], []
-for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
     signal.signal(number, lambda received, _: stop.append(received))
 
 def send(part, number):
@@ -278,27 +287,31 @@ def send(part, number):
     except OSError:
         return False
 
-while (pending or running) and not stop:
-    while pending and len(running) < int(jobs):
-        name, argv, out = pending.pop(0)
-        part = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, preexec_fn=os.setpgrp)
-        running[part] = (name, out)
-    time.sleep(0.05)
-    for part in [p for p in running if p.poll() is not None]:
-        name, out = running.pop(part)
-        if part.returncode:
-            failed.append(name)
-        if out:
-            done.append((name, part.returncode, out))
-    if all(out for _, out in running.values()):
-        for name, code, out in done:
-            print("== %s: %s" % (name, "FAILED (exit %d)" % code if code else "ok"), flush=True)
-            out.seek(0)
-            sys.stdout.buffer.write(out.read())
-            sys.stdout.flush()
-        done.clear()
+def show(name, status, out):
+    print("== %s: %s" % (name, status), flush=True)
+    out.seek(0)
+    sys.stdout.buffer.write(out.read())
+    sys.stdout.flush()
 
-if stop:
+try:
+    while (pending or running) and not stop:
+        while pending and len(running) < int(jobs):
+            name, argv, out = pending.pop(0)
+            part = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, preexec_fn=os.setpgrp)
+            running[part] = (name, out)
+        time.sleep(0.05)
+        for part in [p for p in running if p.poll() is not None]:
+            name, out = running.pop(part)
+            if part.returncode:
+                failed.append(name)
+            if out:
+                status = "FAILED (exit %d)" % part.returncode if part.returncode else "ok"
+                done.append((name, status, out))
+        if all(out for _, out in running.values()):
+            for entry in done:
+                show(*entry)
+            done.clear()
+finally:
     for part in running:
         send(part, signal.SIGTERM)
     deadline = time.monotonic() + 30
@@ -307,11 +320,17 @@ if stop:
     for part in running:
         send(part, signal.SIGKILL)
         part.wait()
+
+if stop:
+    for entry in done + [(name, "stopped", out) for name, out in running.values() if out]:
+        show(*entry)
+    print("%s: stopped while running: %s" % (label, " ".join(n for n, _ in running.values())), file=sys.stderr)
     sys.exit(128 + stop[0])
 if failed:
     sys.exit("%s: failed: %s" % (label, " ".join(failed)))
 endef
 lint test test-unit: export DRYDOCK_RUN_PARTS_PY = $(value RUN_PARTS_PY)
+lint test test-unit: export DRYDOCK_ECHO_EACH = $(ECHO_EACH)
 RUN_PARTS = /usr/bin/python3 -I -B -c "$$DRYDOCK_RUN_PARTS_PY"
 
 # The race detector runs on every package but ./hack, whose tests mostly exec shell scripts (it only slows them

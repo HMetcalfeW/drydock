@@ -19,8 +19,8 @@ import (
 // `make lint` runs its parts side by side, and `make test` and `make test-unit` run the tofu and Python tests
 // beside the race run. These tests run the real Makefile with stub tools.
 
-// lintParts are the parts of `make lint` in the order it starts them, each with a tool that only it runs, and
-// the shell condition and name of its last command.
+// lintParts are the parts of `make lint` in the order it starts them, each with a tool that only it runs and the
+// start of the log line of its last command.
 var lintParts = []struct{ name, tool, last string }{
 	{"lint-pins", "check-versions.sh", "tools.sh --check-binaries"},
 	{"lint-go", "golangci-lint", "golangci-lint run"},
@@ -34,6 +34,9 @@ var lintParts = []struct{ name, tool, last string }{
 // firstRun is how long a test waits for a stub it has just written: a loaded macOS host takes many seconds to
 // scan a new script before its first run.
 const firstRun = 3 * time.Minute
+
+// stayFor is how long a stayed stub lasts unless stopped: longer than the waits for every stub of a test to start.
+const stayFor = 10 * firstRun
 
 // partStubs is a make fixture whose tools log their command line to ctl/log, print it, run ctl/hook.NAME if a
 // test wrote one, and fail while ctl/fail.NAME exists.
@@ -63,7 +66,7 @@ func (s partStubs) tool(t *testing.T, rel, before string) {
 	writeFile(t, filepath.Join(s.root, rel), "#!/bin/sh\nD='"+s.ctl+"'\n"+
 		"waitfor() { i=0; while [ ! -e \"$D/$1\" ]; do i=$((i+1)); [ $i -lt 3600 ] || { echo \"no $1\" >&2; exit 9; }; sleep 0.05; done; }\n"+
 		// A process and its child that stay until a signal ends them.
-		"stay() { sleep 60 & echo $! >\"$D/$1.child\"; echo $$ >\"$D/$1.tmp\"; mv \"$D/$1.tmp\" \"$D/$1.pid\"; wait; }\n"+
+		"stay() { sleep "+strconv.Itoa(int(stayFor.Seconds()))+" & echo $! >\"$D/$1.child\"; echo $$ >\"$D/$1.tmp\"; mv \"$D/$1.tmp\" \"$D/$1.pid\"; wait; }\n"+
 		before+
 		"echo \""+name+"${1+ $*}\" >>\"$D/log\"\necho \"out "+name+"${1+ $*}\"\n"+
 		"[ ! -e \"$D/hook."+name+"\" ] || . \"$D/hook."+name+"\"\n"+
@@ -131,8 +134,8 @@ func TestLintRunsTheSameCommands(t *testing.T) {
 		s := newPartStubs(t)
 		s.hook(t, "check-versions.sh", `echo "key=${ANTHROPIC_API_KEY-unset}"`)
 		// A caller's environment neither keeps a secret in a part nor replaces the program that runs them.
-		res := s.makeWithEnv(t, []string{"ANTHROPIC_API_KEY=synthetic", "DRYDOCK_RUN_PARTS_PY=raise SystemExit(0)"},
-			"lint", "LINT_JOBS=1")
+		res := s.makeWithEnv(t, []string{"ANTHROPIC_API_KEY=synthetic", "DRYDOCK_RUN_PARTS_PY=raise SystemExit(0)",
+			"DRYDOCK_ECHO_EACH=exit 0"}, "lint", "LINT_JOBS=1")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, s.lintCommands(t), s.log(t))
 		assert.Contains(t, res.stdout, "key=unset")
@@ -193,6 +196,47 @@ func TestLintNamesEveryFailingPartAndFinishesTheOthers(t *testing.T) {
 	}
 }
 
+func TestLintFailsWhenAPartIsKilledByASignal(t *testing.T) {
+	t.Parallel()
+	s := newPartStubs(t)
+	// The parent of a stub is the shell of its part.
+	s.hook(t, "go", `[ "$1" != mod ] || kill -KILL $PPID`)
+	res := s.make(t, "lint")
+	require.NotEqual(t, 0, res.code, res.stdout)
+	assert.Contains(t, res.stdout, "== lint-go: FAILED (exit -9)\n")
+	assert.Contains(t, res.stderr, "make lint: failed: lint-go\n")
+}
+
+// F3: the output of a part names the command that failed, as make's own echo of a recipe line does.
+func TestLintPrintsEachCommandBeforeItRuns(t *testing.T) {
+	t.Parallel()
+	const format, initialize = "+ tofu fmt -check -recursive infra/kind\n", "+ tofu -chdir=infra/kind init"
+	for _, target := range []string{"lint", "lint-tofu"} {
+		t.Run(target+": the failed command is the last one printed", func(t *testing.T) {
+			t.Parallel()
+			s := newPartStubs(t)
+			s.fail(t, "tofu")
+			res := s.make(t, target)
+			require.NotEqual(t, 0, res.code)
+			assert.Contains(t, res.stdout, format+"out tofu fmt -check -recursive infra/kind\n")
+			assert.NotContains(t, res.stdout, initialize, "a command that did not run is not printed")
+		})
+	}
+	t.Run("a command is printed unexpanded", func(t *testing.T) {
+		t.Parallel()
+		res := newPartStubs(t).make(t, "lint-shell")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stdout, `+ shellcheck $(find hack profiles images -name "*.sh" | sort)`+"\n")
+	})
+	t.Run("the tofu and Python tests of make test-unit", func(t *testing.T) {
+		t.Parallel()
+		res := testStubs(t).makeWithEnv(t, []string{"CI=true"}, "test-unit")
+		require.Equal(t, 0, res.code, res.stdout+res.stderr)
+		assert.Contains(t, res.stdout, "+ hack/aws.sh test\nout aws.sh test\n")
+		assert.Contains(t, res.stdout, "+ /usr/bin/python3 -I -B -m unittest discover -s hack")
+	})
+}
+
 func TestLintPrintsEachPartWhole(t *testing.T) {
 	t.Parallel()
 	s := newPartStubs(t)
@@ -201,8 +245,9 @@ func TestLintPrintsEachPartWhole(t *testing.T) {
 	s.hook(t, "aws.sh", `: >"$D/aws.1"; waitfor go.1; echo aws-second`)
 	res := s.make(t, "lint")
 	require.Equal(t, 0, res.code, res.stdout+res.stderr)
-	assert.Contains(t, res.stdout, "== lint-go: ok\nout go mod tidy -diff\nout golangci-lint run\ngo-second\n")
-	assert.Contains(t, res.stdout, "== lint-cloud: ok\nout aws.sh lint\naws-second\n")
+	assert.Contains(t, res.stdout, "== lint-go: ok\n+ go mod tidy -diff\nout go mod tidy -diff\n"+
+		"+ golangci-lint run\nout golangci-lint run\ngo-second\n")
+	assert.Contains(t, res.stdout, "== lint-cloud: ok\n+ hack/aws.sh lint\nout aws.sh lint\naws-second\n")
 }
 
 func TestLintJobsBoundsThePartsThatRunAtOnce(t *testing.T) {
@@ -288,39 +333,65 @@ func TestLintChecksItsToolsBeforeAnyPart(t *testing.T) {
 	assert.Empty(t, s.log(t))
 }
 
-// signalled starts make TARGET, waits until every name has stayed, signals make alone or its process group (as
-// a terminal does), and checks that make fails and that no stayed process or child of one is left.
-func (s partStubs) signalled(t *testing.T, target string, env []string, sig syscall.Signal, group bool, stayed ...string) {
+// startedMake is a make that start began. Its output and err are read once done is closed.
+type startedMake struct {
+	cmd            *exec.Cmd
+	done           chan struct{}
+	err            error
+	stdout, stderr bytes.Buffer
+	tmp            string
+}
+
+// start starts make TARGET in a process group of its own with a TMPDIR of its own. A nil stdout is kept in
+// memory. The cleanup stops make and kills every process that a stub recorded.
+func (s partStubs) start(t *testing.T, target string, env []string, stdout *os.File) *startedMake {
 	t.Helper()
-	tmp := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "make", target) //nolint:gosec // fixed tool
-	cmd.Dir = s.root
-	cmd.Env = s.env(append(env, "TMPDIR="+tmp)...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = 5 * time.Second
-	require.NoError(t, cmd.Start())
-	done := make(chan struct{})
-	var waitErr error
+	m := &startedMake{done: make(chan struct{}), tmp: t.TempDir()}
+	m.cmd = exec.CommandContext(t.Context(), "make", target) //nolint:gosec // fixed tool
+	m.cmd.Dir = s.root
+	m.cmd.Env = s.env(append(env, "TMPDIR="+m.tmp)...)
+	m.cmd.Stdout, m.cmd.Stderr = &m.stdout, &m.stderr
+	if stdout != nil {
+		m.cmd.Stdout = stdout
+	}
+	m.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	m.cmd.WaitDelay = 5 * time.Second
+	require.NoError(t, m.cmd.Start())
 	go func() {
-		defer close(done)
-		waitErr = cmd.Wait()
+		defer close(m.done)
+		m.err = m.cmd.Wait()
 	}()
-	var pids []int
 	t.Cleanup(func() {
 		// A test that gave up early still has make stop its parts, which have process groups of their own.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		_ = syscall.Kill(-m.cmd.Process.Pid, syscall.SIGTERM)
 		select {
-		case <-done:
+		case <-m.done:
 		case <-time.After(time.Minute):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = syscall.Kill(-m.cmd.Process.Pid, syscall.SIGKILL)
 		}
-		for _, pid := range pids {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
+		s.killRecorded()
 	})
-	for _, name := range stayed {
+	return m
+}
+
+// killRecorded kills what is left of the processes that stubs recorded in ctl.
+func (s partStubs) killRecorded() {
+	for _, pattern := range []string{"*.pid", "*.child"} {
+		files, _ := filepath.Glob(filepath.Join(s.ctl, pattern))
+		for _, file := range files {
+			data, err := os.ReadFile(file) //nolint:gosec // test temp path
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && convErr == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	}
+}
+
+// stayed waits until every name has stayed and returns its process and that process's child.
+func (s partStubs) stayed(t *testing.T, names ...string) []int {
+	t.Helper()
+	var pids []int
+	for _, name := range names {
 		require.Eventually(t, exists(filepath.Join(s.ctl, name+".pid")), firstRun, 10*time.Millisecond, "%s starts", name)
 		for _, file := range []string{name + ".pid", name + ".child"} {
 			data, err := os.ReadFile(filepath.Join(s.ctl, file)) //nolint:gosec // test temp path
@@ -330,24 +401,46 @@ func (s partStubs) signalled(t *testing.T, target string, env []string, sig sysc
 			pids = append(pids, pid)
 		}
 	}
-	to := cmd.Process.Pid
+	return pids
+}
+
+// gone checks that none of pids is left.
+func gone(t *testing.T, pids []int) {
+	t.Helper()
+	for _, pid := range pids {
+		assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 10*time.Millisecond,
+			"%d is left", pid)
+	}
+}
+
+// failsAndLeavesNothing checks that make exits with a failure and leaves no process of pids and no temporary file.
+func (m *startedMake) failsAndLeavesNothing(t *testing.T, pids []int) {
+	t.Helper()
+	select {
+	case <-m.done:
+		require.Error(t, m.err, "make fails: %s%s", m.stdout.String(), m.stderr.String())
+	case <-time.After(time.Minute):
+		t.Fatalf("%v did not exit", m.cmd.Args)
+	}
+	gone(t, pids)
+	left, err := os.ReadDir(m.tmp)
+	require.NoError(t, err)
+	assert.Empty(t, left, "no temporary file is left")
+}
+
+// signalled starts make TARGET, waits until every name has stayed, signals make alone or its process group (as
+// a terminal does), and checks that make fails and that no stayed process or child of one is left.
+func (s partStubs) signalled(t *testing.T, target string, env []string, sig syscall.Signal, group bool, stayed ...string) *startedMake {
+	t.Helper()
+	m := s.start(t, target, env, nil)
+	pids := s.stayed(t, stayed...)
+	to := m.cmd.Process.Pid
 	if group {
 		to = -to
 	}
 	require.NoError(t, syscall.Kill(to, sig))
-	select {
-	case <-done:
-		require.Error(t, waitErr, "make fails: %s", out.String())
-	case <-time.After(time.Minute):
-		t.Fatalf("make %s did not exit after %s", target, sig)
-	}
-	for _, pid := range pids {
-		assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 10*time.Millisecond,
-			"%d is left after %s: %s", pid, sig, out.String())
-	}
-	left, err := os.ReadDir(tmp)
-	require.NoError(t, err)
-	assert.Empty(t, left, "no temporary file is left")
+	m.failsAndLeavesNothing(t, pids)
+	return m
 }
 
 var signalCases = []struct {
@@ -359,6 +452,130 @@ var signalCases = []struct {
 	{"TERM to the group", syscall.SIGTERM, true},
 	{"INT to the group", syscall.SIGINT, true},
 	{"HUP to the group", syscall.SIGHUP, true},
+	{"QUIT to the group", syscall.SIGQUIT, true},
+}
+
+// The parts write to files, so the first part that ends is the first write to the broken stdout.
+func TestLintStopsItsPartsWhenStdoutIsBroken(t *testing.T) {
+	t.Parallel()
+	tools := []string{"golangci-lint", "shellcheck", "tflint"}
+	for _, tc := range []struct {
+		name   string
+		signal bool
+	}{
+		{"a part ends and cannot be printed", false},
+		{"TERM, after which nothing can be printed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newPartStubs(t)
+			for _, tool := range tools {
+				s.hook(t, tool, "stay "+tool)
+			}
+			if tc.signal {
+				s.hook(t, "check-versions.sh", "stay check-versions.sh")
+			} else {
+				var waits []string
+				for _, tool := range tools {
+					waits = append(waits, "waitfor "+tool+".pid")
+				}
+				s.hook(t, "check-versions.sh", strings.Join(waits, "; "))
+			}
+			read, write, err := os.Pipe()
+			require.NoError(t, err)
+			require.NoError(t, read.Close())
+			m := s.start(t, "lint", nil, write)
+			require.NoError(t, write.Close())
+			pids := s.stayed(t, tools...)
+			if tc.signal {
+				pids = append(pids, s.stayed(t, "check-versions.sh")...)
+				require.NoError(t, syscall.Kill(m.cmd.Process.Pid, syscall.SIGTERM))
+			}
+			m.failsAndLeavesNothing(t, pids)
+			assert.Contains(t, m.stderr.String(), "BrokenPipeError")
+		})
+	}
+}
+
+func TestLintRefusesAClosedStdout(t *testing.T) {
+	t.Parallel()
+	s := newPartStubs(t)
+	makePath, err := exec.LookPath("make")
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `exec "$0" lint >&-`, makePath) //nolint:gosec // fixed command
+	cmd.Dir = s.root
+	cmd.Env = s.env()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	require.Error(t, cmd.Run())
+	assert.Contains(t, stderr.String(), "make lint: standard output is closed")
+	assert.Empty(t, s.log(t), "no part ran")
+}
+
+// A Popen that raises, as one that cannot fork does, ends the program while another part runs.
+func TestLintStopsItsPartsWhenOneCannotStart(t *testing.T) {
+	t.Parallel()
+	s := newPartStubs(t)
+	_, program, found := strings.Cut(readRepoFile(t, "Makefile"), "\ndefine RUN_PARTS_PY\n")
+	require.True(t, found)
+	program, _, found = strings.Cut(program, "\nendef\n")
+	require.True(t, found)
+	t.Cleanup(s.killRecorded)
+	// "ends" leaves room for the part that cannot start, once "stays" has recorded its processes.
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/python3", "-I", "-B", "-c", program, "run", "2", "/bin/bash", //nolint:gosec // the repo's own program
+		"stays", "sleep "+strconv.Itoa(int(stayFor.Seconds()))+" & echo $! >stays.child; echo $$ >stays.tmp; mv stays.tmp stays.pid; wait",
+		"ends", "while [ ! -e stays.pid ]; do sleep 0.05; done",
+		"--", "missing", filepath.Join(s.ctl, "missing"))
+	cmd.Dir = s.ctl
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "DRYDOCK_ECHO_EACH=:"}
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, string(out))
+	assert.Contains(t, string(out), "FileNotFoundError")
+	gone(t, s.stayed(t, "stays"))
+}
+
+// A part that ignores TERM is killed once the grace is over. The fixture's copy of the Makefile gets a short grace:
+// the Makefile has no variable or environment setting that could shorten a real run's.
+func TestLintKillsAPartThatIgnoresTERM(t *testing.T) {
+	t.Parallel()
+	s := newPartStubs(t)
+	makefile := filepath.Join(s.root, "Makefile")
+	data, err := os.ReadFile(makefile) //nolint:gosec // test temp path
+	require.NoError(t, err)
+	const grace = "deadline = time.monotonic() + 30\n"
+	require.Contains(t, string(data), grace)
+	writeFile(t, makefile, strings.Replace(string(data), grace, "deadline = time.monotonic() + 1\n", 1), 0o600)
+	s.hook(t, "golangci-lint", `trap "" TERM; stay golangci-lint`)
+	s.signalled(t, "lint", nil, syscall.SIGTERM, false, "golangci-lint")
+}
+
+// F2: a stopped run shows what its parts had written and names those it stopped.
+func TestStopPrintsWhatThePartsWrote(t *testing.T) {
+	t.Parallel()
+	t.Run("make lint: the parts it stops", func(t *testing.T) {
+		t.Parallel()
+		s := newPartStubs(t)
+		s.hook(t, "golangci-lint", "stay golangci-lint")
+		s.hook(t, "shellcheck", "stay shellcheck")
+		m := s.signalled(t, "lint", []string{"LINT_JOBS=7"}, syscall.SIGTERM, false, "golangci-lint", "shellcheck")
+		out := m.stdout.String()
+		assert.Contains(t, out, "== lint-go: stopped\n+ go mod tidy -diff\nout go mod tidy -diff\n+ golangci-lint run\nout golangci-lint run\n")
+		assert.Contains(t, out, "== lint-shell: stopped\n+ shellcheck ")
+		_, named, found := strings.Cut(m.stderr.String(), "make lint: stopped while running: ")
+		require.True(t, found, m.stderr.String())
+		named, _, _ = strings.Cut(named, "\n")
+		assert.Subset(t, strings.Fields(named), []string{"lint-go", "lint-shell"})
+	})
+	t.Run("make test-unit: a finished part whose output was held", func(t *testing.T) {
+		t.Parallel()
+		s := testStubs(t)
+		s.hook(t, "aws.sh", `echo $PPID >"$D/shell.tmp"; mv "$D/shell.tmp" "$D/shell"`)
+		// The race run stays once the shell of the other part is gone, which is when the runner has reaped it.
+		s.hook(t, "race", `waitfor shell; while kill -0 "$(cat "$D/shell")" 2>/dev/null; do sleep 0.05; done; stay race`)
+		m := s.signalled(t, "test-unit", []string{"CI=true"}, syscall.SIGTERM, false, "race")
+		assert.Contains(t, m.stdout.String(), "== non-go-tests: ok\n+ hack/aws.sh test\nout aws.sh test\n")
+		assert.Contains(t, m.stderr.String(), "make test-unit: stopped while running: go-tests\n")
+	})
 }
 
 func TestLintStopsItsPartsOnASignal(t *testing.T) {

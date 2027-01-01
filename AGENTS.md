@@ -144,7 +144,8 @@ make e2e
 make down
 ```
 
-The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip` and `openssl`). `make lint` checks that
+The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip`, `openssl` and, for `make lint` and
+`make test`, the system's `/usr/bin/python3`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and
