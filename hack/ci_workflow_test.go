@@ -104,6 +104,7 @@ const (
 	latestPinsStepName   = "Latest upstream pins"
 	vulncheckStepName    = "Go vulnerability check"
 	publishedScanName    = "Scan the published images"
+	builtScanStepName    = "Scan the image that main builds"
 	platformScanStepName = "Scan the platform images"
 )
 
@@ -327,7 +328,7 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 	for command, want := range map[string]string{
 		"make lint": "static", "make build": "static", "make image": "static", "make drift": "static",
 		"make check-latest-pins": "static", "make vulncheck": "static", ciUnitTests: "unit", ciHackTests: "hack",
-		"make scan-published": "image-scan", "make scan-platform": "image-scan",
+		"make scan-published": "image-scan", "make scan-built": "image-scan", "make scan-platform": "image-scan",
 	} {
 		var jobs []string
 		for id, job := range wf.Jobs {
@@ -1550,9 +1551,9 @@ func TestCIWorkflowNightlyReportResultOfFourJobs(t *testing.T) {
 	}
 }
 
-// TestCIWorkflowImageScanJob: the published and the platform images are scanned by the nightly alone, in a job
-// of its own that no other job waits for. The platform scan reports even when the published scan failed, and
-// neither failure is swallowed.
+// TestCIWorkflowImageScanJob: the published images, the snapshot store that main builds and the platform images
+// are scanned by the nightly alone, in a job of its own that no other job waits for. The later scans run even when
+// an earlier one failed, and no failure is swallowed.
 func TestCIWorkflowImageScanJob(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
@@ -1560,16 +1561,16 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 	require.True(t, ok, "image-scan job must exist")
 
 	assert.Equal(t, "github.event_name == 'schedule'", job.If, "only the nightly scans")
-	assert.InDelta(t, 75, job.TimeoutMins, 0)
+	assert.InDelta(t, 95, job.TimeoutMins, 0)
 	jobLimit, ok := job.TimeoutMins.(float64)
 	require.True(t, ok, "the job needs a number as its limit")
 	var scanLimits float64
-	for _, name := range []string{publishedScanName, platformScanStepName} {
+	for _, name := range []string{publishedScanName, builtScanStepName, platformScanStepName} {
 		limit, ok := findStepByName(t, job, name).TimeoutMins.(float64)
 		require.True(t, ok, "step %q needs a timeout of its own", name)
 		scanLimits += limit
 	}
-	assert.Greater(t, jobLimit, scanLimits, "both scans can run to their limits, with time left for setup")
+	assert.Greater(t, jobLimit, scanLimits, "every scan can run to its limit, with time left for setup")
 	assert.Nil(t, job.Needs, "it runs beside the other jobs")
 	assert.Nil(t, job.Permissions, "it inherits the read-only default")
 	assert.Nil(t, job.ContinueOnError)
@@ -1579,12 +1580,12 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 			assert.NotContains(t, needs, "image-scan", "job %s must not wait for the scan", id)
 		}
 	}
-	assert.Equal(t, []string{"make tools", "make scan-published", "make scan-platform"}, ciRunLines(job))
+	assert.Equal(t, []string{"make tools", "make scan-published", "make scan-built", "make scan-platform"}, ciRunLines(job))
 	assert.Equal(t, false, findStepByName(t, job, "Check out").With["persist-credentials"])
 	at := map[string]int{}
 	for i, s := range job.Steps {
 		at[s.Name] = i
-		if s.Name != platformScanStepName {
+		if s.Name != builtScanStepName && s.Name != platformScanStepName {
 			assert.Empty(t, s.If, "step %q", s.Name)
 		}
 		assert.Nil(t, s.ContinueOnError, "step %q: the job ends red when a step fails", s.Name)
@@ -1595,6 +1596,7 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 		limit                float64
 	}{
 		{step: publishedScanName, run: "make scan-published", limit: 25},
+		{step: builtScanStepName, run: "make scan-built", condition: "${{ !cancelled() }}", limit: 20},
 		{step: platformScanStepName, run: "make scan-platform", condition: "${{ !cancelled() }}", limit: 40},
 	} {
 		t.Run(tc.step, func(t *testing.T) {
@@ -1608,7 +1610,8 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 		})
 	}
 	require.Contains(t, at, publishedScanName)
-	assert.Equal(t, at[publishedScanName]+1, at[platformScanStepName], "the platform scan comes after the published one")
+	assert.Equal(t, at[publishedScanName]+1, at[builtScanStepName], "the built image is scanned after the published ones")
+	assert.Equal(t, at[builtScanStepName]+1, at[platformScanStepName], "the platform scan comes last")
 }
 
 // TestCIWorkflowNightlyReportKeepsItsStrictMode proves the harness notices a script that loses `set -e` or

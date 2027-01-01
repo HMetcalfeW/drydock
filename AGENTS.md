@@ -91,8 +91,8 @@ make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks
 make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
-make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not; `make image` then builds the snapshot store image for both and checks that it holds only its listed files and package records and that git works in it (hack/check-snapshot-image.sh)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image; images/snapshot-store takes git from its golang-adk image and ends in `FROM scratch` (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
@@ -101,12 +101,16 @@ leaves the issue alone), job `nightly-report` opens or updates one issue titled 
 the next green nightly comments on it and closes it. The nightly also scans the published images (job `image-scan`,
 `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
 `install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
-into the same issue. The same job then runs `make scan-platform` (`hack/image-scan.sh --platform`), also when the
-published scan failed, over the upstream images of the platform: the image lines of `install/oci-digests.txt`, the
-agentgateway, metrics-server, registry and PostgreSQL pins of `install/versions.env`, and the images that the
-charts of the install pin by digest. Those charts are `kagent`, `substrate`, `substrate-atelet` and
-`substrate-podcert`, the ones `hack/install-kagent.sh` installs and checks. Today `kagent` pins its harness images
-(claude-harness, codex-harness and golang-adk) and `substrate` its own agentgateway build, RustFS and the AWS CLI.
+into the same issue. The same job then runs `make scan-built` (`hack/image-scan.sh --built`), which builds the
+snapshot store image as `main` has it, for both platforms, and fails by the same rules, with the acceptances of
+`snapshot-store`: the published scan tells what people run now, this one whether a release would fix it. Then it
+runs `make scan-platform` (`hack/image-scan.sh --platform`). Each of the two runs also when a scan before it
+failed. `make scan-platform` covers the upstream images of the platform: the image lines of
+`install/oci-digests.txt`, the agentgateway, metrics-server, registry and PostgreSQL pins of
+`install/versions.env`, and the images that the charts of the install pin by digest. Those charts are `kagent`,
+`substrate`, `substrate-atelet` and `substrate-podcert`, the ones `hack/install-kagent.sh` installs and checks. Today
+`kagent` pins its harness images (claude-harness, codex-harness and golang-adk) and `substrate` its own agentgateway
+build, RustFS and the AWS CLI.
 The pinned `helm` renders each chart by its digest of `install/oci-digests.txt` with
 `install/kagent-export/values/<chart>.yaml`. A line that holds `@sha256:` must be
 `key: repository[:tag]@sha256:<64 lowercase hex>`, quoted or not, and its image is added whatever the key is. An
@@ -492,9 +496,11 @@ To bump:
    the checks of a private repository's token
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
    such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
-   (`make drift` checks it). `make lint` checks its Go builder tag against `GO_VERSION`, as in every Dockerfile
-   that builds with golang. `POSTGRES_IMAGE` replaces the PostgreSQL image that the CLI has built in, and no gate
-   compares the two: check that the new CLI still uses the same PostgreSQL major, and move the pin if it does not.
+   (`make drift` checks it). The store's image copies git and its libraries from that image, so a new path or
+   library there fails its build or `make image`. `make lint` checks its Go builder tag against `GO_VERSION`, as in
+   every Dockerfile that builds with golang. `POSTGRES_IMAGE` replaces the PostgreSQL image that the CLI has built
+   in, and no gate compares the two: check that the new CLI still uses the same PostgreSQL major, and move the pin if
+   it does not.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
@@ -568,7 +574,9 @@ secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
 `hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`,
-`hack/eks-setup.sh`, `hack/eks-scan.sh`, and `hack/aws.sh`), and also `hack/build-image.sh`, which handles no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/eks-setup.sh`, `hack/eks-scan.sh`, and `hack/aws.sh`), and also `hack/build-image.sh` and
+`hack/check-snapshot-image.sh`, which handle no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported
+functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names

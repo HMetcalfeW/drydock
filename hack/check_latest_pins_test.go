@@ -621,6 +621,7 @@ func TestNightlyCheckRecipes(t *testing.T) {
 		{"check-latest-pins", "\thack/check-latest-pins.sh"},
 		{"vulncheck", "\tgo tool govulncheck ./..."},
 		{"scan-published", "\thack/image-scan.sh --published"},
+		{"scan-built", "\thack/image-scan.sh --built"},
 		{"scan-platform", "\thack/image-scan.sh --platform"},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
