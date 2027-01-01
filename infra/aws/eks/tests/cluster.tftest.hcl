@@ -112,7 +112,7 @@ run "the_cluster_role" {
 
 run "another_name_version_and_retention" {
   variables {
-    cluster_name         = "drydock-test"
+    cluster_name         = "other-eks"
     kubernetes_version   = "1.38"
     log_retention_days   = 30
     cluster_log_types    = []
@@ -120,12 +120,12 @@ run "another_name_version_and_retention" {
   }
 
   assert {
-    condition     = aws_eks_cluster.main.name == "drydock-test" && aws_eks_cluster.main.version == "1.38" && aws_iam_role.cluster.name == "drydock-test-cluster"
+    condition     = aws_eks_cluster.main.name == "other-eks" && aws_eks_cluster.main.version == "1.38" && aws_iam_role.cluster.name == "other-eks-cluster"
     error_message = "names and version follow the inputs"
   }
 
   assert {
-    condition     = aws_cloudwatch_log_group.cluster.name == "/aws/eks/drydock-test/cluster" && aws_cloudwatch_log_group.cluster.retention_in_days == 30
+    condition     = aws_cloudwatch_log_group.cluster.name == "/aws/eks/other-eks/cluster" && aws_cloudwatch_log_group.cluster.retention_in_days == 30
     error_message = "the log group follows the cluster name and the retention"
   }
 
