@@ -30,7 +30,7 @@ variable "cluster_name" {
 
   validation {
     condition     = var.cluster_name != "drydock" && !startswith(var.cluster_name, "drydock-")
-    error_message = "cluster_name must not be drydock or start with drydock-: its roles would be named drydock-*, which the Bedrock provisioner policy covers (docs/aws-bootstrap.md)."
+    error_message = "cluster_name must not be drydock or start with drydock-: its roles would be named drydock-*, which the Bedrock provisioner policy covers; see docs/eks.md."
   }
 }
 
