@@ -846,7 +846,7 @@ func TestOrchestrationKindStartDeadline(t *testing.T) {
 	for _, shard := range ciShards(t, loadCIWorkflow(t)) {
 		var want []string
 		if shard == "sweep" {
-			want = []string{"  runStartMinutes: 3"}
+			want = []string{"  runStartMinutes: 2"}
 		}
 		t.Run(shard, func(t *testing.T) {
 			t.Parallel()
