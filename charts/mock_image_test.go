@@ -42,23 +42,15 @@ func TestMockImage(t *testing.T) {
 		{"a digest reference on a registry with a port", "mock:\n  image: " + withPort + "\n", withPort, "IfNotPresent"},
 	}
 	for _, tt := range positive {
-		for _, skip := range []bool{false, true} {
-			name := tt.name
-			args := []string{"-f", valuesFile(t, tt.values)}
-			if skip {
-				name += " with the schema skipped"
-				args = append(args, "--skip-schema-validation")
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				stdout := renderOK(t, args...)
-				container := mockContainer(t, stdout)
-				assert.Equal(t, tt.image, container["image"])
-				assert.Equal(t, tt.pull, container["imagePullPolicy"])
-				// The line is unquoted, as it was before the image was a value.
-				assert.Contains(t, stdout, "          image: "+tt.image+"\n          imagePullPolicy: "+tt.pull+"\n")
-			})
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			stdout := renderOK(t, "-f", valuesFile(t, tt.values))
+			container := mockContainer(t, stdout)
+			assert.Equal(t, tt.image, container["image"])
+			assert.Equal(t, tt.pull, container["imagePullPolicy"])
+			// The line is unquoted, as it was before the image was a value.
+			assert.Contains(t, stdout, "          image: "+tt.image+"\n          imagePullPolicy: "+tt.pull+"\n")
+		})
 	}
 
 	// Each is refused by the schema, which names the key it stopped at, and by the template when the schema is

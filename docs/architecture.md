@@ -403,9 +403,9 @@ force-deletes the worker pod.
 about 60 seconds (`requestParking.budget` in its config), and the session runs as soon as another one ends.
 After that it refuses the request, and the refused input never reaches the model. A caller reconciles and
 retries only as [Orchestrator](orchestrator.md) describes ("A full worker pool").
-`TestWorkerPoolIsSized` and `TestWorkerIsSized` check that the worker pool and the running worker carry
-these values. `TestWorkerPoolIsSized` also checks that the pool has one worker. `TestParallelRunsOverlap`
-starts three runs at once and checks that they overlap. No test fills the pool.
+`TestWorkerIsSized` checks that the committed kagent values carry these numbers.
+`TestWorkerPoolIsSized` checks that the running worker does and that the pool has one worker.
+`TestParallelRunsOverlap` starts three runs at once and checks that they overlap. No test fills the pool.
 
 ## Controller authentication
 

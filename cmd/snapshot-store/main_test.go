@@ -483,11 +483,5 @@ func TestImage(t *testing.T) {
 	assert.Contains(t, runtime, "\nUSER 65532:65532\n")
 	assert.Contains(t, runtime, "\nENTRYPOINT [\"/snapshot-store\"]\n")
 	assert.NotContains(t, runtime, "\nRUN ", "nothing is installed")
-	versions, err := os.ReadFile("../../install/versions.env")
-	require.NoError(t, err)
-	for line := range strings.Lines(string(versions)) {
-		if version, ok := strings.CutPrefix(strings.TrimSpace(line), "GO_VERSION="); ok {
-			assert.Contains(t, file, "golang:"+version+"@sha256:")
-		}
-	}
+	assert.Regexp(t, `(?m)^FROM .*\bgolang:[^@\s]+@sha256:`, file, "the builder is pinned by digest")
 }

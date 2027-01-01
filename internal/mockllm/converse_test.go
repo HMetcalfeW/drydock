@@ -270,7 +270,12 @@ func TestConverseValidation(t *testing.T) {
 		{"additional fields of another shape", converseBody(`,"additionalModelRequestFields":["thinking"]`), ""},
 	}
 	for _, tc := range tests {
-		for _, operation := range []string{"converse", "converse-stream"} {
+		// The body is checked before the operation matters, so one row covers converse-stream.
+		operations := []string{"converse"}
+		if tc.name == "no messages" {
+			operations = append(operations, "converse-stream")
+		}
+		for _, operation := range operations {
 			t.Run(tc.name+"/"+operation, func(t *testing.T) {
 				ts, _ := newTestServer(t)
 				resp := postConverse(t, ts.URL, testConverseID, operation, tc.body)

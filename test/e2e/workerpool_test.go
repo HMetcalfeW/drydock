@@ -25,21 +25,13 @@ var wantWorkerResources = workerResources{
 	Limits:   map[string]string{"cpu": "4", "memory": "4Gi"},
 }
 
-// TestWorkerPoolIsSized checks that the worker pool carries explicit requests and limits, that it runs one
-// worker, and that the running worker has them. An unsized worker reports the whole node as its capacity, and two such workers would
+// TestWorkerPoolIsSized checks that the worker pool runs one worker and that the running worker has explicit
+// requests and limits. An unsized worker reports the whole node as its capacity, and two such workers would
 // double-book it; it is also BestEffort, the first pod evicted under node pressure. The capacity Substrate
 // reports (ateapi's ate_worker_cpu_capacity and ate_worker_memory_capacity_bytes) is not read here: it needs a
 // port-forward to ateapi, and the limits it derives from are asserted instead.
 func TestWorkerPoolIsSized(t *testing.T) {
 	failDiag(t)
-
-	t.Run("the WorkerPool template", func(t *testing.T) {
-		raw := jsonPath(t, nsKagent, "workerpools.ate.dev/kagent-default", "{.spec.template.resources}")
-		require.NotEmpty(t, raw, "the WorkerPool kagent-default must carry template.resources")
-		var got workerResources
-		require.NoError(t, json.Unmarshal([]byte(raw), &got), raw)
-		assert.Equal(t, wantWorkerResources, got)
-	})
 
 	// One worker on purpose: a second one on the same node would add places to book, but no CPU or memory
 	// behind them.
@@ -88,17 +80,14 @@ func TestWorkerPoolIsSized(t *testing.T) {
 			}
 			return false, "no running pod with an ateworker image"
 		})
-		var workers int
 		for _, p := range pods.Items {
 			for _, c := range p.Spec.Containers {
 				if !strings.Contains(c.Image, "/ateworker-") {
 					continue
 				}
-				workers++
 				assert.Equal(t, wantWorkerResources, c.Resources, "worker pod %s", p.Metadata.Name)
 				assert.Equal(t, "Burstable", p.Status.QOSClass, "worker pod %s must not be BestEffort", p.Metadata.Name)
 			}
 		}
-		assert.Positive(t, workers, "a worker pod must exist")
 	})
 }

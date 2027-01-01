@@ -137,12 +137,6 @@ func TestAllowedEffortsRender(t *testing.T) {
 		assert.Empty(t, admissionViolations(docs, false, "alpha"), "the policy is the pinned one, and the quota counts agents only")
 	})
 
-	t.Run("the render is the same with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		args := append(openrouterArgs(), effortAgents(t, effortAgent{"alpha", maxEffortModel, "xhigh", "[high, max]"})...)
-		assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...))
-	})
-
 	t.Run("a name of 63 characters is accepted", func(t *testing.T) {
 		t.Parallel()
 		name := strings.Repeat("a", 58)

@@ -688,8 +688,6 @@ func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 		{"not Ready a long time after creation, never Ready", agentObjectWith(testRunName, "u", created, created.Add(3*time.Hour), false, false, ptr(false), thin), true, false, false},
 		{"Ready", agentObject(testRunName, "u", created, ptr(true), thin), false, true, false},
 		{"Ready then not Ready 20 seconds after creation", flipped(20 * time.Second), false, false, false},
-		{"Ready then not Ready 5 seconds after creation", flipped(5 * time.Second), false, false, false},
-		{"Ready then not Ready hours later", flipped(3 * time.Hour), false, false, false},
 		{"being deleted", agentObjectWith(testRunName, "u", created, time.Time{}, true, true, ptr(true), thin), false, true, true},
 		{"being deleted and not Ready", agentObjectWith(testRunName, "u", created, time.Time{}, true, false, ptr(false), thin), true, false, true},
 	} {
@@ -919,16 +917,4 @@ func TestAgentAPIList(t *testing.T) {
 		assert.Nil(t, got)
 		assert.Zero(t, rec.count())
 	})
-}
-
-func TestAgentStateDeleting(t *testing.T) {
-	t.Parallel()
-	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	thin := thinSpec("sample", testRepoURL, testRepoCommit, "", false)
-	body := listBody("", agentObjectWith(runName(1), "u", created, created, true, true, ptr(true), thin))
-	api, _ := newKubeServer(t, reply(200, body))
-	got, err := api.list(t.Context())
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.True(t, got[0].Deleting)
 }

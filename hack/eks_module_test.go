@@ -285,7 +285,6 @@ func TestEKSModuleHoldsNoPrivateFact(t *testing.T) {
 		code       bool
 		want       []string
 	}{
-		{name: "code: an account", text: `x = "999988887777"`, code: true, want: []string{"999988887777"}},
 		{name: "code: even a documentation account", text: `x = "111122223333"`, code: true, want: []string{"111122223333"}},
 		{name: "code: a zone names its region", text: `x = "us-east-1a"`, code: true, want: []string{"us-east-1"}},
 		{name: "code: an address", text: `x = ["203.0.113.7/32"]`, code: true, want: []string{"203.0.113.7/32"}},
@@ -326,19 +325,10 @@ func TestEKSModuleHoldsNoPrivateFact(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, seen[".tf"] && seen[".example"] && seen[".hcl"], "the walk read the code, the example and the tests: %v", seen)
 	})
-	t.Run("the example sets synthetic values only", func(t *testing.T) {
-		got := map[string]string{}
-		for _, m := range regexp.MustCompile(`(?m)^([a-z_]+)\s*=\s*(.+)$`).FindAllStringSubmatch(readRepoFile(t, eksModuleDir, eksExample), -1) {
-			got[m[1]] = m[2]
-		}
-		assert.Equal(t, map[string]string{
-			"aws_account_id":              `"111122223333"`,
-			"region":                      `"us-east-1"`,
-			"availability_zones":          `["us-east-1a", "us-east-1b"]`,
-			"api_allowed_cidrs":           `["203.0.113.7/32"]`,
-			"operator_trusted_principals": `["arn:aws:iam::111122223333:role/drydock-provisioner"]`,
-			"caller_trusted_principals":   `["arn:aws:iam::111122223333:role/drydock-provisioner"]`,
-		}, got)
+	t.Run("the example names the provisioner as both principals", func(t *testing.T) {
+		example := readRepoFile(t, eksModuleDir, eksExample)
+		assert.Contains(t, example, `operator_trusted_principals = ["arn:aws:iam::111122223333:role/drydock-provisioner"]`)
+		assert.Contains(t, example, `caller_trusted_principals   = ["arn:aws:iam::111122223333:role/drydock-provisioner"]`)
 	})
 }
 

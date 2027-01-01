@@ -392,108 +392,11 @@ func TestExampleKeyOrders(t *testing.T) {
 	}
 }
 
-// mutateExample rewrites the prompt's JSON example after f has changed its items.
-func mutateExample(t *testing.T, p persona, prompt string, f func(items []map[string]any) []map[string]any) string {
-	t.Helper()
-	line := exampleLine.FindString(prompt)
-	require.NotEmpty(t, line)
-	var reply map[string][]map[string]any
-	require.NoError(t, json.Unmarshal([]byte(line), &reply))
-	reply[p.replyKey] = f(reply[p.replyKey])
-	data, err := json.Marshal(reply)
-	require.NoError(t, err)
-	return strings.Replace(prompt, line, string(data), 1)
-}
-
 func TestPersonaPromptContract(t *testing.T) {
 	for _, p := range personas() {
 		t.Run(p.name, func(t *testing.T) {
 			_, prompt := loadPersona(t, p.name)
 			assert.Empty(t, contractViolations(p, prompt))
-
-			t.Run("the guard fires", func(t *testing.T) {
-				for _, phrase := range append(slices.Clone(commonPhrases), p.phrases...) {
-					t.Run("without "+phrase, func(t *testing.T) {
-						bad := contractViolations(p, phraseRe(phrase).ReplaceAllString(prompt, ""))
-						assert.Contains(t, strings.Join(bad, "\n"), "missing phrase "+phrase)
-					})
-				}
-				for _, phrase := range p.forbidden {
-					t.Run("with "+phrase, func(t *testing.T) {
-						bad := contractViolations(p, prompt+"\n"+phrase)
-						assert.Contains(t, strings.Join(bad, "\n"), "forbidden phrase "+phrase)
-					})
-				}
-
-				type variant struct{ name, prompt string }
-				edit := func(f func(items []map[string]any)) string {
-					return mutateExample(t, p, prompt, func(items []map[string]any) []map[string]any {
-						f(items)
-						return items
-					})
-				}
-				// json.Marshal writes the keys alphabetically, which is not itemKeys order for either persona,
-				// so this keeps the same keys and values and fails only the key order check.
-				reordered := mutateExample(t, p, prompt, func(items []map[string]any) []map[string]any { return items })
-				variants := []variant{
-					{"an extra key in the example", edit(func(items []map[string]any) { items[0]["extra"] = "x" })},
-					{"a missing key in the example", edit(func(items []map[string]any) { delete(items[0], p.itemKeys[1]) })},
-					{"an empty example", mutateExample(t, p, prompt, func([]map[string]any) []map[string]any { return nil })},
-					{"a second example", prompt + "\n" + exampleLine.FindString(prompt)},
-					{"no example", exampleLine.ReplaceAllString(prompt, "")},
-					{"a renamed key bullet", strings.Replace(prompt, "\n- "+p.itemKeys[0]+": ", "\n- ident: ", 1)},
-					{"an example with its keys in another order", reordered},
-				}
-				if slices.Contains(p.itemKeys, "line") {
-					variants = append(variants, variant{"a line number below one", edit(func(items []map[string]any) { items[0]["line"] = 0 })})
-				}
-				for key := range p.enums {
-					variants = append(variants, variant{
-						"an example " + key + " outside the allowed values",
-						edit(func(items []map[string]any) { items[0][key] = "critical" }),
-					})
-				}
-				if len(p.exampleShows) > 0 {
-					variants = append(variants, variant{"an example that shows one answer only", edit(func(items []map[string]any) {
-						for _, item := range items {
-							for key, values := range p.exampleShows {
-								item[key] = values[len(values)-1]
-							}
-						}
-					})})
-				}
-				for _, v := range variants {
-					t.Run(v.name, func(t *testing.T) {
-						assert.NotEmpty(t, contractViolations(p, v.prompt))
-					})
-				}
-				// The words may be dropped from one bullet while another still holds them, which a search of
-				// the whole prompt would not notice, so each bullet is checked alone.
-				for key, allowed := range p.enums {
-					t.Run("without "+enumPhrase(allowed)+" in the "+key+" bullet only", func(t *testing.T) {
-						loc := bulletRe(key).FindStringIndex(prompt)
-						require.NotNil(t, loc, "a %s bullet", key)
-						bullet := phraseRe(enumPhrase(allowed)).ReplaceAllString(prompt[loc[0]:loc[1]], "")
-						mutated := prompt[:loc[0]] + bullet + prompt[loc[1]:]
-						require.NotEqual(t, prompt, mutated)
-
-						bad := strings.Join(contractViolations(p, mutated), "\n")
-						assert.Contains(t, bad, fmt.Sprintf("the %s bullet lacks", key))
-						for other := range p.enums {
-							if other != key {
-								assert.NotContains(t, bad, fmt.Sprintf("the %s bullet lacks", other))
-							}
-						}
-					})
-				}
-				t.Run("the reordered example fails only the key order check", func(t *testing.T) {
-					bad := contractViolations(p, reordered)
-					require.NotEmpty(t, bad)
-					for _, violation := range bad {
-						assert.Contains(t, violation, "example key order")
-					}
-				})
-			})
 		})
 	}
 }

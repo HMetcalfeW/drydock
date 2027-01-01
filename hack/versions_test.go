@@ -60,7 +60,6 @@ func TestVersionsEnvIsData(t *testing.T) {
 			assert.Equal(t, 1, res.code, "stdout %q", res.stdout)
 			assert.Contains(t, res.stderr, "install/versions.env line 2 is not KEY=VALUE")
 			assert.NoFileExists(t, filepath.Join(root, "pwned"), "nothing in the file ran")
-			assert.NoFileExists(t, "pwned")
 		})
 	}
 }

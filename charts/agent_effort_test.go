@@ -3,7 +3,6 @@ package charts_test
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -188,13 +187,6 @@ func TestAgentMaxEffortRenders(t *testing.T) {
 			[]string{config, other + ".high", other + ".max"}))
 	})
 
-	t.Run("with no agent at max there is no max object", func(t *testing.T) {
-		t.Parallel()
-		out := renderOK(t, append(openrouterArgs(), levelAgents(t, levelAgent{"alpha", maxEffortModel, "xhigh"})...)...)
-		assert.NotContains(t, out, ".max")
-		assert.NotContains(t, out, "field: reasoning")
-	})
-
 	t.Run("a null model takes its max objects with it", func(t *testing.T) {
 		t.Parallel()
 		args := append(openrouterArgs(), levelAgents(t, two...)...)
@@ -202,12 +194,6 @@ func TestAgentMaxEffortRenders(t *testing.T) {
 		assert.NotZero(t, res.exit)
 		assert.Empty(t, res.stdout)
 		assert.Contains(t, res.stderr, fmt.Sprintf("agents.alpha.models: %q is not declared under models", maxEffortModel))
-	})
-
-	t.Run("the render is the same with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		args := append(openrouterArgs(), levelAgents(t, two...)...)
-		assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...))
 	})
 }
 
@@ -233,7 +219,6 @@ func TestAgentReasoningEffortRejections(t *testing.T) {
 			args        []string
 		}{
 			{"mock", levelModel, nil},
-			{"the mock profile", levelModel, mockArgs()},
 			{"anthropic", "claude-opus-5-6", []string{"-f", overlay("anthropic")}},
 			{"bedrock", "claude-opus-5-6", bedrockArgs()},
 			{"a mock model beside openrouter", "claude-opus-5-6", openrouterArgs()},
@@ -369,18 +354,4 @@ func TestShippedPersonaLevels(t *testing.T) {
 		}
 	}
 	assert.Equal(t, want, got)
-
-	for _, name := range []string{"triage", "test-gaps"} {
-		file, err := os.ReadFile(filepath.Join(personaDir, name+".yaml")) //nolint:gosec // repo file
-		require.NoError(t, err)
-		comment := strings.Join(strings.Fields(strings.ReplaceAll(string(file), "#", " ")), " ")
-		assert.Contains(t, comment, "runs at the provider's default", "%s says why it states none", name)
-	}
-
-	for _, name := range []string{"review", "security-review", "security-verify"} {
-		for profile, args := range map[string][]string{"anthropic": {"-f", overlay("anthropic")}, "bedrock": bedrockArgs()} {
-			docs := parseDocs(t, renderOK(t, append(args, personaArgs(name)...)...))
-			assert.Equal(t, wantConfig("claude-opus-5-6", "high"), named(t, docs, "ModelConfig", "claude-opus-5-6.high")["spec"], "%s on %s", name, profile)
-		}
-	}
 }

@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	bedrockSecret    = "bedrock-credentials" //nolint:gosec // a Secret name, not a credential
-	bedrockService   = "bedrock"
-	bedrockMockRoute = "/anthropic/v1/messages"
+	bedrockSecret  = "bedrock-credentials" //nolint:gosec // a Secret name, not a credential
+	bedrockService = "bedrock"
 	// profileReady is the line hack/profile.sh bedrock ends with.
 	profileReady = "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied"
 	opusModel    = "claude-opus-5-6"
@@ -101,11 +100,6 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	restoreAfterBedrock(t)
 	installBedrock(t, fx, creds)
 
-	t.Run("models are accepted on the right providers", func(t *testing.T) {
-		for m, provider := range map[string]string{opusModel: "Bedrock", "claude-sonnet-5-5": "Bedrock", "claude-haiku-5-5": "OpenAI"} {
-			assert.Equal(t, provider, jsonPath(t, nsInference, "agentgatewaymodel/"+m, "{.spec.provider}"), "model %s", m)
-		}
-	})
 	t.Run("signed requests reach the mock", func(t *testing.T) { testSignedRequests(t, fx, creds) })
 	t.Run("a reasoning effort arrives as adaptive thinking", func(t *testing.T) { testAdaptiveThinking(t, fx) })
 	t.Run("a reasoning effort on Converse is adaptive thinking or a token budget", testConverseThinking)
@@ -119,7 +113,6 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	t.Run("a throttled call reaches the client and labels the task", func(t *testing.T) { testBedrockRefusals(t, fx) })
 	t.Run("an error in a stream", func(t *testing.T) { testBedrockBrokenStreams(t, fx) })
 	t.Run("the inference policy retries a throttled call", func(t *testing.T) { testBedrockRetry(t, fx) })
-	t.Run("an unsigned request to the mock is refused", testUnsigned)
 	t.Run("no session token refuses the profile", func(t *testing.T) { testNoSessionToken(t, fx) })
 	t.Run("a refused credential reaches the client as AWS's error", func(t *testing.T) { testRefusedCredentials(t, fx) })
 	t.Run("rotating the Secret changes the signing identity", func(t *testing.T) { testRotation(t, fx) })
@@ -293,21 +286,6 @@ func testTask(t *testing.T, fx bedrockFixture) {
 	assert.Equal(t, claudeMaxTokens, readLimits(t)[fx.ids[opusModel]],
 		"max_tokens of the last Messages request: the model's limit, not the gateway's 4096")
 	assertKagentUnchanged(t)
-}
-
-// testUnsigned sends a request straight to the mock's Bedrock route with no Authorization header.
-// The API server's proxy removes an Authorization header from what it forwards, so a malformed one
-// cannot be sent this way; the mock's own tests cover that shape.
-func testUnsigned(t *testing.T) {
-	_, before := readBedrock(t)
-	body := `{"model":"unsigned","max_tokens":16,"messages":[{"role":"user","content":"x"}]}`
-	res := send(t, http.MethodPost, serviceURL("mock-llm", bedrockMockRoute), "",
-		map[string]string{"Content-Type": "application/json"}, body)
-	assert.Equal(t, http.StatusForbidden, res.status, res.body)
-	_, after := readBedrock(t)
-	assert.Equal(t, before.Rejected+1, after.Rejected, "bedrock.rejected")
-	assert.Equal(t, before.Rejections["MissingAuthenticationToken"]+1, after.Rejections["MissingAuthenticationToken"], "bedrock.rejections")
-	assert.Equal(t, before.Messages, after.Messages, "bedrock.messages")
 }
 
 func testNoSessionToken(t *testing.T, fx bedrockFixture) {

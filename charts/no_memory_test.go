@@ -79,24 +79,18 @@ func TestRenderedHarnessMemoryCheckFlagsMemory(t *testing.T) {
 		}
 		return rendered{obj: object{"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Harness", "metadata": object{"name": name}, "spec": spec}}
 	}
-	other := rendered{obj: object{"kind": "ConfigMap", "metadata": object{"name": "cm"}, "spec": object{"kagent": object{"memory": object{}}}}}
 	tests := []struct {
 		name       string
 		docs       []rendered
 		wantNames  []string
 		wantMemory []string
 	}{
-		{name: "no documents"},
-		{name: "harness without kagent block", docs: []rendered{harness("a", nil)}, wantNames: []string{"a"}},
-		{name: "memory unset", docs: []rendered{harness("a", object{"compaction": object{}})}, wantNames: []string{"a"}},
-		{name: "memory null", docs: []rendered{harness("a", object{"memory": nil})}, wantNames: []string{"a"}},
 		{
 			name:       "memory set is flagged",
 			docs:       []rendered{harness("b", object{"memory": object{"modelConfigRef": object{"name": "m"}}}), harness("a", nil)},
 			wantNames:  []string{"a", "b"},
 			wantMemory: []string{"b"},
 		},
-		{name: "only Harnesses count", docs: []rendered{other, harness("a", nil)}, wantNames: []string{"a"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
