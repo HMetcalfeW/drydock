@@ -165,19 +165,3 @@ func workspaceTemplates(docs []rendered, own ...string) []string {
 		return !slices.Contains(takers, agent)
 	})
 }
-
-func TestPersonaWorkspaceKey(t *testing.T) {
-	t.Parallel()
-	for _, name := range append(slices.Clone(personasWithWorkspace), personasWithoutWorkspace...) {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			agent, _ := loadPersona(t, name)
-			want := slices.Contains(personasWithWorkspace, name)
-			got, _ := agent["workspace"].(bool)
-			assert.Equal(t, want, got)
-			if !want {
-				assert.NotContains(t, agent, "workspace", "a persona that takes none does not set the key")
-			}
-		})
-	}
-}

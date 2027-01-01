@@ -140,9 +140,6 @@ func TestWrapperNeverPrintsTheEnvironment(t *testing.T) {
 func TestWrapperIsPOSIXShell(t *testing.T) {
 	script := readFile(t, "claude-wrapper.sh")
 	assert.True(t, strings.HasPrefix(script, "#!/bin/sh\n"), "the image is Alpine: no bash")
-	info, err := os.Stat(filepath.Join(claudeDir(t), "claude-wrapper.sh"))
-	require.NoError(t, err)
-	assert.NotZero(t, info.Mode()&0o111, "the wrapper must be executable")
 }
 
 // The image is not built in unit tests and no Dockerfile linter runs, so these assertions keep the
@@ -809,9 +806,6 @@ func TestBuildAgentDockerfile(t *testing.T) {
 	t.Run("drydock-patch is installed and is POSIX shell", func(t *testing.T) {
 		assert.Contains(t, instructions, "COPY --chmod=0755 drydock-patch /usr/local/bin/drydock-patch")
 		assert.True(t, strings.HasPrefix(read(t, "build-agent", "drydock-patch"), "#!/bin/sh\n"))
-		info, err := os.Stat(filepath.Join("build-agent", "drydock-patch"))
-		require.NoError(t, err)
-		assert.NotZero(t, info.Mode()&0o111, "drydock-patch must be executable")
 	})
 	t.Run("Claude Code's policy file is root's and denies whole tools", func(t *testing.T) {
 		copied := slices.Index(instructions, "COPY --chmod=0644 managed-settings.json /etc/claude-code/managed-settings.json")

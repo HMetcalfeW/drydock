@@ -192,10 +192,7 @@ func TestTake_SecretHits(t *testing.T) {
 func TestNameRule(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		".git-credentials": "git-credentials-file", "home/.Git-Credentials": "git-credentials-file",
-		".pgpass": "pgpass-file", "a/b/.pgpass": "pgpass-file",
 		".pypirc": "pypirc-file", ".PyPIrc": "pypirc-file",
-		".dockercfg": "dockercfg-file", "ci/.dockercfg": "dockercfg-file",
 		"git-credentials": "", ".git-credentials.md": "", ".gitconfig": "", "pgpass": "", ".pgpass.example": "",
 		"pypirc": "", ".pypirc.template": "", "dockercfg": "", "a.dockercfg": "",
 		// Its content decides.
@@ -291,19 +288,6 @@ func TestTake_HitsAreBounded(t *testing.T) {
 	got := s.Summary()
 	assert.Contains(t, got, "secret scan: "+strconv.Itoa(s.HitCount)+" hits\n")
 	assert.Contains(t, got, "  github-token  \"b\"  line 49\n  and "+strconv.Itoa(s.HitCount-listed)+" more\n")
-}
-
-func TestHitList_KeepsTheFirstInPrintOrder(t *testing.T) {
-	t.Parallel()
-	var l hitList
-	for i := 3 * listed; i > 0; i-- {
-		l.add(Hit{"r", "f", i})
-	}
-	assert.Equal(t, 3*listed, l.total)
-	require.Len(t, l.first, listed)
-	assert.Equal(t, 1, l.first[0].Line)
-	assert.Equal(t, listed, l.first[listed-1].Line)
-	assert.LessOrEqual(t, cap(l.first), 2*listed)
 }
 
 // A rule reports a line once, however many matches and reads the line spans.

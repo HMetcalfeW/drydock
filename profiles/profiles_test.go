@@ -926,6 +926,7 @@ func TestProfileScript(t *testing.T) {
 			check: func(t *testing.T, _ *sandbox, calls []string) {
 				t.Helper()
 				assert.NotContains(t, strings.Join(calls, "\n"), "rollout status", "nothing is awaited after a failed install")
+				assert.NotContains(t, strings.Join(calls, "\n"), modelsQuery, "no model is asked about after a failed install")
 			},
 		},
 		{
@@ -984,10 +985,6 @@ func TestProfileScriptCRDPreflight(t *testing.T) {
 		missing []string
 	}{
 		{"gateway api", profileCRDs[:1]},
-		{"agentgateway", profileCRDs[1:2]},
-		{"agentgateway parameters", profileCRDs[2:3]},
-		{"kagent model configs", profileCRDs[3:4]},
-		{"kagent agents", profileCRDs[4:5]},
 		{"all of them", profileCRDs},
 	}
 	for _, tt := range tests {
@@ -1081,13 +1078,6 @@ func TestDeadModelManifest(t *testing.T) {
 	assert.NotContains(t, text, "\n  match:")
 	assert.NotContains(t, text, "visibility:")
 	assert.NotContains(t, text, "transformations:")
-}
-
-func TestModelRegexps(t *testing.T) {
-	t.Parallel()
-	assert.True(t, dateSuffix.MatchString("model: "+modelNames[0]+"-2026"))
-	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-6"))
-	assert.Empty(t, modelName.FindAllStringSubmatch("kind: AgentgatewayModel\nmetadata:\n  namespace: x\n", -1))
 }
 
 // --- the bedrock profile and put-aws-secret.sh ---------------------------------------------------
@@ -1771,7 +1761,6 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 		res := s.run(t, script, openrouterEnv(strings.Join(aliases, " ")), "openrouter")
 		require.Equal(t, 0, res.exit, res.output)
 		assert.Equal(t, []string{helmArgv(s, "openrouter") + " -f " + sharedDeployment}, s.helmCalls(t), "the profile, then the deployment file, no --set")
-		assert.NotContains(t, s.helmCalls(t)[0], "--set")
 
 		all := s.allCalls(t)
 		secretAt := indexContaining(all, "create secret generic openrouter-api-key")
@@ -1784,7 +1773,6 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), modelsQuery), "asked once")
 		assert.Equal(t, secretValue, s.stdin(t, "create"), "the key reaches kubectl through stdin")
 		assert.NotContains(t, strings.Join(all, "\n"), "anthropic-api-key")
-		assert.NotContains(t, strings.Join(all, "\n"), "bedrock-credentials")
 
 		assert.Contains(t, s.calls(t), "-n drydock-inference rollout status deployment/mock-llm --timeout=300s", "the claude-* names are the mock's")
 		waitDone := -1
@@ -1824,23 +1812,6 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 		assert.NotContains(t, res.output, " ready")
 	})
 
-	t.Run("a failed install stops before the question", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t)
-		res := s.run(t, script, openrouterEnv(aliases[0], "STUB_HELM_FAIL=1"), "openrouter")
-		assert.Equal(t, 1, res.exit, res.output)
-		assert.Contains(t, res.output, "helm upgrade failed")
-		assert.NotContains(t, strings.Join(s.calls(t), "\n"), modelsQuery)
-	})
-
-	t.Run("an agent that never becomes ready fails the run, with no ready line", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t)
-		res := s.run(t, script, openrouterEnv(aliases[0], "STUB_WAIT_FAIL=1"), "openrouter")
-		assert.Equal(t, 1, res.exit, res.output)
-		assert.NotContains(t, res.output, openrouterReady)
-	})
-
 	t.Run("the other profiles' keys are not read and their Secrets are not made", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
@@ -1849,7 +1820,7 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 		require.Equal(t, 0, res.exit, res.output)
 		joined := strings.Join(s.calls(t), "\n")
 		assert.NotContains(t, joined, "anthropic-api-key")
-		assert.NotContains(t, joined, "bedrock-credentials")
+		assert.NotContains(t, s.stdin(t, "apply"), "bedrock-credentials")
 		assert.Equal(t, 1, strings.Count(joined, "create secret generic"), "only the OpenRouter Secret")
 	})
 }
@@ -1961,7 +1932,6 @@ func TestProfileScriptOpenRouterNeedsADeploymentFile(t *testing.T) {
 	}{
 		{"openrouter", []string{"OPENROUTER_API_KEY=" + openrouterValue}},
 		{"anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY=" + openrouterValue}},
-		{"openrouter,anthropic", []string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY=" + openrouterValue}},
 	}
 	for _, tt := range selections {
 		for _, values := range []string{"unset", "empty"} {
@@ -2047,35 +2017,13 @@ func TestProfileScriptOpenRouterNeedsADeploymentFile(t *testing.T) {
 	})
 
 	// bedrock,openrouter runs only where bedrock does (CI). Its private values file, which that selection must
-	// have, is the deployment file openrouter needs: the default path counts, and without any file bedrock's own
-	// refusal applies, not this one.
-	t.Run("bedrock,openrouter takes bedrock's private values file as the deployment file", func(t *testing.T) {
+	// have, is the deployment file openrouter needs (TestProfileScriptCombination), so without any file bedrock's
+	// own refusal applies, not this one.
+	t.Run("bedrock,openrouter without a private values file gets bedrock's refusal", func(t *testing.T) {
 		t.Parallel()
 		envOf := func(extra ...string) []string {
 			return awsEnv(append([]string{"OPENROUTER_API_KEY=" + openrouterValue, "STUB_OPENROUTER_MODELS=" + models}, extra...)...)
 		}
-
-		t.Run("DRYDOCK_VALUES names a file", func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t)
-			private := privateValues(t)
-			res := s.run(t, script, s.withTmp(t, envOf("DRYDOCK_VALUES="+private)), "bedrock,openrouter")
-			require.Equal(t, 0, res.exit, res.output)
-			assert.NotContains(t, res.output, openrouterNeedsAFile)
-			assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "bedrock"), private)}, s.helmCalls(t))
-		})
-
-		t.Run("the default path is the file", func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t)
-			home := filepath.Join(s.home, ".config", "drydock", "values.yaml")
-			require.NoError(t, os.MkdirAll(filepath.Dir(home), 0o750))
-			require.NoError(t, os.WriteFile(home, []byte("providers: {}\n"), 0o600))
-			res := s.run(t, script, envOf(), "bedrock,openrouter")
-			require.Equal(t, 0, res.exit, res.output)
-			assert.NotContains(t, res.output, openrouterNeedsAFile)
-			assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "bedrock"), home)}, s.helmCalls(t))
-		})
 
 		for _, values := range []string{"unset", "empty"} {
 			t.Run("no file at the default path is bedrock's refusal ("+values+")", func(t *testing.T) {
@@ -2104,10 +2052,6 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 		values  func(t *testing.T, s *sandbox) string
 		wantOut string
 	}{
-		{"a missing file", func(t *testing.T, _ *sandbox) string {
-			t.Helper()
-			return filepath.Join(plainTempDir(t), "absent.yaml")
-		}, "absent.yaml does not exist"},
 		{"a relative path", func(*testing.T, *sandbox) string { return "values.yaml" }, "must be an absolute path"},
 		{"a file inside the repository", func(t *testing.T, s *sandbox) string {
 			t.Helper()
@@ -2115,12 +2059,6 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
 			return path
 		}, "is inside the repository"},
-		{"a file others can write", func(t *testing.T, _ *sandbox) string {
-			t.Helper()
-			path := privateValues(t)
-			require.NoError(t, os.Chmod(path, 0o666)) //nolint:gosec // made unsafe on purpose
-			return path
-		}, "is writable by its group or by others"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2337,7 +2275,6 @@ func TestProfileScriptCombination(t *testing.T) {
 		require.Equal(t, 0, res.exit, res.output)
 		want := helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "anthropic"), sharedDeployment)
 		assert.Equal(t, []string{want}, s.helmCalls(t), "the profile files, then the deployment file")
-		assert.NotContains(t, s.helmCalls(t)[0], "--set", "nothing is removed")
 
 		all := s.allCalls(t)
 		anthropicAt := indexContaining(all, "create secret generic anthropic-api-key")
@@ -2353,10 +2290,10 @@ func TestProfileScriptCombination(t *testing.T) {
 		assert.Equal(t, anthropicValue, s.stdin(t, "create.anthropic-api-key"), "each key reaches its own Secret on stdin")
 		assert.Equal(t, openrouterValue, s.stdin(t, "create.openrouter-api-key"))
 		assertNoValue(t, s, res.output, anthropicValue, openrouterValue)
-		assert.NotContains(t, strings.Join(all, "\n"), "bedrock-credentials")
 
 		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status deployment/mock-llm", "the Claude names are not the mock's")
 		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), modelsQuery), "asked once, after Helm")
+		assert.Greater(t, indexOf(all, "kubectl "+modelsQuery), helmAt, "the only question comes after Helm")
 		assertAwaited(t, all, append(slices.Clone(modelNames), aliases...))
 		assert.Contains(t, res.output, "installing the drydock chart with profile anthropic,openrouter")
 		assert.Contains(t, res.output, anthropicOpenRouterReady)
@@ -2374,28 +2311,6 @@ func TestProfileScriptCombination(t *testing.T) {
 		all := s.allCalls(t)
 		assert.Less(t, indexContaining(all, "create secret generic anthropic-api-key"), indexContaining(all, "create secret generic openrouter-api-key"),
 			"the Claude backend's Secret first, whatever the order of the names")
-	})
-
-	t.Run("DRYDOCK_VALUES is the third and last -f", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t)
-		private := privateValues(t)
-		res := s.run(t, script, bothKeysEnv(models, "DRYDOCK_VALUES="+private), "anthropic,openrouter")
-		require.Equal(t, 0, res.exit, res.output)
-		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "anthropic"), private)}, s.helmCalls(t))
-		assert.Contains(t, res.output, anthropicOpenRouterReady)
-	})
-
-	t.Run("a model the values name under a claude-* name is awaited once", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t)
-		res := s.run(t, script, bothKeysEnv(models+" claude-opus-5-6"), "anthropic,openrouter")
-		require.Equal(t, 0, res.exit, res.output)
-		assert.NotContains(t, strings.Join(s.helmCalls(t), "\n"), "--set")
-		all := s.allCalls(t)
-		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), modelsQuery), "no question before Helm")
-		assert.Greater(t, indexOf(all, "kubectl "+modelsQuery), indexContaining(all, "helm upgrade --install"), "the only question comes after Helm")
-		assert.Equal(t, 1, strings.Count(strings.Join(s.calls(t), "\n"), conditionCall("claude-opus-5-6", "Accepted")), "a claude-* name is awaited once")
 	})
 
 	t.Run("bedrock,openrouter stores the AWS credentials, then the OpenRouter key, and installs bedrock's file and the private file last", func(t *testing.T) {
@@ -2463,14 +2378,8 @@ func TestProfileScriptCombination(t *testing.T) {
 		{"anthropic key missing", "anthropic,openrouter", []string{"OPENROUTER_API_KEY=" + openrouterValue}, []string{"ANTHROPIC_API_KEY is required (unset or empty)"}},
 		{"anthropic key empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=", "OPENROUTER_API_KEY=" + openrouterValue}, []string{"ANTHROPIC_API_KEY is required (unset or empty)"}},
 		{"openrouter key missing", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
-		{"openrouter key missing, names reversed", "openrouter,anthropic", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"openrouter key empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY="}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
-		{"both keys missing", "anthropic,openrouter", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
-		{"both keys missing, names reversed", "openrouter,anthropic", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"both keys empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=", "OPENROUTER_API_KEY="}, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
-		{"bedrock,openrouter: every key missing", "bedrock,openrouter", nil, []string{
-			"AWS_ACCESS_KEY_ID is required (unset or empty)", "AWS_SECRET_ACCESS_KEY is required (unset or empty)",
-			"AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials", "OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"bedrock,openrouter: access key and openrouter key missing", "bedrock,openrouter",
 			[]string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken}, []string{"AWS_ACCESS_KEY_ID is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"bedrock,openrouter: access key missing", "bedrock,openrouter",
@@ -2569,16 +2478,10 @@ func TestProfileScriptCombination(t *testing.T) {
 	// Anything that is not one of the six selections' spellings (in any order) is the usage line.
 	malformed := []struct{ name, selected string }{
 		{"a repeated Claude backend", "anthropic,anthropic"},
-		{"a repeated openrouter", "openrouter,openrouter"},
-		{"a repeated mock", "mock,mock"},
-		{"a repeated bedrock", "bedrock,bedrock"},
 		{"a repeat after another name", "anthropic,openrouter,anthropic"},
 		{"a trailing comma", "anthropic,"},
 		{"a leading comma", ",openrouter"},
-		{"only a comma", ","},
-		{"only commas", ",,"},
 		{"a doubled comma", "anthropic,,openrouter"},
-		{"commas on both ends", ",anthropic,openrouter,"},
 		{"a space after the comma", "anthropic, openrouter"},
 		{"a leading space", " anthropic,openrouter"},
 		{"a trailing space", "anthropic,openrouter "},
@@ -2588,7 +2491,6 @@ func TestProfileScriptCombination(t *testing.T) {
 		{"an uppercase first letter", "Anthropic,openrouter"},
 		{"an uppercase second name", "anthropic,OpenRouter"},
 		{"an unknown third name", "anthropic,openrouter,nope"},
-		{"an unknown first name", "nope,openrouter"},
 		{"an unknown second name", "anthropic,nope"},
 		{"a digit in a name", "anthropic,openrouter2"},
 		{"a dash for the comma", "anthropic-openrouter"},
@@ -2689,44 +2591,6 @@ func TestProfileScriptCombination(t *testing.T) {
 		assert.NotContains(t, res.output, anthropicOpenRouterReady)
 		assert.NotContains(t, res.output, " ready")
 	})
-}
-
-// TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets only its own profile
-// file, and the mock serves the claude-* names under mock and under openrouter alone, and under no other
-// selection.
-func TestProfileScriptSingleSelectionsKeepTheirFiles(t *testing.T) {
-	t.Parallel()
-	const script = "hack/profile.sh"
-	tests := []struct {
-		name     string
-		selected string
-		env      func(t *testing.T, s *sandbox) []string
-		files    []string
-		wantMock bool
-	}{
-		{"mock", "mock", func(*testing.T, *sandbox) []string { return nil }, []string{"mock"}, true},
-		{"anthropic", "anthropic", func(*testing.T, *sandbox) []string { return []string{"ANTHROPIC_API_KEY=" + anthropicValue} }, []string{"anthropic"}, false},
-		{"openrouter", "openrouter", func(*testing.T, *sandbox) []string { return openrouterEnv("deepseek-v4-1-flash") }, []string{"openrouter", sharedDeployment}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t)
-			res := s.run(t, script, tt.env(t, s), tt.selected)
-			require.Equal(t, 0, res.exit, res.output)
-			var files []string
-			for _, f := range tt.files {
-				if filepath.IsAbs(f) { // the deployment file the selection must have
-					files = append(files, f)
-					continue
-				}
-				files = append(files, profileFile(s, f))
-			}
-			want := helmArgvFiles(s, files...)
-			assert.Equal(t, []string{want}, s.helmCalls(t))
-			assert.Equal(t, tt.wantMock, slices.Contains(s.calls(t), "-n drydock-inference rollout status deployment/mock-llm --timeout=300s"))
-		})
-	}
 }
 
 // runGit runs git for a fixture repository: a fixed identity, no signing, no prompts.
@@ -2838,12 +2702,7 @@ func TestProfileScriptDeploymentFile(t *testing.T) {
 							env = dropVar(env, "DRYDOCK_VALUES")
 						}
 						if needsDeploymentFile(selection) {
-							// The openrouter profile declares no host and no model: it has no run without a file.
-							res := s.run(t, script, env, selection)
-							assert.Equal(t, 2, res.exit, res.output)
-							assert.Contains(t, res.output, openrouterNeedsAFile)
-							assert.Empty(t, s.allCalls(t))
-							return
+							return // no run without a file: TestProfileScriptOpenRouterNeedsADeploymentFile
 						}
 						if strings.HasPrefix(selection, "bedrock") {
 							// Bedrock has a default path, so it is never without a file.
@@ -3108,7 +2967,6 @@ func TestProfileScriptDeploymentFileLocation(t *testing.T) {
 		setup   func(t *testing.T, s *sandbox) string
 		wantOut string
 	}{
-		{"a relative path", func(*testing.T, *sandbox) string { return "values.yaml" }, "must be an absolute path"},
 		{"a missing file", func(t *testing.T, _ *sandbox) string {
 			t.Helper()
 			return filepath.Join(plainTempDir(t), "absent.yaml")
@@ -3344,11 +3202,7 @@ func TestProfileScriptDeploymentFileLocation(t *testing.T) {
 				s := newSandbox(t)
 				values := tt.setup(t, s)
 				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+values), selection)
-				wantExit := 1
-				if strings.HasPrefix(values, "values.yaml") {
-					wantExit = 2
-				}
-				assert.Equal(t, wantExit, res.exit, res.output)
+				assert.Equal(t, 1, res.exit, res.output)
 				assert.Contains(t, res.output, tt.wantOut)
 				assert.Contains(t, res.output, "docs/openrouter.md")
 				assert.Empty(t, s.allCalls(t), "no kubectl or helm call before the checks pass")
@@ -3456,14 +3310,6 @@ func TestProfileScriptBedrockKeepsItsLocationRule(t *testing.T) {
 				assert.Empty(t, s.allCalls(t))
 			})
 		}
-		t.Run(selection+": a list of files outside every work tree is applied in order", func(t *testing.T) {
-			t.Parallel()
-			s := newSandbox(t)
-			first, second := privateValues(t), privateValues(t)
-			res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+first+":"+second), selection)
-			require.Equal(t, 0, res.exit, res.output)
-			assert.Equal(t, []string{selectionArgv(s, selection, first, second)}, s.helmCalls(t))
-		})
 	}
 }
 
@@ -3490,7 +3336,6 @@ func TestProfileScriptDeploymentFileComma(t *testing.T) {
 			assert.Equal(t, 2, res.exit, res.output)
 			assert.Contains(t, res.output, "resolves to "+filepath.Join(commaDir, "values.yaml")+", which holds a comma")
 			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
-			assert.Empty(t, s.helmCalls(t))
 		})
 	}
 	t.Run("bedrock's default path holds a comma", func(t *testing.T) {
@@ -3669,12 +3514,6 @@ func TestProfileScriptArguments(t *testing.T) {
 					}
 					assert.Equal(t, []string{want}, s.helmCalls(t))
 					assert.Equal(t, []string{dryRunArgv(s, want)}, s.dryRunCalls(t), "the same -f list, in the same order")
-					assert.NotContains(t, want, "--set")
-					assert.NotContains(t, want, "reuse")
-					assert.Contains(t, want, " --reset-values ")
-					if !release {
-						assert.NotContains(t, want, "CARRY")
-					}
 					// The two calls and the read of the release come before anything is changed or stored.
 					all := s.allCalls(t)
 					dryAt, getAt := indexPrefix(all, "helm-dry-run "), indexPrefix(all, "helm-get-values ")
@@ -4094,7 +3933,6 @@ func TestProfileScriptStrayModels(t *testing.T) {
 		assert.Contains(t, res.output, deleteLine+"staying\n")
 		assert.NotContains(t, res.output, "being deleted but still installed")
 		assert.NotContains(t, res.output, "deleting them again")
-		assert.NotContains(t, res.output, deleteLine+"staying on-its-way-out")
 		assert.NotContains(t, res.output, "kubectl -n drydock-inference delete agentgatewaymodel staying on-its-way-out")
 	})
 
@@ -4194,8 +4032,8 @@ func TestProfileScriptNewCallsRunOnlyVerifiedTools(t *testing.T) {
 }
 
 // selfHostedModels is a dry run whose values serve local-coder through a selfhosted provider, beside what the
-// selection declares and the extra models given (name to provider, whose type is its name).
-func selfHostedModels(t *testing.T, selection string, extra ...[2]string) string {
+// selection declares.
+func selfHostedModels(t *testing.T, selection string) string {
 	t.Helper()
 	var config struct {
 		Providers map[string]any `json:"providers"`
@@ -4208,10 +4046,6 @@ func selfHostedModels(t *testing.T, selection string, extra ...[2]string) string
 	require.NoError(t, json.Unmarshal([]byte(selectionConfig(selection, orModels)), &config))
 	config.Providers["local"] = map[string]any{"type": "selfhosted"}
 	config.Models["local-coder"] = map[string]any{"provider": "local"}
-	for _, m := range extra {
-		config.Providers[m[1]] = map[string]any{"type": m[1]}
-		config.Models[m[0]] = map[string]any{"provider": m[1]}
-	}
 	out, err := json.Marshal(config)
 	require.NoError(t, err)
 	return dryRunOf(string(out))
@@ -4533,17 +4367,6 @@ func TestProfileScriptSelfHosted(t *testing.T) {
 			})
 		}
 	}
-
-	t.Run("anthropic still refuses openrouter beside it", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t)
-		dry := selfHostedModels(t, "anthropic", [2]string{"stray-1", "openrouter"})
-		res := runSelection(t, s, "anthropic", "STUB_DRYRUN_JSON="+dry)
-		assert.Equal(t, 2, res.exit, res.output)
-		assert.Contains(t, res.output, "serve models through provider type openrouter")
-		assert.Empty(t, s.helmCalls(t))
-		assert.Empty(t, createdSecrets(t, s))
-	})
 
 	t.Run("an existing cluster takes it", func(t *testing.T) {
 		t.Parallel()

@@ -310,9 +310,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Every job runs make up (about 8 min) and the fixture install before its tests. Each timeout is above
+          # Every job runs make up (about 3 min) and the fixture install before its tests. Each timeout is above
           # go test's own (50m) by enough for that, so a hung run still prints its goroutines and the
-          # diagnostics. main also runs the gateway acceptance tests (about 15 min) before make e2e.
+          # diagnostics. main also runs the gateway acceptance tests before make e2e.
           - shard: main
             timeout: 90
           - shard: sweep
@@ -407,7 +407,9 @@ jobs:
       - name: Up
         id: up
         if: steps.changes.outputs.skip != 'true'
-        run: hack/orchestration-kind.sh up
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
+        run: hack/orchestration-kind.sh up "$E2E_SHARD"
       - name: E2E
         if: steps.changes.outputs.skip != 'true'
         env:

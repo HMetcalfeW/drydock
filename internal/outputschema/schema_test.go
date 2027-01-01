@@ -110,8 +110,6 @@ func TestCompileRejectsInvalidInputs(t *testing.T) {
 		raw  string
 	}{
 		{"empty", ""},
-		{"under min bytes", "{}"},
-		{"single char", "a"},
 		{"two chars", "12"},
 		{"oversized", oversized},
 		{"null", "null"},

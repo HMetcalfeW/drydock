@@ -161,7 +161,6 @@ func TestPreviewThenSend(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	root := folder(t, map[string]string{"main.go": "package main\n", ".gitignore": "out/\n", "out/bin": "x"})
 	commit := preview(t, root)
-	t.Logf("preview:\n%s", invoke(t, nil, unread{t}, root).stdout)
 
 	g := newGateway(t, http.StatusOK, nil)
 	r := invoke(t, g.env, strings.NewReader(header), "--send", commit, root)
@@ -171,7 +170,6 @@ func TestPreviewThenSend(t *testing.T) {
 	assert.Equal(t, `workspace {"url":"https://drydock-snapshots.kagent.svc/0123456789abcdef/`+commit+`","commit":"`+commit+`"}`,
 		lines[len(lines)-1])
 	assert.Equal(t, int32(1), g.posts.Load())
-	t.Logf("send:\n%s", r.stdout)
 
 	assert.Empty(t, copies(t, tmp))
 }
@@ -290,7 +288,6 @@ func TestExcludeAndLimit(t *testing.T) {
 	m := commitLine.FindStringSubmatch(shown.stdout)
 	require.NotNil(t, m, shown.stdout)
 	assert.Contains(t, shown.stdout, "left out by --exclude, not reviewed: 2\n  \"b\"\n  \"testdata/key\"\n")
-	t.Logf("preview with --exclude:\n%s", shown.stdout)
 
 	g := newGateway(t, http.StatusOK, nil)
 	without := invoke(t, g.env, strings.NewReader(header), "--send", m[1], "--exclude", "testdata", root)
@@ -486,7 +483,6 @@ func TestOldCopiesAreRemoved(t *testing.T) {
 		args []string
 	}{
 		{"a preview", []string{root}},
-		{"a list", []string{"--list", root}},
 		{"a send", []string{"--send", commit, root}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

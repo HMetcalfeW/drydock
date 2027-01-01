@@ -2,10 +2,10 @@ package hack_test
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -422,6 +422,9 @@ func TestLocalGatewayInstalls(t *testing.T) {
 	require.Len(t, server.IPAddresses, 1)
 	assert.True(t, server.IPAddresses[0].Equal(net.IPv4(127, 0, 0, 1)))
 	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, server.ExtKeyUsage)
+	// At most 398 days: what clients that cap server certificate lifetimes accept.
+	assert.LessOrEqual(t, time.Until(server.NotAfter), 398*24*time.Hour)
+	assert.Greater(t, time.Until(server.NotAfter), 30*24*time.Hour, "a fresh certificate is not renewed at once")
 	assert.True(t, ca.IsCA)
 	assert.Equal(t, "drydock local orchestration CA", ca.Subject.CommonName)
 	// The CA can vouch for nothing but this server: pathlen 0 and a critical constraint to localhost and 127.0.0.1.
@@ -685,49 +688,9 @@ func TestLocalGatewayStoresTheServerKey(t *testing.T) {
 	require.Len(t, certs, 2)
 	keyPEM, err := os.ReadFile(filepath.Join(f.rec, "tls.key"))
 	require.NoError(t, err)
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block)
-	var key crypto.Signer
-	switch block.Type {
-	case "PRIVATE KEY":
-		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		require.NoError(t, err)
-		var ok bool
-		key, ok = parsed.(crypto.Signer)
-		require.True(t, ok)
-	case "RSA PRIVATE KEY":
-		parsed, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-		require.NoError(t, err)
-		key = parsed
-	default:
-		t.Fatalf("unexpected key block %s", block.Type)
-	}
-	pub, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool })
-	require.True(t, ok)
-	assert.True(t, pub.Equal(certs[0].PublicKey), "the key is the server certificate's")
-	assert.False(t, pub.Equal(certs[1].PublicKey), "the key is not the CA's")
-}
-
-// TestLocalGatewayCertificateWorksWithTheClients: the chain local-gateway.sh issues is one Go's TLS
-// stack accepts for localhost with only the CA trusted, as the e2e suite, curl and the harnesses use it.
-func TestLocalGatewayCertificateWorksWithTheClients(t *testing.T) {
-	t.Parallel()
-	f := localGatewayFixture(t)
-	res := f.run(t, "local-gateway.sh", nil)
-	require.Equal(t, 0, res.code, res.stderr)
-	chain, err := os.ReadFile(filepath.Join(f.rec, "tls.crt"))
-	require.NoError(t, err)
-	certs := parseCertificates(t, chain)
-	require.Len(t, certs, 2)
-	roots := x509.NewCertPool()
-	roots.AddCert(certs[1])
-	_, err = certs[0].Verify(x509.VerifyOptions{DNSName: "127.0.0.1", Roots: roots})
-	require.NoError(t, err)
-	_, err = certs[0].Verify(x509.VerifyOptions{DNSName: "gateway.example.test", Roots: roots})
-	require.Error(t, err, "the certificate names localhost only")
-	// At most 398 days: what clients that cap server certificate lifetimes accept.
-	assert.LessOrEqual(t, time.Until(certs[0].NotAfter), 398*24*time.Hour)
-	assert.Greater(t, time.Until(certs[0].NotAfter), 30*24*time.Hour, "a fresh certificate is not renewed at once")
+	_, err = tls.X509KeyPair(chain, keyPEM)
+	require.NoError(t, err, "the key is the server certificate's")
+	assert.NotEqual(t, certs[0].RawSubjectPublicKeyInfo, certs[1].RawSubjectPublicKeyInfo, "the key is not the CA's")
 }
 
 // TestLocalGatewayCAVouchesForNoOtherHost: a CA with the constraints local-gateway.sh sets cannot vouch for

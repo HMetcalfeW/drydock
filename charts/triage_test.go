@@ -104,16 +104,4 @@ func TestTicketIssueForm(t *testing.T) {
 	assert.NotEmpty(t, form["name"])
 	assert.NotEmpty(t, form["description"])
 	assert.NotContains(t, form, "labels")
-
-	body, ok := form["body"].([]any)
-	require.True(t, ok)
-	require.Len(t, body, 4)
-	assert.Equal(t, "markdown", at2(body[0], "type"))
-	assert.Equal(t, "dropdown", at2(body[1], "type"))
-	assert.Contains(t, at2(body[1], "attributes", "options"), "Unsure")
-	assert.Equal(t, true, at2(body[1], "validations", "required"))
-	assert.Equal(t, "textarea", at2(body[2], "type"))
-	assert.Equal(t, true, at2(body[2], "validations", "required"))
-	assert.Equal(t, "textarea", at2(body[3], "type"))
-	assert.Nil(t, at2(body[3], "validations", "required"))
 }

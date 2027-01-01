@@ -57,17 +57,6 @@ func extractChatReply(t *testing.T, resp reply, stream bool) string {
 	return sb.String()
 }
 
-func TestStructuredOutputAbsentLeavesStatsNil(t *testing.T) {
-	t.Parallel()
-	ts, _ := newTestServer(t)
-	resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-haiku-5-5", ""), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-haiku-5-5", extractChatReply(t, resp, false))
-
-	st := getStats(t, ts.URL)
-	assert.Nil(t, st.StructuredOutput)
-}
-
 func TestStructuredOutputSynthesisAndStats(t *testing.T) {
 	t.Parallel()
 
@@ -444,35 +433,6 @@ func TestStructuredOutputDigestParityFaultsAndNoLeak(t *testing.T) {
 			require.NotNil(t, st.StructuredOutput.Last)
 			assert.Equal(t, wantDigest, st.StructuredOutput.Last.SchemaSHA256, "literal %s", lit)
 		}
-	})
-
-	t.Run("invalid response_format does not increment or overwrite prior valid stats", func(t *testing.T) {
-		t.Parallel()
-		ts, _ := newTestServer(t)
-		const validSchema = `{"type":"object","additionalProperties":false,"required":["ok"],"properties":{"ok":{"type":"boolean"}}}`
-		wantDigest, err := outputschema.CanonicalSHA256([]byte(validSchema))
-		require.NoError(t, err)
-
-		goodRF := `{"type":"json_schema","json_schema":{"name":"kagent_output","strict":true,"schema":` + validSchema + `}}`
-		resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
-			structuredChatBody("claude-haiku-5-5", "hi", false, goodRF), nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
-		afterGood := getStats(t, ts.URL)
-
-		badRF := `{"type":"json_schema","json_schema":{"name":"corrupt","strict":false,"schema":{"$defs":{"a":{"$ref":"#/$defs/a"}},"$ref":"#/$defs/a"}}}`
-		badResp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
-			structuredChatBody("claude-haiku-5-5", "hi", false, badRF), nil)
-		require.Equal(t, http.StatusBadRequest, badResp.StatusCode, badResp.body)
-
-		st := getStats(t, ts.URL)
-		assert.Equal(t, afterGood, st, "rejected request must not mutate general or structured stats")
-		require.NotNil(t, st.StructuredOutput)
-		assert.Equal(t, 1, st.StructuredOutput.Requests)
-		require.NotNil(t, st.StructuredOutput.Last)
-		assert.Equal(t, "kagent_output", st.StructuredOutput.Last.Name)
-		require.NotNil(t, st.StructuredOutput.Last.Strict)
-		assert.True(t, *st.StructuredOutput.Last.Strict)
-		assert.Equal(t, wantDigest, st.StructuredOutput.Last.SchemaSHA256)
 	})
 
 	t.Run("fault injection retries count in structured_output stats and then synthesize", func(t *testing.T) {

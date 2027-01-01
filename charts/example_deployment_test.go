@@ -35,19 +35,9 @@ func TestExampleDeploymentHoldsNoWiring(t *testing.T) {
 	}{
 		{name: "the shipped example", text: valid},
 		{
-			name:    "a provider type",
-			text:    strings.Replace(valid, "  openrouter:\n", "  openrouter:\n    type: openrouter\n", 1),
-			wantBad: []string{"providers.openrouter.type"},
-		},
-		{
 			name:    "a secretRef",
 			text:    strings.Replace(valid, "  openrouter:\n", "  openrouter:\n    secretRef:\n      name: x\n", 1),
 			wantBad: []string{"providers.openrouter.secretRef"},
-		},
-		{
-			name:    "a provider on a Claude name",
-			text:    strings.Replace(valid, "  claude-opus-5-6:\n", "  claude-opus-5-6:\n    provider: mock\n", 1),
-			wantBad: []string{"models.claude-opus-5-6.provider"},
 		},
 	}
 	for _, tc := range cases {

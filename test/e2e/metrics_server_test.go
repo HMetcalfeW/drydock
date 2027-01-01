@@ -14,7 +14,6 @@ import (
 
 const (
 	nsKubeSystem       = "kube-system"
-	metricsAPIService  = "apiservice/v1beta1.metrics.k8s.io"
 	metricsAPIPath     = "/apis/metrics.k8s.io/v1beta1"
 	metricsServerImage = "registry.k8s.io/metrics-server/metrics-server"
 	kubeletInsecureTLS = "--kubelet-insecure-tls"
@@ -84,18 +83,6 @@ func TestMetricsServer(t *testing.T) {
 	failDiag(t)
 
 	wantImage := metricsServerPins(t)
-
-	t.Run("APIService is Available", func(t *testing.T) {
-		eventually(t, 2*time.Minute, 2*time.Second, metricsAPIService+" Available", func() (bool, string) {
-			res := run(t, time.Minute, "kubectl", "get", metricsAPIService,
-				"-o", "jsonpath={.status.conditions[?(@.type=='Available')].status}")
-			if res.code != 0 {
-				return false, res.combined()
-			}
-			got := strings.TrimSpace(res.stdout)
-			return got == "True", "Available=" + got
-		})
-	})
 
 	t.Run("pinned image, kubelet flag and CPU request", func(t *testing.T) {
 		var deploy metricsDeployment

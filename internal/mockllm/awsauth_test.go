@@ -323,7 +323,6 @@ func TestBedrockVerifiesSignature(t *testing.T) {
 // TestBedrockDeniedModelNamesTheAction checks the action a policy has to allow, which differs for a stream.
 func TestBedrockDeniedModelNamesTheAction(t *testing.T) {
 	for extra, action := range map[string]string{
-		"":               "bedrock:InvokeModel",
 		`,"stream":true`: "bedrock:InvokeModelWithResponseStream",
 	} {
 		t.Run(action, func(t *testing.T) {

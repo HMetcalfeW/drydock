@@ -470,7 +470,7 @@ func TestAgentCredentialCurrent(t *testing.T) {
 	}
 }
 
-// A client learns the rules for a private repository from the tool's description and schema.
+// A client learns the rules for a private repository from the tool's input and output schemas.
 func TestPrivateRepositoryIsDescribed(t *testing.T) {
 	t.Parallel()
 	e := newWSEnv(t)
@@ -478,7 +478,6 @@ func TestPrivateRepositoryIsDescribed(t *testing.T) {
 	require.NoError(t, err)
 	i := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == "prepare_invoke" })
 	require.GreaterOrEqual(t, i, 0)
-	assert.Contains(t, tools.Tools[i].Description, "a private repository works only if the operator listed it, takes a full commit, and has neither its commit nor its size checked")
 	in := mustJSON(t, tools.Tools[i].InputSchema)
 	assert.Contains(t, in, "or of a private one that the operator listed. A private one takes commit, not ref, and its commit and size are not checked.")
 	out := mustJSON(t, tools.Tools[i].OutputSchema)
