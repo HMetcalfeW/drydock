@@ -190,7 +190,7 @@ metadata:
   namespace: drydock-inference
 data:
   catalog.json: |-
-    {"providers":{"aws.bedrock":{"models":{"us.anthropic.claude-example-claude-opus-5-6-v1:0":{"tags":["adaptive_thinking"]}}}}}
+    {"providers":{"aws.bedrock":{"models":{"us.anthropic.claude-example-claude-opus-5-6-v1:0":{"tags":["adaptive_thinking","always_on_thinking"]}}}}}
 
 ---
 # Source: drydock/templates/security/per-request-creator.yaml

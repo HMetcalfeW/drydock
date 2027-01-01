@@ -1949,6 +1949,14 @@ func gatewayListener(name string, port int) object {
 // catalogName is the ConfigMap that overlays the pinned gateway's model catalog.
 const catalogName = "inference-model-catalog"
 
+// catalogTags is what the overlay must tag an ID of each shipped model, written out here and not taken from the
+// template: the thinking tags that the pinned gateway's own catalog gives that model.
+var catalogTags = map[string][]any{
+	"claude-opus-5-6":   {"adaptive_thinking", "always_on_thinking"},
+	"claude-sonnet-5-5": {"adaptive_thinking", "between_tools_thinking"},
+	"claude-haiku-5-5":  {"adaptive_thinking"},
+}
+
 // catalog is the overlay the case must render: the bedrock id of claude-opus-5-6, which names its model, under
 // its catalog provider. It is nil when bedrock does not serve that name. The pinned gateway's catalog already
 // has the name that the anthropic provider sends.
@@ -1959,7 +1967,7 @@ func (c renderCase) catalog() map[string]string {
 	return nil
 }
 
-// catalogViolations lists how the catalog ConfigMap differs from the case's overlay.
+// catalogViolations lists how the catalog ConfigMap differs from the case's overlay, which tags an Opus ID.
 func catalogViolations(docs []rendered, ns string, catalog map[string]string) []string {
 	maps := ofKind(docs, "ConfigMap")
 	if catalog == nil {
@@ -1977,7 +1985,7 @@ func catalogViolations(docs []rendered, ns string, catalog map[string]string) []
 	}
 	providers := object{}
 	for provider, id := range catalog {
-		providers[provider] = object{"models": object{id: object{"tags": []any{"adaptive_thinking"}}}}
+		providers[provider] = object{"models": object{id: object{"tags": catalogTags["claude-opus-5-6"]}}}
 	}
 	data, _ := cm["data"].(object)
 	var got object

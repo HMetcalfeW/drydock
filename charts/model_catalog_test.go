@@ -45,6 +45,11 @@ func TestModelCatalog(t *testing.T) {
 			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=us.anthropic.claude-opus-4-1-20250805-v1:0"),
 		},
 		{
+			// Opus 5.5 is another model, so it takes neither Opus 5.6's entry nor its tags (docs/bedrock.md).
+			name: "an ARN under the Opus name that names another Claude model",
+			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5"),
+		},
+		{
 			name: "Opus on Anthropic, the other Claude names on the mock",
 			args: append(append([]string{}, anthropic...), "--set", "models.claude-sonnet-5-5.provider=mock", "--set", "models.claude-haiku-5-5.provider=mock"),
 		},
@@ -75,7 +80,11 @@ func TestModelCatalog(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
 		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
 		text, _ := data["catalog.json"].(string)
-		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+main+`":{"tags":["adaptive_thinking"]},"`+variant+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+		want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": object{
+			main: object{"tags": catalogTags[opus]}, variant: object{"tags": catalogTags[opus]},
+		}}}})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), text)
 	})
 
 	// The gateway looks an ID up whole. Its catalog holds no ARN and not every geography, so on bedrock Sonnet
@@ -89,6 +98,7 @@ func TestModelCatalog(t *testing.T) {
 		ids    map[string]string // modelIds, on top of the fixture's three plain ids
 		extra  []string          // models declared beside the shipped ones
 		tagged []string          // the names whose id gets an entry
+		as     map[string]string // the shipped model whose tags an entry takes, where that is not its name
 	}{
 		{
 			name:   "Sonnet behind an application inference profile",
@@ -113,6 +123,26 @@ func TestModelCatalog(t *testing.T) {
 			name:   "a plain ID for a geography the catalog lacks",
 			ids:    map[string]string{"claude-sonnet-5-5": "jp.anthropic.claude-sonnet-5-5"},
 			tagged: []string{opus, "claude-sonnet-5-5"},
+		},
+		{
+			name: "each name under an ID for a geography the catalog lacks",
+			ids: map[string]string{
+				opus:                "apac.anthropic.claude-opus-5-6",
+				"claude-sonnet-5-5": "apac.anthropic.claude-sonnet-5-5",
+				"claude-haiku-5-5":  "apac.anthropic.claude-haiku-5-5",
+			},
+			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
+		},
+		{
+			// The gateway sends to the model that the ID names, whatever drydock calls it.
+			name: "an ID goes by the name it contains and not by its key",
+			ids: map[string]string{
+				opus:                system + "us.anthropic.claude-sonnet-5-5",
+				"claude-sonnet-5-5": "eu.anthropic.claude-haiku-5-5",
+				"claude-haiku-5-5":  "eu.anthropic.claude-opus-5-6",
+			},
+			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
+			as:     map[string]string{opus: "claude-sonnet-5-5", "claude-sonnet-5-5": "claude-haiku-5-5", "claude-haiku-5-5": opus},
 		},
 		{
 			name:   "an ARN of another kind that names no Claude model",
@@ -144,6 +174,7 @@ func TestModelCatalog(t *testing.T) {
 			},
 			extra:  []string{"sonnet-high", "haiku-low", "opaque", "older"},
 			tagged: []string{opus, "sonnet-high", "haiku-low"},
+			as:     map[string]string{"sonnet-high": "claude-sonnet-5-5", "haiku-low": "claude-haiku-5-5"},
 		},
 	}
 	t.Run("the overlay renders for Sonnet alone when the mock serves Opus", func(t *testing.T) {
@@ -153,7 +184,9 @@ func TestModelCatalog(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
 		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
 		text, _ := data["catalog.json"].(string)
-		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+id+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+		want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": object{id: object{"tags": catalogTags["claude-sonnet-5-5"]}}}}})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), text)
 	})
 	for _, tc := range ids {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,7 +205,12 @@ func TestModelCatalog(t *testing.T) {
 				if !given {
 					id = fixtureModelID(name)
 				}
-				entries[id] = object{"tags": []any{"adaptive_thinking"}}
+				model, other := tc.as[name]
+				if !other {
+					model = name
+				}
+				require.Contains(t, catalogTags, model)
+				entries[id] = object{"tags": catalogTags[model]}
 			}
 			want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": entries}}})
 			require.NoError(t, err)
@@ -203,6 +241,18 @@ func TestModelCatalog(t *testing.T) {
 		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"anthropic": fixtureModelID(opus)}), "the wrong catalog provider")
 		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"aws.bedrock": opus}), "the wrong id")
 		assert.NotEmpty(t, catalogViolations(parseDocs(t, renderOK(t)), releaseNS, want), "a missing overlay")
+		retagged := func(tags ...any) []rendered {
+			changed := parseDocs(t, renderOK(t, bedrockArgs()...))
+			data, ok := named(t, changed, "ConfigMap", "inference-model-catalog")["data"].(object)
+			require.True(t, ok)
+			body, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": object{fixtureModelID(opus): object{"tags": tags}}}}})
+			require.NoError(t, err)
+			data["catalog.json"] = string(body)
+			return changed
+		}
+		require.Empty(t, catalogViolations(retagged(catalogTags[opus]...), releaseNS, want), "the rewrite itself changes nothing")
+		assert.NotEmpty(t, catalogViolations(retagged("adaptive_thinking"), releaseNS, want), "a missing tag")
+		assert.NotEmpty(t, catalogViolations(retagged("adaptive_thinking", "between_tools_thinking"), releaseNS, want), "a wrong tag")
 		assert.NotEmpty(t, gatewayViolations(t, docs, releaseNS, false, nil), "modelCatalog where none is wanted")
 		assert.NotEmpty(t, gatewayViolations(t, parseDocs(t, renderOK(t)), releaseNS, false, want), "modelCatalog missing")
 	})

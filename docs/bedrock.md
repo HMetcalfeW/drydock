@@ -122,9 +122,10 @@ So the chart adds your ID to the catalog as a model with adaptive thinking in tw
   application inference profile does. The chart cannot see which model is behind it and goes by the name. An older
   Claude model there refuses adaptive thinking, so give it a name of its own.
 
-A model of your own name behind any other ARN is not added, so set no level on it unless its model takes a budget.
-Claude Opus 5.5, for one, does not: give it by its model ID or system inference-profile ID, which the gateway's
-catalog has for most geographies, and not by an ARN.
+A model of your own name behind any other ARN is not added. Nor is an ARN under one of those three names that
+names a Claude model outside the three. Set no level on either unless its model takes a budget. Claude Opus 5.5,
+for one, does not: give it by its model ID or system inference-profile ID, which the gateway's catalog has for
+most geographies, and not by an ARN.
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
