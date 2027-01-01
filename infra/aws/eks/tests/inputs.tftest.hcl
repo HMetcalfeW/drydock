@@ -256,6 +256,34 @@ run "an_uppercase_cluster_name_is_refused" {
   expect_failures = [var.cluster_name]
 }
 
+run "a_cluster_named_drydock_is_refused" {
+  command = plan
+
+  variables {
+    cluster_name = "drydock"
+  }
+
+  expect_failures = [var.cluster_name]
+}
+
+run "a_cluster_name_that_starts_with_drydock_and_a_hyphen_is_refused" {
+  command = plan
+
+  variables {
+    cluster_name = "drydock-eks"
+  }
+
+  expect_failures = [var.cluster_name]
+}
+
+run "a_cluster_named_drydocks_is_accepted" {
+  command = plan
+
+  variables {
+    cluster_name = "drydocks"
+  }
+}
+
 # --- versions, network, logs, boundary -----------------------------------------------------------
 
 run "a_patch_version_is_refused" {

@@ -19,6 +19,7 @@ func testSnapshot() Snapshot {
 }
 
 func TestValidateResult(t *testing.T) {
+	t.Parallel()
 	snapshot := testSnapshot()
 	valid := Finding{Severity: "high", Path: "source.go", Line: 8, Reasoning: "The error is discarded."}
 	for _, findings := range [][]Finding{{valid}, {}} {
@@ -32,6 +33,7 @@ func TestValidateResult(t *testing.T) {
 }
 
 func TestValidateRejectsMalformedAndUnanchoredResults(t *testing.T) {
+	t.Parallel()
 	s := testSnapshot()
 	wrap := func(findings string) string {
 		return "{\"base\":\"" + s.Base + "\",\"head\":\"" + s.Head + "\",\"findings\":" + findings + "}"

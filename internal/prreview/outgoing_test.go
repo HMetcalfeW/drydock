@@ -33,6 +33,7 @@ var refusedCredentialSuffixes = []string{
 }
 
 func TestOutgoingCredentialNamesAreRefused(t *testing.T) {
+	t.Parallel()
 	spellings := map[string][]string{}
 	for _, name := range refusedCredentialPaths {
 		spellings[name] = []string{name, "nested/dir/" + name, strings.ToUpper(name), name + "/inside.txt"}
@@ -61,6 +62,7 @@ func TestOutgoingCredentialNamesAreRefused(t *testing.T) {
 }
 
 func TestOrdinaryNamesStayAllowed(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		".github/workflows/ci.yml", ".github/workflows/release.yaml", ".gitlab-ci.yml", ".yarnrc.yml",
 		"service-account.yaml", "id_ecdsa.pub", ".envrc.example", "app.envelope.go", ".environment.yaml",
@@ -84,6 +86,7 @@ func TestOrdinaryNamesStayAllowed(t *testing.T) {
 }
 
 func TestPrepareRefusesCredentialName(t *testing.T) {
+	t.Parallel()
 	g := fixture(t, "sha1", false)
 	base := g.commitNested(t, "")
 	head := g.commitNested(t, base, fixtureFile{name: "deploy/Secrets.JSON", text: "synthetic-content"})
@@ -94,6 +97,7 @@ func TestPrepareRefusesCredentialName(t *testing.T) {
 }
 
 func TestEmbeddedPrivateKeys(t *testing.T) {
+	t.Parallel()
 	header := testKeyHeader
 	words := func(kind string) string { return "-----BEGIN " + kind + "PRIVATE KEY-----" }
 	pgp := "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----"
@@ -230,6 +234,7 @@ func TestEmbeddedPrivateKeys(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tt.deny, outgoingPrivateKey([]byte(tt.text)))
 
 			criteria := filepath.Join(t.TempDir(), "criteria.txt")
@@ -265,6 +270,7 @@ func TestEmbeddedPrivateKeys(t *testing.T) {
 
 // An older client sent these files and names, so its receipts and their saved results must still open.
 func TestReceiptFromOlderClientStaysReadable(t *testing.T) {
+	t.Parallel()
 	quoted := `{"private_key": "` + testKeyHeader + `\n` + testKeyFiller + `\n"}`
 	for _, tt := range []struct {
 		name      string

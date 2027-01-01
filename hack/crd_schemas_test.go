@@ -192,6 +192,24 @@ func TestCRDSchemasCheck(t *testing.T) {
 	}
 }
 
+func TestCRDSchemasIgnoresChartFoldersInTheWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	f := crdSchemasFixture(t)
+	f.commitFresh(t)
+	f.stub(t, "helm", helmFindsFolders+`echo "kind: CustomResourceDefinition"`)
+	versions := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
+	record := ociRecord(t, f.recordPath())
+	dir := t.TempDir()
+	plantChart(t, dir, "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds@"+
+		record["ghcr.io/kagent-dev/kagent/helm/kagent-crds:"+versions["KAGENT_VERSION"]])
+	plantChart(t, dir, "oci://cr.agentgateway.dev/charts/agentgateway-crds@"+
+		record["cr.agentgateway.dev/charts/agentgateway-crds:v"+versions["AGENTGATEWAY_VERSION"]])
+
+	res := f.runIn(t, dir, "crd-schemas.sh")
+	require.Equal(t, 0, res.code, res.stderr)
+	f.assertHelmRanFromRoot(t, 2)
+}
+
 func TestCRDSchemasUpdate(t *testing.T) {
 	t.Parallel()
 	f := crdSchemasFixture(t)

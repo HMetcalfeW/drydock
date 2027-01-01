@@ -21,6 +21,10 @@ func testReceipt() Receipt {
 	}
 }
 
+// The tests in this file are not parallel. A program that another test starts holds a copy of every open
+// descriptor until its exec, the receipt directory's lock included, so an unlock could seem not to work. Go runs
+// the parallel tests of the package only after these.
+
 func TestReceiptLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "receipt.json")

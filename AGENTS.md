@@ -63,18 +63,19 @@ they did and passes only when all three succeeded. Each of the three has a Go ca
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
 saves caches, except the tool archives, which `static` saves in any run that misses them. In CI `go test`
 stops a hung test after 10 minutes, before the job's limit of 15 (`TEST_TIMEOUT`, 40 minutes by default). Job
-`e2e` is eight shards,
+`e2e` is ten shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
-which waits out a four-minute grace, with the hostile repository test beside it), `cluster`
+which waits out a three-minute grace, with the hostile repository test beside it), `cluster`
 (`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
 `TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
-both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks` and `build`
-(the chart installed with `build.enabled` and the image that the shard builds first; one at a time,
-`TestBuildHarnessProof`, `TestBuildSandboxHoldsNoCredential`, `TestBuildAgentEgress`,
-`TestReviewAgentsHaveNoShellBesideBuild`, `TestOnlyBuildAgentsUseTheBuildHarness`,
-`TestBuildAgentRunsThroughGateway`, `TestBuildAgentAdmission` and, last, `TestCrashedBuildRunEndsFailed`, which
-kills the worker).
+both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks`, `build`,
+`limits` and `pool`. The last three install the chart with `build.enabled` and the image that each of them builds
+first, and each runs its tests one at a time: `build` runs `TestBuildHarnessProof`,
+`TestBuildSandboxHoldsNoCredential`, `TestBuildAgentEgress`, `TestReviewAgentsHaveNoShellBesideBuild`,
+`TestOnlyBuildAgentsUseTheBuildHarness`, `TestBuildAgentRunsThroughGateway`, `TestBuildAgentAdmission` and, last,
+`TestCrashedBuildRunEndsFailed`, which kills the worker; `limits` runs `TestBuildShellLimits`; `pool` runs
+`TestBuildFilesAndMemory` and then `TestBuildFullWorkerPool`.
 Every shard but `main` fails unless each of its tests passed. The uninstall test uninstalls the chart, so it
 runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
 is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the
@@ -85,9 +86,9 @@ local run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources and `install/core-schemas` for the core kinds, with no network), gitleaks (working tree and commit history)
-make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
-make test-unit # `make test` without ./hack: the tofu and Python tests, the race run and the 85.0% coverage gate
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources and `install/core-schemas` for the core kinds, with no network), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
+make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), run beside go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
+make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
@@ -97,10 +98,31 @@ make drift    # install/kagent-export matches what the pinned CLI would install;
 The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
 profile. When `static`, `unit`, `hack` or `image-scan` fails (a run in which one was cancelled and none failed
 leaves the issue alone), job `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and
-the next green nightly comments on it and closes it. The nightly also scans the published images (job
-`image-scan`, `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
-`install/accepted-vulnerabilities.json` does not accept, or an expired acceptance, fails it into the same issue,
-and pull requests, pushes and manual runs never run it.
+the next green nightly comments on it and closes it. The nightly also scans the published images (job `image-scan`,
+`make scan-published`, over `install/published-images.txt`): a Critical or High finding that
+`install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
+into the same issue. The same job then runs `make scan-platform` (`hack/image-scan.sh --platform`), also when the
+published scan failed, over the upstream images of the platform: the image lines of `install/oci-digests.txt`, the
+agentgateway, metrics-server, registry and PostgreSQL pins of `install/versions.env`, and the images that the
+charts of the install pin by digest. Those charts are `kagent`, `substrate`, `substrate-atelet` and
+`substrate-podcert`, the ones `hack/install-kagent.sh` installs and checks. Today `kagent` pins its harness images
+(claude-harness, codex-harness and golang-adk) and `substrate` its own agentgateway build, RustFS and the AWS CLI.
+The pinned `helm` renders each chart by its digest of `install/oci-digests.txt` with
+`install/kagent-export/values/<chart>.yaml`. A line that holds `@sha256:` must be
+`key: repository[:tag]@sha256:<64 lowercase hex>`, quoted or not, and its image is added whatever the key is. An
+`image`, `workerImage` or `guestImage` line without a digest must name a kagent or Substrate image of that record
+at its tag; an empty `workerImage` or `guestImage` is skipped. Any other line without a digest that holds
+`ghcr.io/kagent-dev/` must be `key: reference`, quoted or not, whatever the key, with a reference of that record at
+its tag. An image of another registry named only by tag under another key is not recognised. The images that only
+build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are left out. It only
+reports: the job summary gets the counts of Critical and High findings for each image and platform and no finding
+fails the run. It fails when a scan
+did not complete, when the summary cannot be written, when the list is malformed or has no image, when a chart
+lacks its values file or its line in the record or cannot be rendered, when a line of a chart breaks the rules
+above, when a chart renders no image, or when `kagent` or `substrate` pins none by digest. After
+`make drift`, `static` runs `make vulncheck` on the nightly (`go tool govulncheck ./...`, a `tool` directive of
+`go.mod`), which fails when the Go code reaches a vulnerability that the Go vulnerability database lists (needs
+network). Pull requests, pushes and manual runs run neither the two scans nor this check.
 The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when one of ten pins in `install/versions.env` is behind the highest stable `vX.Y.Z` tag of its upstream
 repository: `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
@@ -114,22 +136,22 @@ one could not be checked (a remote that does not answer within a minute, a remot
 with, or a pin that is missing or not a release version: never reported as up to date) and 3 when the script could
 not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that `hack/lib.sh` refuses, or a pin list in
 the script that asks for something it does not know). A stale pin keeps the nightly issue open, with a new comment
-each night, until the bump lands; each comment names the failing job and step, so a new lint, test or drift failure
-stays visible there (and a failure earlier in `static` skips the pin step that night). Pull requests, pushes and
-manual runs never run it, so a stale pin cannot put a failing check on a pull request; run `make check-latest-pins`
-yourself whenever you want
-the answer. A manual `workflow_dispatch` run executes every job but `image-scan`, `e2e` included, and never touches
-the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
-days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
-workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
-(or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
+each night, until the bump lands; each comment names the failing job and step, so a new lint, test, drift or
+vulnerability failure stays visible there (and a failure earlier in `static` skips the pin step that night). Pull
+requests, pushes and manual runs never run it, so a stale pin cannot put a failing check on a pull request; run
+`make check-latest-pins` yourself whenever you want the answer. A manual `workflow_dispatch` run executes every job
+but `image-scan`, `e2e` included, and never touches the issue. The schedule lives in `ci.yml`, the workflow that
+gates pull requests: after 60 days without repository activity GitHub disables a public repository's scheduled
+workflow, and a disabled workflow runs on no event. A later commit does not restart it. Re-enable it with
+`gh workflow enable ci.yml` (or from the Actions tab) before relying on the required checks of the first pull
+request after a long idle spell.
 
 Locally, run the tests for what you changed, not the whole suite: `go test ./hack -run '<Name>'` for a
 script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every
 pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
 only when you really need the whole suite (a change to shared helpers such as `hack/lib.sh`, or the coverage
 gate). The Go test runs of `make test`, `make test-unit` and `make test-hack` (not the `tofu` and python steps
-before them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
+beside them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
 `${XDG_CACHE_HOME:-$HOME/.cache}/drydock/test-slots`, shared by every worktree, and print a line and wait while
 all are taken; the kernel frees a slot when its run and everything it started have exited, even after a SIGKILL
 (`hack/test-slots.py`). CI takes no slot. The ./hack tests run in parallel: a new test calls `t.Parallel()`
@@ -144,7 +166,8 @@ make e2e
 make down
 ```
 
-The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip` and `openssl`). `make lint` checks that
+The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip`, `openssl` and, for `make lint` and
+`make test`, the system's `/usr/bin/python3`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and

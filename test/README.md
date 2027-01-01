@@ -115,7 +115,7 @@ make down    # when you are done
 `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock fixture, which `hack/orchestration-kind.sh test` sets in CI.
 `make e2e` allows 50 minutes, and CI shard `main` 90, because the workspace tests clone and wait for sandboxes.
 
-CI runs the same tests in job `e2e` on arm64, in eight shards, each on its own cluster. In each,
+CI runs the same tests in job `e2e` on arm64, in ten shards, each on its own cluster. In each,
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
 installs the gateway fixture, runs the `gatewayreview` acceptance and history tests and its two-caller tests
 (workspace runs and stopping a run) and then `make e2e` without the tests of the other shards. Each other shard
@@ -123,13 +123,15 @@ installs the same fixture and runs the tests the script lists for it, each of wh
 
 | Shard | Its tests |
 | --- | --- |
-| `sweep` | `TestPerRequestSweepRemovesAFailedAgent`, which waits out a four-minute grace (only this shard sets `orchestration.runStartMinutes`, to 3), with `TestHostileRepository` beside it |
+| `sweep` | `TestPerRequestSweepRemovesAFailedAgent`, which waits out a three-minute grace (only this shard sets `orchestration.runStartMinutes`, to 2), with `TestHostileRepository` beside it |
 | `cluster` | `TestCrashedRunEndsFailed` and `TestSandboxNetworkFromInside`, one at a time, then the uninstall test |
 | `profiles` | the inference profiles, deployment files, self-hosted models and reasoning effort |
 | `failures` | refused model calls, a dead backend, failed invocations and inference resilience |
 | `runs` | per-request Agents and their sessions |
 | `tasks` | tasks and runs through the gateway: stopping, listing, parallel runs, output schema, redelivery, personas |
-| `build` | the build agent: its image, credentials, network, admission and runs through the gateway, one at a time. The shard builds the image first and sets `build.enabled`. `TestCrashedBuildRunEndsFailed` runs last, because it kills the worker |
+| `build` | the build agent: its image, credentials, network, admission and runs through the gateway, one at a time. The shard builds the image first and sets `build.enabled`, as `limits` and `pool` do. `TestCrashedBuildRunEndsFailed` runs last, because it kills the worker |
+| `limits` | `TestBuildShellLimits`: a build sandbox's shell with a long command, a command past its timeout and a large output |
+| `pool` | `TestBuildFilesAndMemory`, then `TestBuildFullWorkerPool`: the worker's memory while a build runs, and more build runs than it holds |
 
 `TestCrashedRunEndsFailed` kills the worker pod that runs every sandbox. `TestSandboxNetworkFromInside` turns the
 sandbox shell on in the kagent controller's configuration, sends requests from inside a sandbox and turns the shell
