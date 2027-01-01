@@ -13,6 +13,7 @@ STAMP_FORMAT=2
 BUILD_TMP=""
 GO_VERSION_ACTUAL=""
 GO_ENV_STAMP=""
+WANT_STAMP=""
 
 cleanup() {
   if [ -n "${BUILD_TMP:-}" ]; then
@@ -45,13 +46,20 @@ read_go_env() {
   fi
 }
 
+sha256_checked() {
+  local file="$1" out=""
+  out="$(sha256_of "$file")" || return 1
+  [[ "$out" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$out"
+}
+
 compute_stamp() {
-  local config_sha gcl_sha wrapper_sha
-  config_sha="$(sha256_of "$CONFIG")"
-  gcl_sha="$(sha256_of "$GCL_BIN")"
-  wrapper_sha="$(sha256_of "${BASH_SOURCE[0]}")"
-  printf 'format=%s\nwrapper=%s\nconfig=%s\ngolangci-lint=%s\ngo=%s\n' \
-    "$STAMP_FORMAT" "$wrapper_sha" "$config_sha" "$gcl_sha" "$GO_ENV_STAMP"
+  local config_sha="" gcl_sha="" wrapper_sha=""
+  config_sha="$(sha256_checked "$CONFIG")" || die "failed to hash $CONFIG"
+  gcl_sha="$(sha256_checked "$GCL_BIN")" || die "failed to hash $GCL_BIN"
+  wrapper_sha="$(sha256_checked "${BASH_SOURCE[0]}")" || die "failed to hash ${BASH_SOURCE[0]}"
+  WANT_STAMP="$(printf 'format=%s\nwrapper=%s\nconfig=%s\ngolangci-lint=%s\ngo=%s' \
+    "$STAMP_FORMAT" "$wrapper_sha" "$config_sha" "$gcl_sha" "$GO_ENV_STAMP")"
 }
 
 cached_ok() {
@@ -99,10 +107,9 @@ main() {
   [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] ||
     die "$CONFIG is missing"
   read_go_env
-  local want_stamp
-  want_stamp="$(compute_stamp)"
-  if ! cached_ok "$want_stamp"; then
-    build_custom "$want_stamp" "$GO_VERSION_ACTUAL"
+  compute_stamp
+  if ! cached_ok "$WANT_STAMP"; then
+    build_custom "$WANT_STAMP" "$GO_VERSION_ACTUAL"
   fi
   exec "$DEST" "$@"
 }

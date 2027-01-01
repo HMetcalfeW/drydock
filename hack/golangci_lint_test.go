@@ -470,6 +470,30 @@ chmod 0755 "$dest/custom-gcl"
 		}
 	})
 
+	t.Run("checksum tool failure fails closed without building or writing empty digest", func(t *testing.T) {
+		t.Parallel()
+		f := newGolangciFixture(t)
+		f.stub(t, "sha256sum", `echo "simulated sha256sum failure" >&2; exit 1`)
+
+		res := f.run(t, "golangci-lint.sh", []string{"run"})
+		require.NotEqual(t, 0, res.code, "hash failure must abort")
+		assert.Contains(t, res.stderr, "failed to hash")
+		assert.Empty(t, f.callsTo(t, "golangci-lint"), "must not build when checksum fails")
+		assert.NoFileExists(t, filepath.Join(f.root, ".bin", ".custom-gcl.stamp"))
+	})
+
+	t.Run("malformed checksum output fails closed without reusing stale cache", func(t *testing.T) {
+		t.Parallel()
+		f := newGolangciFixture(t)
+		require.Equal(t, 0, f.run(t, "golangci-lint.sh", []string{"run"}).code)
+		f.stub(t, "sha256sum", `printf 'not-a-digest  %s\n' "$1"`)
+
+		res := f.run(t, "golangci-lint.sh", []string{"run"})
+		require.NotEqual(t, 0, res.code, "malformed digest must abort")
+		assert.Contains(t, res.stderr, "failed to hash")
+		assert.Len(t, f.callsTo(t, "custom-gcl"), 1, "must not execute cached binary on malformed digest")
+	})
+
 	t.Run("previous-format stamp triggers rebuild and updates stamp", func(t *testing.T) {
 		t.Parallel()
 		f := newGolangciFixture(t)
