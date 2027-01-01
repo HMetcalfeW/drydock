@@ -407,12 +407,6 @@ func TestMakeCheckLatestPinsOnlyOnItsOwn(t *testing.T) {
 	f := makeFixture(t)
 	copyFile(t, filepath.Join(repoRoot(t), "hack", "check-latest-pins.sh"), filepath.Join(f.root, "hack", "check-latest-pins.sh"), 0o700)
 
-	t.Run("the target runs the script", func(t *testing.T) {
-		res := f.make(t, "-n", "check-latest-pins")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, "hack/check-latest-pins.sh")
-	})
-
 	t.Run("the target is documented in make help", func(t *testing.T) {
 		res := f.make(t, "help")
 		require.Equal(t, 0, res.code, res.stderr)
@@ -617,13 +611,14 @@ func TestCheckLatestPinsSIGTERMKillsTheFetchInProgress(t *testing.T) {
 	assert.Len(t, strings.Fields(readFileString(t, pidFile)), 1, "no second fetch started after the signal")
 }
 
-// A nightly check fails only if make hands on its command's status, so each recipe is one line, pinned as
-// written: `make -n` drops a `-` prefix.
+// These are the make targets that only the nightly runs. Each fails only if make hands on its command's status,
+// so each recipe is one line, pinned as written: `make -n` drops a `-` prefix.
 func TestNightlyCheckRecipes(t *testing.T) {
 	t.Parallel()
 	makefile := readRepoFile(t, "Makefile")
 	assert.Empty(t, regexp.MustCompile(`(?m)^ *\.IGNORE\b.*`).FindString(makefile), "make would go on past a failure")
 	for _, tt := range []struct{ target, recipe string }{
+		{"check-latest-pins", "\thack/check-latest-pins.sh"},
 		{"vulncheck", "\tgo tool govulncheck ./..."},
 		{"scan-published", "\thack/image-scan.sh --published"},
 		{"scan-platform", "\thack/image-scan.sh --platform"},
