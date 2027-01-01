@@ -366,10 +366,12 @@ while `orchestration.snapshotImage` names its image.
 |---|---|---|---|---|
 | N1 | Another pod cannot connect to the controller, the callers' gateway, the inference gateway, the filter or the mock, unless it is a host-network pod, a privileged pod or a pod with a trusted label | drydock | Proven in CI | Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. No test tries the three exceptions. The claim needs a cluster network that enforces NetworkPolicy. The inference gateway has no login of its own, so this rule is all that keeps other pods from using your provider key. Substrate's `ate-controller` has the right to change or delete these rules, which is read in its chart and not tested. See [Who can reach the controller](#who-can-reach-the-controller) |
 | N2 | The controller refuses a request with no credential, with a text that does not have the form of a token, or with a Kubernetes token made for another service | kagent, drydock config | Proven in CI | Cluster: `TestControllerRequiresAuthentication` (`test/e2e/security_test.go`). These are the only bad credentials it tries. The controller does accept a made-up token with no valid signature, so N1 is the real barrier. No test records that |
-| N3 | The bundled database and object store refuse strangers | kagent and Substrate | No test | We have not checked this. Both are development-grade, and no test tries to connect to them |
+| N3 | The bundled database and object store refuse strangers | drydock for the database, Substrate for the object store | Partly proven | A drydock network rule admits only the kagent controller and Substrate's API server to the database. Render: `TestPlatformNetworkPolicies` (`charts/platform_network_policies_test.go`). Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. `TestDatabaseAdmitsItsClients` (`test/e2e/admitted_clients_test.go`) shows that the two clients still connect. The exceptions of N1 apply, `kubectl exec` and `kubectl port-forward` are not affected, and `helm uninstall drydock` removes the rule and opens the port again. We have not checked the object store: no test tries to connect to it. Both are development-grade |
 | N4 | Before the drydock chart is installed, and after it is removed, no pod can reach the controller, unless it is a host-network or privileged pod | drydock | Proven in CI | Cluster: `TestControllerPolicySurvivesChartUninstall` (`test/e2e/uninstall_test.go`) removes the chart and tries to connect from an ordinary pod. Script: `TestInstallKagentBasePolicy` (`hack/install_kagent_policy_test.go`) shows that the rule is applied before kagent is installed. A controller pod that has just started may be open for a moment. See [Who can reach the controller](#who-can-reach-the-controller) |
 | N5 | No chart setting turns the security rules off | drydock | Proven in CI | Render: `TestTemplatesStatic` (`charts/charts_test.go`), `TestSecurityCannotBeSwitchedOff` (`charts/charts_test.go`) |
 | N6 | The local gateway's certificate authority cannot vouch for any other site | drydock | Proven in CI | Script: `TestLocalGatewayInstalls` (`hack/local_gateway_test.go`) reads the limits of the authority that the script makes. `TestLocalGatewayCAVouchesForNoOtherHost` (`hack/local_gateway_test.go`) shows that clients enforce such limits |
+| N7 | Another pod cannot connect to the configuration port of agentgateway's controller (9978), unless it is a host-network pod, a privileged pod or a pod with a gateway's label in `kagent` or `drydock-inference` | drydock | Proven in CI | Render: `TestPlatformNetworkPolicies` (`charts/platform_network_policies_test.go`). Cluster: `TestNetworkPoliciesIsolateTheStack` (`test/e2e/security_test.go`), with an ordinary pod in each of two namespaces. `TestGatewayControllerAdmitsItsGateways` (`test/e2e/admitted_clients_test.go`) shows that the gateways still connect. The rule admits no pod to the controller's other ports, which no test tries. `helm uninstall drydock` removes the rule and opens the port again |
+| N8 | The namespace `drydock-inference`, where the provider keys are, refuses a new pod that does not meet the `restricted` Pod Security level, a host-network or privileged pod included | Kubernetes, drydock config | Proven in CI | Script: `TestProfileNamespace` (`hack/profile_namespace_test.go`) and `TestInstallGateway` (`hack/install_gateway_test.go`) show that both scripts set the label. Cluster: `TestInferenceNamespaceEnforcesRestricted` (`test/e2e/gateway_hardening_test.go`) shows, as dry runs, that a privileged pod is refused and that the pods there would be admitted again. `make gateway` and `make profile` set the label, not the chart, so it stays after `helm uninstall drydock`. Whoever may change the namespace can remove it. `kagent` and `ate-system` carry no such label |
 
 ### Who can reach the controller
 
@@ -388,18 +390,14 @@ The controller treats every caller that gets in as an administrator of kagent. S
   which can take over its node. Either one reaches the controller. It also reaches the inference gateway,
   which has no login, so it can use your provider key. A pod that mounts files of the node (`hostPath`) can often
   take over the node too. The rights to create such a pod, and to run a command in one that is already there,
-  belong to administrators only. drydock sets up nothing that forbids these pods. Kubernetes can: its Pod
-  Security level `baseline` refuses all three kinds in a namespace where you turn it on. Use it in your other
-  namespaces. Do not use it in `kagent` or `ate-system`, or agents would stop working. The worker pods in
+  belong to administrators only. drydock forbids these pods in `drydock-inference` alone, where the provider
+  keys are (N8). Kubernetes can forbid them elsewhere: its Pod Security level `baseline` refuses all three kinds
+  in a namespace where you turn it on. Use it in your other namespaces. Do not use it in `kagent` or
+  `ate-system`, or agents would stop working: drydock puts no Pod Security label on either. The worker pods in
   `kagent` are not privileged, but they run as root with powerful capabilities (`SYS_ADMIN` and `NET_ADMIN`
   among them), a `hostPath` volume and no seccomp or AppArmor profile, so neither `baseline` nor `restricted`
   admits them. Substrate's `atelet` in `ate-system` mounts files of the node.
   That is read in the source and chart of Substrate 1.1.0. No test checks it on a running pod.
-  You can turn `baseline` on in `drydock-inference` too, where the provider keys are. drydock sets no level
-  there. Its pods are written to pass the stricter `restricted`: `TestAgentgatewayHardening`
-  (`test/e2e/gateway_hardening_test.go`) dry-runs that level for the gateway pods, and `TestPodsMeetRestricted`
-  (`charts/pod_hardening_test.go`) checks the chart's Deployments. No test yet runs the namespace with a level
-  turned on.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
 - Some upstream parts hold such rights already. They are read in the pinned charts. A test checks one
@@ -420,6 +418,18 @@ The controller treats every caller that gets in as an administrator of kagent. S
   it.
 - Traffic from the node itself is never filtered. That is why a host-network pod gets through.
 - A cluster from before the rule in N4 needs `make install` once more.
+
+## Admission rules and gateway limits
+
+The chart also installs two admission policies that act on the whole cluster, not only on drydock's
+namespaces. They are the Kubernetes project's workaround for CVE-2026-126533, which Kubernetes 1.37.4 fixes.
+Both fail closed. They act on requests that reach admission, and `helm uninstall drydock` removes them.
+
+| # | Claim | From | Status | Evidence and limits |
+|---|---|---|---|---|
+| K1 | The API server refuses to create or update an object whose `ownerReferences` name is not a valid object name (it holds `/` or `%`, or is `.` or `..`) | Kubernetes, drydock config | Proven in CI | Render: `TestClusterPolicies` (`charts/cluster_policies_test.go`). Cluster: `TestOwnerReferenceNamesAdmission` (`test/e2e/security_test.go`) tries such names at creation and in an update, as dry runs, and creates objects with a real owner and with none. `TestOwnerNameCensus` (`test/e2e/main_test.go`) finds no name that would be refused on the stored objects of five namespaces. `TestMain` (`test/e2e/main_test.go`) fails the run if either policy refused something that no test saw. An object that is already stored is not checked until something updates it |
+| K2 | The API server refuses the garbage collector's ServiceAccount and `kube-controller-manager` a connection to the proxy of a pod, a Service or a node | Kubernetes, drydock config | Proven in CI | Render: `TestClusterPolicies` (`charts/cluster_policies_test.go`). Cluster: `TestGarbageCollectorProxyAdmission` (`test/e2e/security_test.go`) asks under both names, and as the cluster's administrator, whom the policy does not refuse. Kubernetes' own permissions can refuse `kube-controller-manager` first, so the test asks under that name with the group `system:masters`, which they let through, and requires the policy's refusal |
+| K3 | The proxy pod of each gateway has a memory limit and a limit on the disk it uses | drydock and Kubernetes | Proven in CI | Render: `TestGatewayLimits` (`charts/gateway_limits_test.go`) and `TestGatewayLimitsRefused` (`charts/gateway_limits_test.go`). Cluster: `TestGatewayProxyLimits` (`test/e2e/gateway_hardening_test.go`) reads the limits on the running pods. No test drives a proxy past a limit. The limits do not bound CPU. [You can change them](deployment.md#limits-of-the-gateway-proxies) |
 
 ## No automatic second run
 

@@ -763,12 +763,15 @@ unset name found
 [ "$absent" = 0 ] || exit 2
 
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
-# the models that reference it. The chart itself renders no Namespace.
+# the models that reference it. The chart itself renders no Namespace. install-gateway.sh applies the same
+# manifest with the same field manager, so both carry the Pod Security label: an apply without it would remove it.
 kubectl apply --server-side -f - <<NAMESPACE
 apiVersion: v1
 kind: Namespace
 metadata:
   name: $ns
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
 NAMESPACE
 
 # store_failed SECRET STATUS: a store that fails stops the run here, before Helm, with the exit status of the

@@ -1,4 +1,72 @@
 ---
+# Source: drydock/templates/security/networkpolicy-agentgateway.yaml
+# The agentgateway controller's configuration port :9978 takes traffic only from gateway pods in kagent and in
+# the release namespace, where the chart puts its Gateways (gateway_namespaces in hack/install-gateway.sh
+# lists the two namespaces the controller may write Gateways in). No pod reaches its other ports.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentgateway-controller
+  namespace: agentgateway-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway
+      app.kubernetes.io/instance: agentgateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kagent
+          podSelector:
+            matchExpressions:
+              - key: gateway.networking.k8s.io/gateway-name
+                operator: Exists
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: drydock-inference
+          podSelector:
+            matchExpressions:
+              - key: gateway.networking.k8s.io/gateway-name
+                operator: Exists
+      ports:
+        - protocol: TCP
+          port: 9978
+
+---
+# Source: drydock/templates/security/networkpolicy-database.yaml
+# The bundled PostgreSQL of `kagent install`, which kagent and Substrate share, takes traffic only from
+# the two programs that hold its connection strings: the kagent controller and the Substrate API server.
+# `kubectl exec` and `kubectl port-forward` are unaffected.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-database
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/component: database
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kagent
+              app.kubernetes.io/component: controller
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: ate-api-server
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
 # Source: drydock/templates/security/networkpolicy-inference.yaml
 # The gateway :8080 takes traffic only from the Substrate egress gateway, and the mock only from
 # the gateway, so a pod elsewhere in the cluster cannot reach a model backend directly.
@@ -307,6 +375,16 @@ spec:
     tag: v1.8.1
     digest: sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
     pullPolicy: IfNotPresent
+  # cpu and memory restate upstream's default requests, which stay beside limits. ephemeral-storage is set
+  # because Kubernetes would otherwise copy its limit into the request.
+  resources:
+    limits:
+      memory: 1024Mi
+      ephemeral-storage: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+      ephemeral-storage: 64Mi
   service:
     spec:
       type: ClusterIP
@@ -463,6 +541,61 @@ spec:
   actorJwt:
     audiences:
       - https://api.anthropic.com
+
+---
+# Source: drydock/templates/security/admission-cluster.yaml
+# Two cluster-wide admission policies: the Kubernetes project's workaround for CVE-2026-126533
+# (kubernetes/kubernetes issue 144790, as corrected on 2026-12-10), which Kubernetes 1.37.4 fixes. The
+# text below is the project's own; only the names differ, and both bindings deny. Both fail closed.
+#
+# drydock-ownerreference-names: refuses a create or update of any object, in any namespace, whose
+# ownerReferences name is not a valid object name (it holds '/' or '%', or is '.' or '..').
+# drydock-garbage-collector-no-proxy: refuses a connection to a pods, services or nodes proxy
+# subresource by the garbage collector's ServiceAccount or by kube-controller-manager.
+#
+# The API server applies no admission policy to policies or bindings, so a binding can always be deleted.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-ownerreference-names
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   ["*"]
+      apiVersions: ["*"]
+      operations:  ["CREATE", "UPDATE"]
+      resources:   ["*/*"]
+  validations:
+  - expression: >-
+      !has(object.metadata) || !has(object.metadata.ownerReferences) ||
+      object.metadata.ownerReferences.all(o,
+        !o.name.contains('/') && !o.name.contains('%') &&
+        o.name != '.' && o.name != '..')
+    message: "ownerReferences[].name must be a valid object name (no '/', '%', '.', '..')"
+
+---
+# Source: drydock/templates/security/admission-cluster.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-garbage-collector-no-proxy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:   [""]
+      apiVersions: ["v1"]
+      operations:  ["CONNECT"]
+      resources:   ["pods/proxy", "services/proxy", "nodes/proxy"]
+  matchConditions:
+  - name: garbage-collector
+    expression: >-
+      request.userInfo.username == 'system:serviceaccount:kube-system:generic-garbage-collector' ||
+      request.userInfo.username == 'system:kube-controller-manager'
+  validations:
+  - expression: "false"
+    message: "the garbage collector does not use proxy subresources"
 
 ---
 # Source: drydock/templates/security/admission.yaml
@@ -638,6 +771,26 @@ spec:
           (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
         oldObject.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] || k in object.metadata)
       messageExpression: "'refused: ' + request.userInfo.username + ' may not ' + request.operation + ' ' + request.resource.resource + ' ' + request.namespace + '/' + request.name + ' (configuration is written only by the drydock release or the per-request creator)'"
+
+---
+# Source: drydock/templates/security/admission-cluster.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-ownerreference-names
+spec:
+  policyName: drydock-ownerreference-names
+  validationActions: ["Deny"]
+
+---
+# Source: drydock/templates/security/admission-cluster.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-garbage-collector-no-proxy
+spec:
+  policyName: drydock-garbage-collector-no-proxy
+  validationActions: ["Deny"]
 
 ---
 # Source: drydock/templates/security/admission.yaml

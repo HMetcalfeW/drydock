@@ -146,6 +146,14 @@ subjects:
 
 var admissionPolicies = []string{controllerPolicy, perRequestPolicy, reservedPolicy}
 
+// allPolicyNames is every policy the release renders, sorted: admissionPolicies and the two cluster-wide
+// ones, whose content TestClusterPolicies pins.
+func allPolicyNames() []string {
+	names := append([]string{ownerNamesPolicy, proxyDeniedPolicy}, admissionPolicies...)
+	slices.Sort(names)
+	return names
+}
+
 // releaseTemplates lists the AgentTemplates the render installs, sorted.
 func releaseTemplates(docs []rendered) []string {
 	names := []string{}
@@ -219,10 +227,10 @@ func namesOf(docs []rendered, kind string) []string {
 // workspace: true itself.
 func admissionViolations(docs []rendered, bound bool, ownWorkspace ...string) []string {
 	var bad []string
-	if got := namesOf(docs, "ValidatingAdmissionPolicy"); !slices.Equal(got, admissionPolicies) {
+	if got := namesOf(docs, "ValidatingAdmissionPolicy"); !slices.Equal(got, allPolicyNames()) {
 		bad = append(bad, fmt.Sprintf("ValidatingAdmissionPolicies are %v", got))
 	}
-	if got := namesOf(docs, "ValidatingAdmissionPolicyBinding"); !slices.Equal(got, admissionPolicies) {
+	if got := namesOf(docs, "ValidatingAdmissionPolicyBinding"); !slices.Equal(got, allPolicyNames()) {
 		bad = append(bad, fmt.Sprintf("ValidatingAdmissionPolicyBindings are %v", got))
 	}
 	for name, spec := range wantPolicySpecs(workspaceTemplates(docs, ownWorkspace...), docs) {
@@ -244,7 +252,7 @@ func admissionViolations(docs []rendered, bound bool, ownWorkspace ...string) []
 	}
 	for _, kind := range []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"} {
 		for _, d := range ofKind(docs, kind) {
-			if d.source != "" && d.source != admissionSource {
+			if d.source != "" && d.source != admissionSource && !clusterPolicyObject(d) {
 				bad = append(bad, kind+" from "+d.source)
 			}
 		}

@@ -262,6 +262,14 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   while `build.enabled` is on. With it off the policy's text is unchanged. A
   decision model is reachable only through the 8081 rule; never widen it, and never let a sandbox or
   an agent reach 8081.
+- The two cluster policies in `templates/security/admission-cluster.yaml` are static, act on the whole cluster
+  and fail closed. If one refuses what it should not, delete its binding:
+  `kubectl delete validatingadmissionpolicybinding drydock-ownerreference-names` or
+  `kubectl delete validatingadmissionpolicybinding drydock-garbage-collector-no-proxy`.
+- The chart writes NetworkPolicies into `agentgateway-system` and `kagent`, so both namespaces must exist
+  before the release installs.
+- `hack/install-gateway.sh` and `hack/profile.sh` both apply the Namespace `drydock-inference` and must carry
+  the same manifest: an apply without its Pod Security label would remove it.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
 - A limit we pick (a size, a time, a count or a threshold) is a chart value with a default, a closed
@@ -285,7 +293,10 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   with "could not find schema".
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
-  write `RoleBinding` there.
+  write `RoleBinding` there. It also needs a peer in the agentgateway controller's NetworkPolicy
+  (`charts/drydock/templates/security/networkpolicy-agentgateway.yaml`, port 9978), or its proxy cannot
+  fetch its configuration. `TestGatewayNamespacesMatchControllerPolicy`
+  (`charts/platform_network_policies_test.go`) fails when the two lists of namespaces differ.
 - Every Deployment the chart renders meets the restricted Pod Security Standard, turns service links off, sets
   a memory limit and an ephemeral-storage limit, and mounts no ServiceAccount token unless it calls the
   Kubernetes API (the filter does). `TestPodsMeetRestricted` checks every rendered Deployment, a new one

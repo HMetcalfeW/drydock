@@ -235,7 +235,8 @@ func wsManifest(withExpiry bool) string {
 }
 
 // wsNamespace is what profile.sh applies before the Secret; the kubectl stub records every manifest in order.
-const wsNamespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: drydock-inference\n"
+const wsNamespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: drydock-inference\n" +
+	"  labels:\n    pod-security.kubernetes.io/enforce: restricted\n"
 
 func (f *fixture) manifestApplied(t *testing.T) string {
 	t.Helper()
