@@ -236,6 +236,14 @@ exec /bin/mv "$@"`)
 		{name: "a download that cannot be hashed", arrange: failHashing("*/.cache/fetch.*"), want: func(tf *toolsFixture) string {
 			return "could not hash the download of " + expectedURL(tf.pins, "kubectl", "darwin-arm64")
 		}},
+		{name: "a temporary file that cannot be written", arrange: func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			tf.stub(t, "mktemp", `path="$(/usr/bin/mktemp "$@")" || exit 1
+case "$path" in */.cache/binaries.*) chmod 400 "$path" ;; esac
+printf '%s\n' "$path"`)
+		}, want: func(tf *toolsFixture) string {
+			return "could not write " + filepath.Join(tf.root, "install", "binaries.sha256")
+		}},
 		{name: "a file that cannot be moved into place", arrange: failMoving("*/binaries.sha256"), want: func(tf *toolsFixture) string {
 			return "could not write " + filepath.Join(tf.root, "install", "binaries.sha256")
 		}},
