@@ -53,17 +53,29 @@ check_dockerfiles() {
     ! -name '*.dockerignore' -print | LC_ALL=C sort)
 }
 
+# Reads the file REL into CONTENT. Reports a mismatch and returns 1 when it holds a byte other than printable
+# ASCII, tab, LF and CR, so that no line is read as another one: bash 5's read drops a NUL. LC_ALL=C makes
+# the range space to ~ the printable ASCII.
+read_ascii() {
+  local rel="$1" LC_ALL=C
+  CONTENT=""
+  # read returns 0 only at a NUL, so 1 is a whole file without one.
+  if IFS= read -r -d '' CONTENT <"$ROOT/$rel" || [[ "$CONTENT" == *[!$'\t\n\r '-~]* ]]; then
+    fail "$rel holds a byte other than printable ASCII, tab, LF and CR"
+    return 1
+  fi
+}
+
 check_opentofu() {
-  local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1" content=""
+  local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1"
   [ -f "$file" ] || {
     fail "$rel is missing"
     return 0
   }
-  # The whole file, read once: read returns 1 at the end of a file that holds no NUL.
-  IFS= read -r -d '' content <"$file" || true
-  [[ "$content" == *"~> $OPENTOFU_VERSION"* ]] ||
+  read_ascii "$rel" || return 0
+  [[ "$CONTENT" == *"~> $OPENTOFU_VERSION"* ]] ||
     fail "$rel lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
-  [[ "$content" == *"\"$provider_ver\""* ]] ||
+  [[ "$CONTENT" == *"\"$provider_ver\""* ]] ||
     fail "$rel lacks $label provider version $provider_ver"
 }
 
@@ -197,6 +209,7 @@ check_oci_digests() {
     fail "install/oci-digests.txt is missing; $fix"
     return 0
   }
+  read_ascii install/oci-digests.txt || return 0
   refs="$(oci_references)"
   # The record is read once: recorded holds the reference of each of its lines, for the count below.
   recorded=()

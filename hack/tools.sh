@@ -111,13 +111,24 @@ resolve() {
 # field does not start with #. Fields are separated by spaces and tabs; the groups are the first and second.
 DATA_LINE='^[[:blank:]]*([^#[:blank:]][^[:blank:]]*)([[:blank:]]+([^[:blank:]]+))?'
 
-# The two files are read and searched with builtins only, so that --check-binaries reads each once and
-# starts no process for any of its rows. LC_ALL=C: a stray byte must not make a line stop being data.
+# The two files are read and searched with builtins only, so that --check-binaries starts no process for
+# any of its rows.
+
+# Dies when FILE holds a byte other than printable ASCII, tab, LF and CR, so that no line is read as another
+# one: bash 5's read drops a NUL. LC_ALL=C makes the range space to ~ the printable ASCII.
+require_ascii() {
+  local content="" LC_ALL=C
+  # read returns 0 only at a NUL, so 1 is a whole file without one.
+  if IFS= read -r -d '' content <"$1" || [[ "$content" == *[!$'\t\n\r '-~]* ]]; then
+    die "${1#"$ROOT/"} holds a byte other than printable ASCII, tab, LF and CR"
+  fi
+}
 
 # Reads install/checksums.txt: SUM_SHA[i] and SUM_ASSET[i] are the two fields of its i-th data line.
 load_checksums() {
-  local line LC_ALL=C
+  local line
   [ -f "$CHECKSUMS" ] || die "missing $CHECKSUMS"
+  require_ascii "$CHECKSUMS"
   SUM_SHA=()
   SUM_ASSET=()
   while IFS= read -r line || [ -n "$line" ]; do
@@ -162,7 +173,8 @@ fetch_cached() {
 
 # Reads install/binaries.sha256: BIN_LINE[i] is its i-th data line as written, BIN_KEY[i] its second field.
 load_binaries() {
-  local line LC_ALL=C
+  local line
+  require_ascii "$BINARIES"
   BIN_LINE=()
   BIN_KEY=()
   while IFS= read -r line || [ -n "$line" ]; do

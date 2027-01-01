@@ -745,9 +745,25 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 	tests := []struct {
 		name       string
 		mutate     func(t *testing.T, f *fixture)
+		env        []string
 		wantStderr []string
 	}{
 		{name: "the committed record"},
+		{name: "a NUL inside a reference", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			data := readFileString(t, f.recordPath())
+			require.Contains(t, data, chart)
+			f.write(t, "install/oci-digests.txt", strings.Replace(data, chart, "ghcr\x00"+strings.TrimPrefix(chart, "ghcr"), 1))
+		}, wantStderr: []string{"install/oci-digests.txt holds a byte other than printable ASCII, tab, LF and CR", "1 version mismatch"}},
+		{name: "a letter outside ASCII in a comment", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.write(t, "install/oci-digests.txt", readFileString(t, f.recordPath())+"# \u00e9\n")
+		}, env: []string{"LANG=en_US.UTF-8"},
+			wantStderr: []string{"install/oci-digests.txt holds a byte other than printable ASCII, tab, LF and CR", "1 version mismatch"}},
+		{name: "a pattern that matches pinned references", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.write(t, "install/oci-digests.txt", readFileString(t, f.recordPath())+"ghcr.io/* "+otherDigest+"\n")
+		}, wantStderr: []string{"records ghcr.io/*, which no pinned version uses", "1 version mismatch"}},
 		{name: "a line no pin uses", mutate: editRecord(chart, chart+" "+otherDigest, "ghcr.io/kagent-dev/substrate/extra:v1 "+otherDigest),
 			wantStderr: []string{"records ghcr.io/kagent-dev/substrate/extra:v1, which no pinned version uses", "1 version mismatch"}},
 		{name: "a line is missing", mutate: editRecord(chart),
@@ -795,7 +811,7 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}
-			res := f.run(t, "check-versions.sh", nil)
+			res := f.run(t, "check-versions.sh", nil, tc.env...)
 			if tc.wantStderr == nil {
 				assert.Equal(t, 0, res.code, res.stderr)
 				return

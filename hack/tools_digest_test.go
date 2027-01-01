@@ -294,12 +294,49 @@ func TestToolsCheckBinariesLines(t *testing.T) {
 	bare := logged + ": linux-amd64/jq is a bare binary, so its digest is its asset's"
 	problems := func(n string) string { return "tools.sh: error: " + n + " problem(s) in install/binaries.sha256" }
 	ignored := "\n# a comment\n   # an indented one\n \t \n#x linux-amd64/jq y\n"
+	replaced := func(from, to string) func(*testing.T, string) string {
+		return func(t *testing.T, data string) string {
+			t.Helper()
+			require.Contains(t, data, from)
+			return strings.Replace(data, from, to, 1)
+		}
+	}
+	oddByte := func(rel string) []string {
+		return []string{"tools.sh: error: " + rel + " holds a byte other than printable ASCII, tab, LF and CR"}
+	}
+	// A locale in which bytes outside ASCII can be printable characters.
+	utf8Locale := []string{"LANG=en_US.UTF-8"}
 	cases := []struct {
 		name  string
 		edits map[string]func(*testing.T, string) string
+		env   []string
 		want  []string // the whole of stderr; nil means the check passes
 	}{
 		{name: "the committed files"},
+		{name: "an indented line is an entry", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("  \tlonely\n"),
+		}, want: []string{logged + " has 37 entries, want 36", problems("1")}},
+		{name: "a NUL inside a key of binaries.sha256", edits: map[string]func(*testing.T, string) string{
+			binaries: replaced("linux-amd64/jq", "linux-am\x00d64/jq"),
+		}, want: oddByte(binaries)},
+		{name: "a NUL inside an asset of checksums.txt", edits: map[string]func(*testing.T, string) string{
+			checksums: replaced(jqAsset, "  jq-linux-am\x00d64\n"),
+		}, want: oddByte(checksums)},
+		{name: "a byte that is not UTF-8 on a line of binaries.sha256", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("\xff\n"),
+		}, env: utf8Locale, want: oddByte(binaries)},
+		{name: "a byte that is not UTF-8 on a line of checksums.txt", edits: map[string]func(*testing.T, string) string{
+			checksums: appended("\xff\n"),
+		}, env: utf8Locale, want: oddByte(checksums)},
+		{name: "a letter outside ASCII in a comment of binaries.sha256", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("# \u00e9\n"),
+		}, env: utf8Locale, want: oddByte(binaries)},
+		{name: "a letter outside ASCII in a comment of checksums.txt", edits: map[string]func(*testing.T, string) string{
+			checksums: appended("# \u00e9\n"),
+		}, env: utf8Locale, want: oddByte(checksums)},
+		{name: "a control byte", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("# \x01\n"),
+		}, want: oddByte(binaries)},
 		{name: "comments and blank lines", edits: map[string]func(*testing.T, string) string{
 			binaries: appended(ignored), checksums: appended(ignored),
 		}},
@@ -355,7 +392,7 @@ func TestToolsCheckBinariesLines(t *testing.T) {
 				f.write(t, rel, edit(t, readFileString(t, filepath.Join(f.root, rel))))
 			}
 
-			res := f.run(t, "tools.sh", []string{"--check-binaries"})
+			res := f.run(t, "tools.sh", []string{"--check-binaries"}, tc.env...)
 
 			if tc.want == nil {
 				assert.Equal(t, 0, res.code, res.stderr)
