@@ -277,7 +277,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	t.Run("runs mock acceptance and the e2e suite", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv("INFERENCE_PROFILE=bedrock")...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv("INFERENCE_PROFILE=bedrock")...)
 		require.Zero(t, up.code, up.stderr)
 		output, err := os.ReadFile(filepath.Join(f.rec, "output"))
 		require.NoError(t, err)
@@ -360,7 +360,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	t.Run("admits exactly the listed agents and installs only the overlays the mock profile can serve", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
@@ -400,7 +400,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	t.Run("gives make e2e the synthetic private repository for one caller only", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		res := f.run(t, kindFixtureScript, []string{"test", "main"},
 			f.kindEnv("DRYDOCK_E2E_PRIVATE_VALUES=/planted/values.yaml")...)
@@ -427,7 +427,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		f.goStub(t, ciGo, "1.27.4", kindGoStub)
 		writeFile(t, filepath.Join(f.stubs, "go"), "#!/bin/sh\necho 'go version go1.26.11 linux/arm64'\nexit 1\n", 0o700)
 		path := "PATH=" + ciGo + ":" + f.stubs + ":" + f.sys
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv(path)...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv(path)...)
 		require.Zero(t, up.code, up.stderr)
 		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv(path)...)
 		require.Zero(t, res.code, res.stderr)
@@ -463,7 +463,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"security-verify agent unready", "test", "SECURITY_VERIFY_UNREADY=yes", "security-verify agent did not become ready"},
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
-		invocations := [][]string{{tc.action}}
+		invocations := [][]string{{tc.action, "main"}}
 		if tc.action == "test" {
 			invocations = [][]string{{"test", "main"}, {"test", "cluster"}}
 		}
@@ -500,7 +500,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 				t.Parallel()
 				f := newKindFixture(t)
 				f.write(t, tc.path, "existing\n")
-				res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+				res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 				assert.Equal(t, 1, res.code, res.stderr)
 				assert.Contains(t, res.stderr, "the orchestration fixture requires a fresh checkout")
 				assert.Empty(t, f.callsTo(t, "make"))
@@ -643,7 +643,7 @@ func runShard(t *testing.T, shard string, outputs map[string]string) (*fixture, 
 	for name, output := range outputs {
 		writeFile(t, filepath.Join(f.rec, "e2e-output-"+name), output, 0o600)
 	}
-	up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+	up := f.run(t, kindFixtureScript, []string{"up", shard}, f.kindEnv()...)
 	require.Zero(t, up.code, up.stderr)
 	return f, f.run(t, kindFixtureScript, []string{"test", shard}, f.kindEnv()...)
 }
@@ -679,7 +679,7 @@ done`
 			continue
 		}
 		names := shardTests(t, shard)
-		runs, makes := shardRun(t, shard), []string{"make\tup", "make\te2e"}
+		runs, makes := shardRun(t, shard), []string{"make\tup\t" + skipMetricsServer, "make\te2e"}
 		if shard == "cluster" {
 			runs, makes = runs+"\n"+uninstallRun, append(makes, "make\te2e")
 			names = append(names, uninstall)
@@ -776,7 +776,7 @@ done`
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
-			up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			require.Zero(t, up.code, up.stderr)
 			// Each run prints its PASS line, so only the exit status tells the failing one apart.
 			f.stub(t, "make", echoResults+`
@@ -791,7 +791,7 @@ case "${DRYDOCK_E2E_RUN-}" in *'`+tc.failing+`'*) exit 17 ;; esac`)
 		t.Run("a host kubeconfig changed by the run of "+changedBy+" fails the shard", func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
-			up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			require.Zero(t, up.code, up.stderr)
 			target := filepath.Join(f.home, ".kube", "config")
 			f.stub(t, "make", `
@@ -838,7 +838,7 @@ func TestOrchestrationKindBuildImage(t *testing.T) {
 			t.Run(shard+": "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				f := newKindFixture(t)
-				up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+				up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 				require.Zero(t, up.code, up.stderr)
 				writeFile(t, filepath.Join(f.rec, tc.file), tc.output, 0o600)
 				res := f.run(t, kindFixtureScript, []string{"test", shard}, f.kindEnv()...)
@@ -887,22 +887,65 @@ func TestOrchestrationKindShardArgument(t *testing.T) {
 	}{
 		{"no action", nil},
 		{"unknown action", []string{"down"}},
+		{"unknown action with a shard", []string{"down", "main"}},
 		{"no shard", []string{"test"}},
 		{"empty shard", []string{"test", ""}},
 		{"unknown shard", []string{"test", "both"}},
 		{"wrong case", []string{"test", "Sweep"}},
 		{"two shards in one word", []string{"test", "main sweep"}},
 		{"a test name", []string{"test", "TestPerRequestSweepRemovesAFailedAgent"}},
+		{"up: no shard", []string{"up"}},
+		{"up: empty shard", []string{"up", ""}},
+		{"up: unknown shard", []string{"up", "both"}},
+		{"up: wrong case", []string{"up", "Main"}},
+		{"up: two shards in one word", []string{"up", "main sweep"}},
+		{"up: a make variable", []string{"up", "DRYDOCK_UP_METRICS_SERVER=skip"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
-			seedOwnedCluster(t, f)
+			// up refuses a checkout that has a cluster's state, so only test gets one.
+			if len(tc.args) == 0 || tc.args[0] != "up" {
+				seedOwnedCluster(t, f)
+			}
 			res := f.run(t, kindFixtureScript, tc.args, f.kindEnv()...)
 			assert.Equal(t, 1, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "usage: orchestration-kind.sh")
 			for _, tool := range []string{"make", "go", "kubectl", "helm", "kind", "docker"} {
 				assert.Empty(t, f.callsTo(t, tool), "%s must not run", tool)
+			}
+		})
+	}
+}
+
+// skipMetricsServer is the argument of make up in every shard but main.
+const skipMetricsServer = "DRYDOCK_UP_METRICS_SERVER=skip"
+
+// TestOrchestrationKindUpShard: up takes every shard that test takes, and only main installs metrics-server,
+// whatever the caller exported.
+func TestOrchestrationKindUpShard(t *testing.T) {
+	t.Parallel()
+	shards := scriptShards(t)
+	require.Contains(t, shards, "main")
+	for _, shard := range shards {
+		t.Run(shard, func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			// Not f.run: that hands the script its caller's whole environment back after clean_env, and what
+			// this test shows is that a value the caller exports does not reach make.
+			cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", kindFixtureScript), "up", shard) //nolint:gosec // fixture script
+			cmd.Env = f.env(f.kindEnv(skipMetricsServer)...)
+			res := f.finish(t, kindFixtureScript, cmd)
+			require.Zero(t, res.code, res.stderr)
+			want := "make\tup"
+			if shard != "main" {
+				want += "\t" + skipMetricsServer
+			}
+			assert.Equal(t, []string{want}, f.callsTo(t, "make"))
+			envs := f.childEnvs(t, "make")
+			require.NotEmpty(t, envs)
+			for _, env := range envs {
+				assert.NotContains(t, env, "DRYDOCK_UP_METRICS_SERVER", "the caller's value does not reach make")
 			}
 		})
 	}
@@ -1015,7 +1058,7 @@ func TestOrchestrationKindHostKubeconfig(t *testing.T) {
 		wantDigest, err := e2eguard.HostKubeconfigDigest(realKube)
 		require.NoError(t, err)
 
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
@@ -1036,7 +1079,7 @@ if [ "$1" = up ]; then
   exit 0
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -1058,7 +1101,7 @@ if [ "$1" = up ]; then
   exit 0
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: digest differs")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml), sha(updated))
@@ -1077,7 +1120,7 @@ if [ "$1" = up ]; then
   exit 0
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was removed")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -1095,7 +1138,7 @@ if [ "$1" = up ]; then
   exit 0
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -1114,7 +1157,7 @@ if [ "$1" = up ]; then
   exit 42
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		assert.Equal(t, 42, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -1135,7 +1178,7 @@ exit 64`)
 	t.Run("test fails when real host kubeconfig changed before test", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.home, ".kube", "config"), c.yaml, 0o600)
 
@@ -1149,7 +1192,7 @@ exit 64`)
 	t.Run("test fails without echoing secrets when make e2e mutates real host kubeconfig", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		target := filepath.Join(f.home, ".kube", "config")
@@ -1169,7 +1212,7 @@ exit 64`)
 	t.Run("test fails without echoing secrets when make e2e mutates scratch HOME kubeconfig", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		f.stub(t, "make", `
@@ -1188,7 +1231,7 @@ exit 64`)
 	t.Run("test still reports host kubeconfig mutation when make e2e exits non-zero", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		target := filepath.Join(f.home, ".kube", "config")
@@ -1208,7 +1251,7 @@ exit 64`)
 	t.Run("test reports host kubeconfig mutation when gateway_go_test fails after mutating real host kubeconfig", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		target := filepath.Join(f.home, ".kube", "config")
@@ -1226,7 +1269,7 @@ exit 1`)
 	t.Run("test reports host kubeconfig mutation when gateway_go_test fails after mutating scratch HOME kubeconfig", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		f.goStub(t, f.goDir(), "1.27.4", `
@@ -1243,7 +1286,7 @@ exit 1`)
 	t.Run("test fails without echoing secrets when kind get kubeconfig mutates scratch HOME kubeconfig", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		up := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		f.trusted(t, "kind", `case "$1" in
@@ -1413,7 +1456,7 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 		// Each side waits for the other, so neither passes unless they run at the same time.
 		warmStubs(t, f, "echo started >>\"$REC/warm-started\"\n"+awaitFile("make-started", 1)+"echo WARM-OUTPUT",
 			"echo started >>\"$REC/make-started\"\n"+awaitFile("warm-started", 1))
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
 		assert.NotContains(t, res.stdout+res.stderr, "WARM-OUTPUT", "the warm-up's output stays out of make up's")
 		assert.NotContains(t, res.stderr, "warm-up")
@@ -1436,7 +1479,7 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 		warmStubs(t, f, `echo "${KUBECONFIG-unset} $HOME" >>"$REC/warm-env"`, "")
 		tmp := filepath.Join(f.rec, "tmp")
 		require.NoError(t, os.Mkdir(tmp, 0o700))
-		res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
 		require.Zero(t, res.code, res.stderr)
 
 		private := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
@@ -1484,7 +1527,7 @@ func TestOrchestrationKindWarmup(t *testing.T) {
 			if tc.goBody != "" {
 				f.goStub(t, f.goDir(), "1.27.4", tc.goBody)
 			}
-			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			require.Zero(t, res.code, res.stderr)
 			for _, name := range append(append([]string{}, images...), binaries...) {
 				line := unfinishedPart(name)
@@ -1520,7 +1563,7 @@ case "$0" in */`+tc.in+`)
   [ "$group" != `+strconv.Itoa(syscall.Getpgrp())+` ] || { : >"$REC/shared-group"; exit 1; }
   kill -KILL "$group" ;;
 esac`, "")
-			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			require.NoFileExists(t, filepath.Join(f.rec, "shared-group"), "each lane has a process group of its own")
 			require.Zero(t, res.code, res.stderr)
 			for _, name := range tc.parts {
@@ -1543,7 +1586,7 @@ esac`, "")
 		short := strings.Replace(string(data), "readonly WARM_LIMIT=300\n", "readonly WARM_LIMIT=1\n", 1)
 		require.NoError(t, os.WriteFile(script, []byte(short), 0o700)) //nolint:gosec // a script the test runs
 		warmStubs(t, f, "echo WARM-HUNG"+hangingWarm("sleep 60", ""), awaitFile("warm-pids", 2))
-		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
 		assert.Equal(t, 1, strings.Count(res.stderr, "the cache warm-up still ran 1 seconds after make up; stopping it"), res.stderr)
 		for _, name := range append(append([]string{}, images...), binaries...) {
@@ -1568,7 +1611,7 @@ esac`, "")
 			t.Parallel()
 			f := newKindFixture(t)
 			f.write(t, tc.planted, "package planted\n")
-			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			require.Zero(t, res.code, res.stderr)
 			assert.Contains(t, res.stderr, unfinishedPart(tc.failed))
 			assert.Contains(t, res.stderr, "git does not track")
@@ -1590,7 +1633,7 @@ esac`, "")
 			t.Parallel()
 			f := newKindFixture(t)
 			f.write(t, tc.planted, "package planted\n")
-			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			require.Equal(t, 1, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.reason)
 			assert.Empty(t, callsContaining(f.callsTo(t, "docker"), "docker\tbuild"), "nothing is built")
@@ -1612,7 +1655,7 @@ esac`, "")
 			t.Parallel()
 			f := newKindFixture(t)
 			warmStubs(t, f, hangingWarm("sleep 60", ""), awaitFile("warm-pids", 2)+tc.make)
-			res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
 			assert.NotContains(t, res.stderr, "warm-up", "a warm-up that was stopped did not fail")
 			assertStopped(t, f)
@@ -1640,7 +1683,7 @@ esac`, "")
 			const writing = `trap "$1" TERM; echo "$$" >>"$REC/trapped"; i=0; while [ "$i" -lt 3000 ]; do i=$((i + 1)); echo x >"$HOME/child.$$.$i"; sleep 0.02; done`
 			warmStubs(t, f, hangingWarm(writing, tc.onTerm),
 				`echo "$PPID" >"$REC/up-pid"`+awaitFile("warm-pids", 2)+awaitFile("trapped", 2)+tc.make)
-			res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+			res := f.run(t, kindFixtureScript, []string{"up", "main"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
 			assertStopped(t, f)
 			left, err := os.ReadDir(filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid())))
@@ -1655,7 +1698,7 @@ esac`, "")
 		tmp := filepath.Join(f.rec, "tmp")
 		require.NoError(t, os.Mkdir(tmp, 0o700))
 		f.stub(t, "make", `mkdir -p "$HOME/locked/in"; chmod 500 "$HOME/locked"; echo "$HOME/locked" >"$REC/locked"; exit 17`)
-		res := f.run(t, kindFixtureScript, []string{"up"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
+		res := f.run(t, kindFixtureScript, []string{"up", "main"}, append(f.kindEnv(), "TMPDIR="+tmp)...)
 		locked := strings.TrimSpace(recorded(t, f, "locked"))
 		require.NoError(t, os.Chmod(locked, 0o700)) //nolint:gosec // so that the test's own cleanup can remove it
 		assert.DirExists(t, filepath.Join(locked, "in"), "rm could not remove it")
