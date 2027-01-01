@@ -298,7 +298,7 @@ jobs:
           done
           exit "$failed"
 
-  # Eight shards, each on its own runner and kind cluster; hack/orchestration-kind.sh lists each one's tests.
+  # Ten shards, each on its own runner and kind cluster; hack/orchestration-kind.sh lists each one's tests.
   # `main` runs the gateway acceptance tests and every e2e test no other shard lists. The required check is
   # `e2e-result`, below.
   e2e:
@@ -328,6 +328,10 @@ jobs:
           - shard: tasks
             timeout: 75
           - shard: build
+            timeout: 75
+          - shard: limits
+            timeout: 75
+          - shard: pool
             timeout: 75
     timeout-minutes: ${{ matrix.timeout }}
     steps:

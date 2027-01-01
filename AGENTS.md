@@ -63,18 +63,19 @@ they did and passes only when all three succeeded. Each of the three has a Go ca
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
 saves caches, except the tool archives, which `static` saves in any run that misses them. In CI `go test`
 stops a hung test after 10 minutes, before the job's limit of 15 (`TEST_TIMEOUT`, 40 minutes by default). Job
-`e2e` is eight shards,
+`e2e` is ten shards,
 each on its own runner and cluster. `hack/orchestration-kind.sh` lists each shard's tests: `main` (the gateway
 acceptance runs and every e2e test no other shard lists, a new one included), `sweep` (the failed-Agent sweep,
 which waits out a three-minute grace, with the hostile repository test beside it), `cluster`
 (`TestCrashedRunEndsFailed`, which kills the worker that runs every sandbox, then
 `TestSandboxNetworkFromInside`, which turns the sandbox shell on until it ends, one at a time, and then, once
-both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks` and `build`
-(the chart installed with `build.enabled` and the image that the shard builds first; one at a time,
-`TestBuildHarnessProof`, `TestBuildSandboxHoldsNoCredential`, `TestBuildAgentEgress`,
-`TestReviewAgentsHaveNoShellBesideBuild`, `TestOnlyBuildAgentsUseTheBuildHarness`,
-`TestBuildAgentRunsThroughGateway`, `TestBuildAgentAdmission` and, last, `TestCrashedBuildRunEndsFailed`, which
-kills the worker).
+both passed, `TestControllerPolicySurvivesChartUninstall`), `profiles`, `failures`, `runs`, `tasks`, `build`,
+`limits` and `pool`. The last three install the chart with `build.enabled` and the image that each of them builds
+first, and each runs its tests one at a time: `build` runs `TestBuildHarnessProof`,
+`TestBuildSandboxHoldsNoCredential`, `TestBuildAgentEgress`, `TestReviewAgentsHaveNoShellBesideBuild`,
+`TestOnlyBuildAgentsUseTheBuildHarness`, `TestBuildAgentRunsThroughGateway`, `TestBuildAgentAdmission` and, last,
+`TestCrashedBuildRunEndsFailed`, which kills the worker; `limits` runs `TestBuildShellLimits`; `pool` runs
+`TestBuildFilesAndMemory` and then `TestBuildFullWorkerPool`.
 Every shard but `main` fails unless each of its tests passed. The uninstall test uninstalls the chart, so it
 runs in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check `end-to-end on kind`
 is job `e2e-result`, which passes only when every shard succeeds. Anyone who runs the
