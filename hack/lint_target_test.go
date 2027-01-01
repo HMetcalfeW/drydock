@@ -257,6 +257,40 @@ func TestLintPrintsEachPartWhole(t *testing.T) {
 	assert.Contains(t, res.stdout, "== lint-cloud: ok\n+ hack/aws.sh lint\nout aws.sh lint\naws-second\n")
 }
 
+// What a part writes is held until it ends, so the start of each is printed: a log then names one that hangs.
+func TestHeldPartsAreNamedWhenTheyStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		target      string
+		stay, named []string
+	}{
+		{"lint", []string{"check-versions.sh", "golangci-lint", "shellcheck", "tflint"}, []string{"lint-pins", "lint-go", "lint-shell", "lint-tofu"}},
+		{"test-unit", []string{"aws.sh", "race"}, []string{"non-go-tests"}},
+		{"lint-go", []string{"golangci-lint"}, nil},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			t.Parallel()
+			s := testStubs(t)
+			for _, tool := range tc.stay {
+				s.hook(t, tool, "stay "+tool)
+			}
+			path := filepath.Join(s.ctl, "stdout")
+			out, err := os.Create(path) //nolint:gosec // test temp path
+			require.NoError(t, err)
+			m := s.start(t, tc.target, []string{"CI=true"}, out)
+			require.NoError(t, out.Close())
+			pids := s.stayed(t, tc.stay...)
+			running := readFileString(t, path)
+			for _, name := range tc.named {
+				assert.Contains(t, running, "== "+name+": started\n")
+			}
+			assert.Equal(t, len(tc.named), strings.Count(running, ": started\n"), running)
+			require.NoError(t, syscall.Kill(m.cmd.Process.Pid, syscall.SIGTERM))
+			m.failsAndLeavesNothing(t, pids)
+		})
+	}
+}
+
 func TestLintJobsBoundsThePartsThatRunAtOnce(t *testing.T) {
 	t.Parallel()
 	// The first command of each part, in the order of lintParts.
@@ -462,7 +496,7 @@ var signalCases = []struct {
 	{"QUIT to the group", syscall.SIGQUIT, true},
 }
 
-// The parts write to files, so the first part that ends is the first write to the broken stdout.
+// The parts write to files, so once all have started the first that ends is the first write to the broken stdout.
 func TestLintStopsItsPartsWhenStdoutIsBroken(t *testing.T) {
 	t.Parallel()
 	tools := []string{"golangci-lint", "shellcheck", "tflint"}
@@ -482,7 +516,7 @@ func TestLintStopsItsPartsWhenStdoutIsBroken(t *testing.T) {
 			if tc.signal {
 				s.hook(t, "check-versions.sh", "stay check-versions.sh")
 			} else {
-				var waits []string
+				waits := []string{"waitfor broken"}
 				for _, tool := range tools {
 					waits = append(waits, "waitfor "+tool+".pid")
 				}
@@ -490,10 +524,11 @@ func TestLintStopsItsPartsWhenStdoutIsBroken(t *testing.T) {
 			}
 			read, write, err := os.Pipe()
 			require.NoError(t, err)
-			require.NoError(t, read.Close())
 			m := s.start(t, "lint", nil, write)
 			require.NoError(t, write.Close())
 			pids := s.stayed(t, tools...)
+			require.NoError(t, read.Close())
+			writeFile(t, filepath.Join(s.ctl, "broken"), "", 0o600)
 			if tc.signal {
 				pids = append(pids, s.stayed(t, "check-versions.sh")...)
 				require.NoError(t, syscall.Kill(m.cmd.Process.Pid, syscall.SIGTERM))
@@ -717,7 +752,7 @@ func TestMakeTestRunsTheNonGoTestsBesideTheRaceRun(t *testing.T) {
 				res := s.makeWithEnv(t, env, target)
 				assert.True(t, s.ran(t, "aws.sh test"))
 				assert.True(t, s.ran(t, "go race"))
-				nonGo := strings.Index(res.stdout, "== non-go-tests: ")
+				nonGo := strings.LastIndex(res.stdout, "== non-go-tests: ")
 				require.GreaterOrEqual(t, nonGo, 0, res.stdout+res.stderr)
 				assert.Greater(t, nonGo, strings.Index(res.stdout, "race-second\n"), "printed after the race run ends")
 				assert.Contains(t, res.stdout[nonGo:], "out aws.sh test\naws-second\n")

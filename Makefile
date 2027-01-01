@@ -261,11 +261,11 @@ lint: lint-prereqs ## Run every static check, including the secrets scan, LINT_J
 # runs under it too. make cannot do it here:
 # .NOTPARALLEL holds, no recipe starts a sub-make, and make 3.81 has no --output-sync. Its arguments:
 #   LABEL JOBS SHELL [NAME COMMAND]... [-- NAME ARGV...]
-# Each COMMAND runs in SHELL after ECHO_EACH, at most JOBS at once, and its output is printed whole when it ends.
-# The part after `--` streams instead, and the others print after it. Every part finishes, and the failed ones are
-# named, the one that streamed with its exit status. Each part has a process group of its own. However the
-# program ends while parts run (HUP, INT, QUIT, TERM or an error such as a broken stdout), it stops their groups
-# (KILL after 30 s); after a signal it then prints what the parts wrote.
+# Each COMMAND runs in SHELL after ECHO_EACH, at most JOBS at once. Its start is printed, and its output whole
+# when it ends. The part after `--` streams instead, and the others print after it. Every part finishes, and the
+# failed ones are named, the one that streamed with its exit status. Each part has a process group of its own.
+# However the program ends while parts run (HUP, INT, QUIT, TERM or an error such as a broken stdout), it stops
+# their groups (KILL after 30 s); after a signal it then prints what the parts wrote.
 define RUN_PARTS_PY
 import os, signal, subprocess, sys, tempfile, time
 
@@ -302,6 +302,8 @@ try:
             name, argv, out = pending.pop(0)
             part = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, preexec_fn=os.setpgrp)
             running[part] = (name, out)
+            if out:
+                print("== %s: started" % name, flush=True)
         time.sleep(0.05)
         for part in [p for p in running if p.poll() is not None]:
             name, out = running.pop(part)
