@@ -161,7 +161,7 @@ func TestLintRunsTheSameCommands(t *testing.T) {
 			s.hook(t, p.tool, "exit 7")
 			res := s.make(t, p.name)
 			assert.NotEqual(t, 0, res.code, p.name)
-			assert.Contains(t, res.stderr, "== "+p.name+": FAILED (exit 7)\n", "the status of the command that failed")
+			assert.Contains(t, res.stderr, "make "+p.name+": failed: "+p.name+" (exit 7)\n", "the status of its command")
 		}
 	})
 }
@@ -211,7 +211,7 @@ func TestLintFailsWhenAPartIsKilledByASignal(t *testing.T) {
 	assert.Contains(t, res.stderr, "make lint: failed: lint-go\n")
 	res = s.make(t, "lint-go")
 	require.NotEqual(t, 0, res.code, res.stdout)
-	assert.Contains(t, res.stderr, "== lint-go: FAILED (exit -9)\n", "a part run alone")
+	assert.Contains(t, res.stderr, "make lint-go: failed: lint-go (exit -9)\n", "a part run alone")
 }
 
 // The output of a part names the command that failed, as make's own echo of a recipe line does.
@@ -697,13 +697,13 @@ func TestMakeTestRunsTheNonGoTestsBesideTheRaceRun(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			fail   []string
-			failed []string
+			failed []string // in either order
 		}{
 			{"both pass", nil, nil},
 			{"the tofu tests fail", []string{"aws.sh"}, []string{"non-go-tests"}},
 			{"the Python tests fail", []string{"python"}, []string{"non-go-tests"}},
-			{"the race run fails", []string{"race"}, []string{"go-tests"}},
-			{"both fail", []string{"aws.sh", "race"}, []string{"non-go-tests", "go-tests"}},
+			{"the race run fails", []string{"race"}, []string{"go-tests (exit 1)"}},
+			{"both fail", []string{"aws.sh", "race"}, []string{"non-go-tests go-tests (exit 1)", "go-tests (exit 1) non-go-tests"}},
 		} {
 			t.Run(target+": "+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -727,6 +727,7 @@ func TestMakeTestRunsTheNonGoTestsBesideTheRaceRun(t *testing.T) {
 				if tc.failed == nil {
 					assert.Equal(t, 0, res.code, res.stdout+res.stderr)
 					assert.Contains(t, res.stdout, "total coverage: 90.0%")
+					assert.NotContains(t, res.stderr, "failed: ")
 					return
 				}
 				assert.NotEqual(t, 0, res.code)
@@ -734,7 +735,7 @@ func TestMakeTestRunsTheNonGoTestsBesideTheRaceRun(t *testing.T) {
 				_, named, found := strings.Cut(res.stderr, "make "+target+": failed: ")
 				require.True(t, found, res.stderr)
 				named, _, _ = strings.Cut(named, "\n")
-				assert.ElementsMatch(t, tc.failed, strings.Fields(named))
+				assert.Contains(t, tc.failed, named)
 			})
 		}
 	}

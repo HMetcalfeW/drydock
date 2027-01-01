@@ -263,9 +263,9 @@ lint: lint-prereqs ## Run every static check, including the secrets scan, LINT_J
 #   LABEL JOBS SHELL [NAME COMMAND]... [-- NAME ARGV...]
 # Each COMMAND runs in SHELL after ECHO_EACH, at most JOBS at once, and its output is printed whole when it ends.
 # The part after `--` streams instead, and the others print after it. Every part finishes, and the failed ones are
-# named. Each part has a process group of its own. However the program ends while parts run (HUP, INT, QUIT, TERM
-# or an error such as a broken stdout), it stops their groups (KILL after 30 s); after a signal it then prints
-# what the parts wrote.
+# named, the one that streamed with its exit status. Each part has a process group of its own. However the
+# program ends while parts run (HUP, INT, QUIT, TERM or an error such as a broken stdout), it stops their groups
+# (KILL after 30 s); after a signal it then prints what the parts wrote.
 define RUN_PARTS_PY
 import os, signal, subprocess, sys, tempfile, time
 
@@ -305,13 +305,11 @@ try:
         time.sleep(0.05)
         for part in [p for p in running if p.poll() is not None]:
             name, out = running.pop(part)
-            status = "FAILED (exit %d)" % part.returncode if part.returncode else "ok"
             if part.returncode:
-                failed.append(name)
+                failed.append(name if out else "%s (exit %d)" % (name, part.returncode))
             if out:
+                status = "FAILED (exit %d)" % part.returncode if part.returncode else "ok"
                 done.append((name, status, out))
-            elif part.returncode:
-                print("== %s: %s" % (name, status), file=sys.stderr, flush=True)
         if all(out for _, out in running.values()):
             for entry in done:
                 show(*entry)
