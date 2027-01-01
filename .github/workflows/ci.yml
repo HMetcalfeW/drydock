@@ -139,6 +139,16 @@ jobs:
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+      # The nightly only, by the rule of the pin check below: an advisory published upstream changes the answer,
+      # not a commit, so it belongs in the nightly issue and not on an unrelated pull request. It stands after the
+      # cache saves because no other run compiles govulncheck. `make vulncheck` runs it by hand. The step has a
+      # limit below the job's, because govulncheck's database download has none and nightly-report ignores a
+      # cancelled job.
+      - name: Go vulnerability check
+        if: github.event_name == 'schedule'
+        timeout-minutes: 5
+        run: make vulncheck
+
       # Upstream releases change the answer, not a commit, so no pull request, push or manual run does this:
       # a red manual run on a pull request branch would put a failing check on its head commit. A stale pin
       # fails the nightly, and nightly-report turns that into the one open issue. `make check-latest-pins`
@@ -427,15 +437,16 @@ jobs:
             exit 1
           fi
 
-  # The nightly's scan of the released images (install/published-images.txt) for known vulnerabilities, in a job
-  # of its own: the database alone is over 4 GB and takes minutes to set up. It is no part of `check`, so no
-  # pull request, push or manual run waits for it. The scan step ends before the job does, so that a hung scan
-  # fails and nightly-report sees it: GitHub cancels a job at its limit.
+  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt) and of
+  # the upstream images of the platform, in a job of their own: the database alone is over 4 GB and takes minutes
+  # to set up. It is no part of `check`, so no pull request, push or manual run waits for it. The job's limit is
+  # above both scan steps' limits together, so that a hung scan fails and nightly-report sees it: GitHub cancels a job
+  # at its limit.
   image-scan:
-    name: scan the published images
+    name: scan the images
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -467,6 +478,14 @@ jobs:
       - name: Scan the published images
         timeout-minutes: 25
         run: make scan-published
+
+      # A finding in an upstream image is reported in the job summary and fails nothing: no bump of ours closes
+      # it. The step fails when a scan did not complete or the list is not usable. It runs also when the step
+      # before it failed, which would otherwise hide the report; the job still ends red.
+      - name: Scan the platform images
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: make scan-platform
 
   # Keeps one open issue while a nightly `static`, `unit`, `hack` or `image-scan` job fails: a failure opens it
   # or adds a comment, the next green nightly comments and closes it. Reads the failing step from the run's jobs
