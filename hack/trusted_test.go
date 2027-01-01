@@ -172,6 +172,26 @@ func TestToolsBinariesModes(t *testing.T) {
 exec /usr/bin/shasum -a 256 "$@"`)
 		}
 	}
+	// failMoving puts an mv in front of the system one that fails for a destination matching pattern.
+	failMoving := func(pattern string) func(*testing.T, *toolsFixture) {
+		return func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			tf.stub(t, "mv", `case "$2" in `+pattern+`) exit 1 ;; esac
+exec /bin/mv "$@"`)
+		}
+	}
+	dropChecksum := func(t *testing.T, tf *toolsFixture) {
+		t.Helper()
+		path := filepath.Join(tf.root, "install", "checksums.txt")
+		line := "  " + expectedAsset(tf.pins, "jq", "linux-amd64") + "\n"
+		lines := strings.SplitAfter(readFileString(t, path), "\n")
+		kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.HasSuffix(l, line) })
+		require.Len(t, kept, len(lines)-1)
+		tf.write(t, "install/checksums.txt", strings.Join(kept, ""))
+	}
+	noChecksum := func(tf *toolsFixture) string {
+		return "no checksum for " + expectedAsset(tf.pins, "jq", "linux-amd64") + " in install/checksums.txt"
+	}
 	oddByte := func(*toolsFixture) string {
 		return "install/checksums.txt holds a byte other than printable ASCII, tab, LF and CR"
 	}
@@ -182,17 +202,7 @@ exec /usr/bin/shasum -a 256 "$@"`)
 		// offline: it stops before the first download.
 		offline bool
 	}{
-		{name: "an asset with no checksum", arrange: func(t *testing.T, tf *toolsFixture) {
-			t.Helper()
-			path := filepath.Join(tf.root, "install", "checksums.txt")
-			line := "  " + expectedAsset(tf.pins, "jq", "linux-amd64") + "\n"
-			lines := strings.SplitAfter(readFileString(t, path), "\n")
-			kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.HasSuffix(l, line) })
-			require.Len(t, kept, len(lines)-1)
-			tf.write(t, "install/checksums.txt", strings.Join(kept, ""))
-		}, want: func(tf *toolsFixture) string {
-			return "no checksum for " + expectedAsset(tf.pins, "jq", "linux-amd64") + " in install/checksums.txt"
-		}},
+		{name: "an asset with no checksum", arrange: dropChecksum, want: noChecksum},
 		{name: "a letter outside ASCII in checksums.txt", arrange: appendChecksums("# \u00e9\n"), want: oddByte, offline: true},
 		{name: "a NUL in checksums.txt", arrange: appendChecksums("# \x00\n"), want: oddByte, offline: true},
 		{name: "an asset that cannot be downloaded", arrange: func(t *testing.T, tf *toolsFixture) {
@@ -207,6 +217,17 @@ exec /usr/bin/shasum -a 256 "$@"`)
 		{name: "an extracted binary that cannot be hashed", arrange: failHashing("*/.cache/extract.*"), want: func(tf *toolsFixture) string {
 			return "could not hash " + expectedMember(tf.pins, "helm", "darwin-arm64") + " from " + expectedAsset(tf.pins, "helm", "darwin-arm64")
 		}},
+		{name: "a zip archive without unzip", arrange: func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			tf.useMutableSystemBin(t)
+			require.NoError(t, os.Remove(filepath.Join(tf.sys, "unzip")))
+		}, want: func(*toolsFixture) string { return "unzip not found on PATH; install unzip" }},
+		{name: "a download that cannot be moved into place", arrange: failMoving("*/.cache/kubectl-*"), want: func(tf *toolsFixture) string {
+			return "could not write " + filepath.Join(tf.root, ".cache", expectedAsset(tf.pins, "kubectl", "darwin-arm64"))
+		}},
+		{name: "a file that cannot be moved into place", arrange: failMoving("*/binaries.sha256"), want: func(tf *toolsFixture) string {
+			return "could not write " + filepath.Join(tf.root, "install", "binaries.sha256")
+		}},
 	}
 	for _, tc := range refused {
 		t.Run("update refuses "+tc.name, func(t *testing.T) {
@@ -220,7 +241,7 @@ exec /usr/bin/shasum -a 256 "$@"`)
 			assert.NotEqual(t, 0, res.code)
 			assert.Contains(t, res.stderr, tc.want(tf))
 			assert.Equal(t, before, readFileString(t, path), "the file is unchanged")
-			for _, pattern := range []string{"binaries.*", "extract.*"} {
+			for _, pattern := range []string{"binaries.*", "extract.*", "fetch.*"} {
 				left, err := filepath.Glob(filepath.Join(tf.root, ".cache", pattern))
 				require.NoError(t, err)
 				assert.Empty(t, left, "nothing is left behind")
@@ -230,6 +251,21 @@ exec /usr/bin/shasum -a 256 "$@"`)
 			}
 		})
 	}
+
+	t.Run("verify-all refuses a cached asset with no checksum that cannot be hashed", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		asset := expectedAsset(tf.pins, "jq", "linux-amd64")
+		dropChecksum(t, tf)
+		failHashing("*/.cache/"+asset)(t, tf)
+		tf.write(t, ".cache/"+asset, "never verified")
+
+		res := tf.run(t, "tools.sh", []string{"--verify-all"})
+
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, noChecksum(tf))
+		assert.NotContains(t, res.stderr, "cached "+asset)
+		assert.NotContains(t, res.stderr, "verified")
+	})
 
 	writeBinaries := func(t *testing.T, tf *toolsFixture, edit func(lines []string) []string) {
 		t.Helper()

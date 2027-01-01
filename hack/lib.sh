@@ -1366,5 +1366,8 @@ fetch_verified() {
     rm -f "$tmp"
     die "sha256 mismatch for $url: expected $want, got $got"
   fi
-  mv "$tmp" "$dest"
+  mv "$tmp" "$dest" || {
+    rm -f "$tmp"
+    die "could not write $dest"
+  }
 }

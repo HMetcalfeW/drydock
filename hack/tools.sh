@@ -237,12 +237,16 @@ installed() {
   [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] && [ "$(sha256_of "$bin")" = "$want" ]
 }
 
-# Extracts MEMBER of the archive ARCHIVE (.zip or .tar.gz) into DEST.
+# Extracts MEMBER of the archive ARCHIVE (.zip or .tar.gz) into DEST. It fails rather than exits, so that the
+# caller can remove DEST.
 extract() {
   local archive="$1" dest="$2" member="$3"
   case "$archive" in
     *.zip)
-      require_cmd unzip "install unzip (apt install unzip)"
+      command -v unzip >/dev/null 2>&1 || {
+        log "unzip not found on PATH; install unzip (apt install unzip)"
+        return 1
+      }
       unzip -q -o "$archive" "$member" -d "$dest"
       ;;
     *) tar -xzf "$archive" -C "$dest" "$member" ;;
@@ -294,7 +298,7 @@ check_prerequisites() {
 }
 
 install_all() {
-  local plat tool
+  local plat tool want
   check_prerequisites
   plat="$(platform)"
   mkdir -p "$ROOT/.cache"
@@ -308,7 +312,8 @@ install_all() {
       continue
     fi
     resolve "$tool" "$plat"
-    fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+    want="$(checksum_for "$ASSET")"
+    fetch_cached "$ASSET" "$URL" "$want"
     install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
     installed "$tool" "$plat" || die ".bin/$tool is not the binary install/binaries.sha256 tracks for $plat/$tool"
     log "installed $tool -> .bin/$tool"
@@ -316,12 +321,13 @@ install_all() {
 }
 
 verify_all() {
-  local plat tool count=0
+  local plat tool want count=0
   mkdir -p "$ROOT/.cache"
   for plat in $PLATFORMS; do
     for tool in $TOOLS; do
       resolve "$tool" "$plat"
-      fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+      want="$(checksum_for "$ASSET")"
+      fetch_cached "$ASSET" "$URL" "$want"
       count=$((count + 1))
     done
   done
@@ -377,7 +383,10 @@ update_binaries() {
       '# when it is stale. trusted_tool in hack/lib.sh runs .bin/<tool> only when it matches this file.'
     printf '%s' "$rows"
   } >"$tmp"
-  mv "$tmp" "$BINARIES"
+  mv "$tmp" "$BINARIES" || {
+    rm -f "$tmp"
+    die "could not write $BINARIES"
+  }
   log "wrote $BINARIES"
 }
 
