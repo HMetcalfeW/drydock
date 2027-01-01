@@ -116,7 +116,7 @@ and sends it only when you run it again with `--send`.
 | `general-fast` \*, `general-deep` \* | general work, on a smaller or a larger model | yes | [General-purpose agents](docs/orchestrator.md#general-purpose-agents-fast-and-deep) |
 | `review` | reviewing chosen files of a pull request | no | [Pull request review](docs/pr-review.md) |
 | `security-review`, `security-verify` | finding ways to attack one diff, then trying to refute them | no | [Security review](docs/security-review.md) |
-| `security-audit` \*, `security-audit-max` \* | auditing a whole repository; the second is deeper and costs more | yes | [Security audit](docs/security-audit.md) |
+| `security-audit` \*, `security-audit-flash` \*, `security-audit-max` \* | auditing a whole repository; `-flash` uses a smaller model, `-max` is deeper and costs more | yes | [Security audit](docs/security-audit.md) |
 | `test-gaps` \*, `threat-model` | listing the negative tests a diff is missing; turning a design into threats and tests | no | [Checking agents](docs/check-agents.md) |
 | `docs-check` \* | comparing a repository's documentation with its code | yes | [Checking agents](docs/check-agents.md) |
 | `finding-check` | checking another agent's security findings against the repository, on Claude Opus 5.6 | yes | [Check the findings](docs/security-audit.md#check-the-findings-with-a-second-model) |
