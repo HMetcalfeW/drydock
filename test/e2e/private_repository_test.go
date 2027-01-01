@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -148,10 +147,6 @@ func TestPrivateRepository(t *testing.T) {
 		want["workspace"] = map[string]any{"repositories": []any{map[string]any{
 			"url": privateRepo, "ref": workspaceCommit, "credentialRef": map[string]any{"name": privateSecret, "key": "authorization"},
 		}}}
-		wantJSON, err := json.Marshal(want)
-		require.NoError(t, err)
-		gotJSON, err := json.Marshal(spec)
-		require.NoError(t, err)
-		assert.JSONEq(t, string(wantJSON), string(gotJSON))
+		assert.Equal(t, want, spec)
 	})
 }

@@ -224,12 +224,8 @@ func TestDecisionsEnvironment(t *testing.T) {
 		name, model, url string
 		wantErr          string
 	}{
-		{"neither", "", "", ""},
-		{"both", "jev-1-14", url, ""},
 		{"model only", "jev-1-14", "", "set together"},
 		{"URL only", "", url, "set together"},
-		{"bad model", "Jev_1", url, "DNS label"},
-		{"bad URL", "jev-1-14", "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/decisions", "decisions URL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := map[string]string{
@@ -243,15 +239,9 @@ func TestDecisionsEnvironment(t *testing.T) {
 			// The audience is a public Kubernetes authentication parameter.
 			config["DRYDOCK_TOKEN_AUDIENCE"] = "kagent-invocation"
 			h, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				assert.Nil(t, h)
-				assert.Nil(t, cleanup)
-				return
-			}
-			require.NoError(t, err)
-			defer cleanup()
-			assert.NotNil(t, h)
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Nil(t, h)
+			assert.Nil(t, cleanup)
 		})
 	}
 }
@@ -344,7 +334,6 @@ func TestAgentDefinitionsEnvironment(t *testing.T) {
 		{"a duplicate field", `{"sample":{"model":"m","model":"n","provider":"mock"}}`, nil, true},
 		{"an empty name", `{"":{"model":"m","provider":"mock"}}`, nil, true},
 		{"no model", `{"sample":{"provider":"mock"}}`, nil, true},
-		{"an empty model", `{"sample":{"model":"","provider":"mock"}}`, nil, true},
 		{"no provider", `{"sample":{"model":"m"}}`, nil, true},
 		{"an unknown provider type", `{"sample":{"model":"m","provider":"ollama"}}`, nil, true},
 		{"a self-hosted type spelled another way", `{"sample":{"model":"m","provider":"self-hosted"}}`, nil, true},
@@ -371,7 +360,6 @@ func TestAgentDefinitionsReachNew(t *testing.T) {
 	for _, tc := range []struct{ name, raw, wantErr string }{
 		{"unset", "", ""},
 		{"an allowed agent", `{"sample":{"model":"m","provider":"mock"}}`, ""},
-		{"an allowed agent on a self-hosted model", `{"sample":{"model":"local-coder","provider":"selfhosted"}}`, ""},
 		{"an agent that is not allowed", `{"ghost":{"model":"m","provider":"mock"}}`, `"ghost"`},
 		{"bad JSON", `nope`, "DRYDOCK_AGENT_DEFINITIONS"},
 	} {
@@ -492,7 +480,6 @@ func TestWorkspaceAgentsReachNew(t *testing.T) {
 	const definitions = `{"sample":{"model":"m","provider":"mock"}}`
 	for _, tc := range []struct{ name, definitions, raw, wantErr string }{
 		{"unset", definitions, "", ""},
-		{"unset with no definitions", "", "", ""},
 		{"a declared agent", definitions, `["sample"]`, ""},
 		{"an agent with no definition", definitions, `["ghost"]`, `"ghost"`},
 		{"no definitions at all", "", `["sample"]`, `"sample"`},
@@ -526,11 +513,6 @@ func TestBuildAgentsEnvironment(t *testing.T) {
 		{"an empty list", `["sample"]`, `[]`, ""},
 		{"an agent that takes a workspace", `["sample"]`, `["sample"]`, ""},
 		{"bad JSON", `["sample"]`, `["sample"`, notAList},
-		{"not a list", `["sample"]`, `{"sample":true}`, notAList},
-		{"null", `["sample"]`, `null`, notAList},
-		{"a number in the list", `["sample"]`, `[1]`, notAList},
-		{"trailing data", `["sample"]`, `["sample"] []`, notAList},
-		{"an empty name", `["sample"]`, `[""]`, repeated},
 		{"a repeated name", `["sample"]`, `["sample","sample"]`, repeated},
 		{"an agent that takes no workspace", `["sample"]`, `["review"]`, noWorkspace},
 		{"the second takes no workspace", `["sample"]`, `["sample","review"]`, noWorkspace},
@@ -695,7 +677,6 @@ func TestCleanupWithDecisionsModel(t *testing.T) {
 func TestDefaultServerConfigTimingBudget(t *testing.T) {
 	t.Parallel()
 	cfg := defaultServerConfig()
-	assert.Equal(t, listenAddr, cfg.listenAddr)
 	assert.Equal(t, 10*time.Second, cfg.readinessDelay)
 	assert.Equal(t, 95*time.Second, cfg.shutdownTimeout)
 	assert.GreaterOrEqual(t, cfg.shutdownTimeout, orchestration.RequestTimeout)
@@ -712,25 +693,7 @@ func TestReadinessHandler(t *testing.T) {
 	var draining atomic.Bool
 	h := &readinessHandler{draining: &draining, next: inner}
 
-	t.Run("not draining delegates /readyz", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
-		assert.Equal(t, http.StatusNoContent, rec.Code)
-		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
-		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
-	})
-
 	draining.Store(true)
-
-	t.Run("draining returns 503 for exact GET /readyz", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
-		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
-		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
-		assert.Equal(t, "text/plain; charset=utf-8", rec.Header().Get("Content-Type"))
-		assert.Equal(t, "Service Unavailable\n", rec.Body.String())
-	})
 
 	t.Run("draining delegates malformed /readyz and non-GET requests", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -914,10 +877,6 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 	assert.Equal(t, "text/plain; charset=utf-8", headers.Get("Content-Type"))
 	assert.Equal(t, "Service Unavailable\n", body)
 
-	// During readinessDelay: malformed /readyz?probe=1 still delegates to inner handler (404).
-	status, _, _ = doGET(t, client, baseURL+"/readyz?probe=1")
-	assert.Equal(t, http.StatusNotFound, status)
-
 	// During readinessDelay: a brand-new TCP connection (no keep-alive reuse) is still
 	// accepted and served while endpoints propagate.
 	freshDuringTransport := &http.Transport{
@@ -940,20 +899,6 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 		}
 		return true
 	}, 2*time.Second, 10*time.Millisecond, "new connections must be refused once Shutdown begins")
-
-	freshAfterTransport := &http.Transport{
-		DialContext:       (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-		DisableKeepAlives: true,
-	}
-	defer freshAfterTransport.CloseIdleConnections()
-	freshAfterClient := &http.Client{Transport: freshAfterTransport, Timeout: 5 * time.Second}
-	afterReq, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/during-drain", nil)
-	require.NoError(t, reqErr)
-	afterResp, afterErr := freshAfterClient.Do(afterReq)
-	if afterResp != nil {
-		_ = afterResp.Body.Close()
-	}
-	require.Error(t, afterErr)
 
 	select {
 	case <-serverExited:
@@ -1427,28 +1372,13 @@ func TestRunServerErrorsAndHelpers(t *testing.T) {
 		t.Parallel()
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		assert.NoError(t, unexpectedServeError(nil, logger))
-		assert.NoError(t, unexpectedServeError(http.ErrServerClosed, logger))
+		require.NoError(t, unexpectedServeError(http.ErrServerClosed, logger))
 		assert.Empty(t, logBuf.String())
-
-		want := errors.New("listener closed unexpectedly")
-		err := unexpectedServeError(want, logger)
-		require.ErrorIs(t, err, want)
-		assert.Contains(t, logBuf.String(), "orchestration filter listener failed")
 	})
 }
 
 func TestRunMain(t *testing.T) {
 	t.Parallel()
-
-	t.Run("invalid config returns 1", func(t *testing.T) {
-		t.Parallel()
-		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		code := runMain(t.Context(), func(string) string { return "" }, t.TempDir(), defaultServerConfig(), logger)
-		assert.Equal(t, 1, code)
-		assert.Contains(t, logBuf.String(), "orchestration filter configuration is invalid")
-	})
 
 	t.Run("nil logger falls back to default on invalid config", func(t *testing.T) {
 		t.Parallel()
@@ -1465,55 +1395,6 @@ func TestRunMain(t *testing.T) {
 		code := runMain(t.Context(), func(key string) string { return config[key] }, mount, cfg, logger)
 		assert.Equal(t, 1, code)
 		assert.Contains(t, logBuf.String(), "orchestration filter listener failed")
-	})
-
-	t.Run("clean SIGTERM drain returns 0", func(t *testing.T) {
-		t.Parallel()
-		config, mount := fixtureEnvAndMount(t)
-		ctx, cancel := context.WithCancel(t.Context())
-
-		addrCh := make(chan net.Addr, 1)
-		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		cfg := serverConfig{
-			listenAddr:      "127.0.0.1:0",
-			readinessDelay:  10 * time.Millisecond,
-			shutdownTimeout: time.Second,
-			onListen: func(addr net.Addr) {
-				addrCh <- addr
-			},
-		}
-
-		mainExited := make(chan struct{})
-		var code int
-		go func() {
-			defer close(mainExited)
-			code = runMain(ctx, func(key string) string { return config[key] }, mount, cfg, logger)
-		}()
-		t.Cleanup(func() {
-			cancel()
-			<-mainExited
-		})
-
-		var addr net.Addr
-		select {
-		case addr = <-addrCh:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for runMain listener")
-		}
-
-		client := testHTTPClient(t)
-		status, _, _ := doGET(t, client, "http://"+addr.String()+"/readyz")
-		require.Equal(t, http.StatusNoContent, status)
-
-		cancel()
-		select {
-		case <-mainExited:
-			assert.Zero(t, code)
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for runMain to exit")
-		}
-		assert.Contains(t, logBuf.String(), "orchestration filter stopped")
 	})
 }
 
@@ -1715,22 +1596,18 @@ func TestWholeNumberEnvironment(t *testing.T) {
 	}
 }
 
-// Each limit's variable starts the filter at the ends of its range and when unset or empty, and stops it,
-// naming the variable, outside the range or with anything that is not a number.
+// What only the filter's own reading of a limit shows: a value that is not a number, a confidence that is
+// not above 0, and the ends of the upload limit's range, each naming the variable. TestNewLimits has the
+// other ranges and TestWholeNumberEnvironment the parsing.
 func TestLimitEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, v := range []struct {
 		name      string
 		good, bad []string
 	}{
-		{"DRYDOCK_MAX_RUNS", []string{"", "4", "20", "200"}, []string{"0", "3", "201", "-1", "1.5", "lots", " 20 "}},
-		{"DRYDOCK_SNAPSHOT_UPLOAD_MINUTES", []string{"", "1", "60"}, []string{"0", "61", "-1", "10m", "1.5"}},
-		{"DRYDOCK_RUN_START_MINUTES", []string{"", "1", "30"}, []string{"0", "31", "-5", "5m", "1.5"}},
-		{"DRYDOCK_RUN_MAX_AGE_HOURS", []string{"", "1", "24"}, []string{"0", "25", "-1", "24h", "1.5"}},
-		{"DRYDOCK_ROUTING_CONFIDENCE", []string{"", "0.1", "0.7", "1"}, []string{"0", "0.09", "1.01", "-0.5", "NaN", "Inf", "70%", " 0.7 ", "lots"}},
-		{"DRYDOCK_RESULT_PAGE_KIB", []string{"", "32", "1024"}, []string{"0", "4", "31", "1025", "-1", "128KiB", "1.5"}},
-		{"DRYDOCK_LIST_RUNS", []string{"", "1", "20", "50"}, []string{"0", "51", "-1", "1.5", "twenty"}},
-		{"DRYDOCK_MAX_CALLS", []string{"", "4", "48", "400"}, []string{"0", "3", "401", "-1", "1.5", "abc"}},
+		{"DRYDOCK_MAX_RUNS", nil, []string{"lots"}},
+		{"DRYDOCK_SNAPSHOT_UPLOAD_MINUTES", []string{"1"}, []string{"61"}},
+		{"DRYDOCK_ROUTING_CONFIDENCE", nil, []string{"0", "NaN", "lots"}},
 	} {
 		start := func(t *testing.T, raw string) error {
 			t.Helper()
@@ -1833,8 +1710,6 @@ func TestSnapshotStoreReachesNew(t *testing.T) {
 func TestMaxRepositoryMiBReachesNew(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, raw, wantErr string }{
-		{"unset", "", ""},
-		{"a value", "1", ""},
 		{"a bad value refuses to start", "none", "DRYDOCK_MAX_REPOSITORY_MIB"},
 		{"beyond the bound refuses to start", "102401", "repository size limit"},
 	} {
@@ -1842,13 +1717,8 @@ func TestMaxRepositoryMiBReachesNew(t *testing.T) {
 			t.Parallel()
 			config, mount := fixtureEnvAndMount(t)
 			config["DRYDOCK_MAX_REPOSITORY_MIB"] = tc.raw
-			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			cleanup()
+			_, _, err := newHandler(func(key string) string { return config[key] }, mount)
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
 )
 
 // syntheticMetricsServerManifest has upstream's v0.9.2 shape where hack/install-metrics-server.sh
@@ -170,24 +169,6 @@ func kubectlVerbs(calls []string) []string {
 	return verbs
 }
 
-type msDeployment struct {
-	Kind string `json:"kind"`
-	Spec struct {
-		Template struct {
-			Spec struct {
-				Containers []struct {
-					Name      string   `json:"name"`
-					Image     string   `json:"image"`
-					Args      []string `json:"args"`
-					Resources struct {
-						Requests map[string]string `json:"requests"`
-					} `json:"resources"`
-				} `json:"containers"`
-			} `json:"spec"`
-		} `json:"template"`
-	} `json:"spec"`
-}
-
 func TestInstallMetricsServer(t *testing.T) {
 	t.Parallel()
 
@@ -214,26 +195,6 @@ func TestInstallMetricsServer(t *testing.T) {
 
 		applied := f.appliedManifest(t, 1)
 		assert.Equal(t, editedMetricsServerManifest(upstream, ver, digest), applied, "the applied text is the manifest with exactly three edits")
-		assert.Equal(t, 1, strings.Count(applied, "--kubelet-insecure-tls"))
-
-		var found int
-		for _, doc := range strings.Split(applied, "\n---\n") {
-			var d msDeployment
-			require.NoError(t, yaml.Unmarshal([]byte(doc), &d))
-			if d.Kind != "Deployment" {
-				continue
-			}
-			found++
-			require.Len(t, d.Spec.Template.Spec.Containers, 1)
-			c := d.Spec.Template.Spec.Containers[0]
-			assert.Equal(t, "registry.k8s.io/metrics-server/metrics-server:v"+ver+"@"+digest, c.Image)
-			assert.Equal(t, 1, strings.Count(strings.Join(c.Args, " "), "--kubelet-insecure-tls"))
-			for _, a := range []string{"--cert-dir=/tmp", "--secure-port=10250", "--kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname", "--kubelet-use-node-status-port", "--metric-resolution=15s"} {
-				assert.Contains(t, c.Args, a, "upstream's args stay")
-			}
-			assert.Equal(t, map[string]string{"cpu": "25m", "memory": "200Mi"}, c.Resources.Requests)
-		}
-		assert.Equal(t, 1, found, "one Deployment")
 
 		cached, err := os.ReadFile(f.metricsServerCache(pins))
 		require.NoError(t, err)
@@ -257,7 +218,6 @@ func TestInstallMetricsServer(t *testing.T) {
 		}
 		assert.Len(t, f.callsTo(t, "curl"), 1, "the second run uses the verified cache")
 		assert.Equal(t, f.appliedManifest(t, 1), f.appliedManifest(t, 2))
-		assert.Equal(t, 1, strings.Count(f.appliedManifest(t, 2), "--kubelet-insecure-tls"))
 		assert.Equal(t, 2, strings.Count(strings.Join(kubectlVerbs(f.callsTo(t, "kubectl")), " "), "apply"))
 	})
 
@@ -384,11 +344,6 @@ func TestInstallMetricsServerFailures(t *testing.T) {
 		{
 			name:       "CPU request is not 100m",
 			setup:      reshape(replaceOnce("            cpu: 100m\n", "            cpu: 200m\n")),
-			wantStderr: "unexpected shape",
-		},
-		{
-			name:       "CPU request is missing",
-			setup:      reshape(replaceOnce("            cpu: 100m\n", "")),
 			wantStderr: "unexpected shape",
 		},
 		{

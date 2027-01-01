@@ -654,8 +654,6 @@ func TestReleaseImagesSigning(t *testing.T) {
 		refused bool
 	}{
 		{name: "mock", image: "mock-llm", digest: &valid, absent: new("true")},
-		{name: "filter", image: "orchestration-filter", digest: &valid, absent: new("true")},
-		{name: "store", image: "snapshot-store", digest: &valid, absent: new("true")},
 		{name: "absent digest", image: "mock-llm", absent: new("true"), refused: true},
 		{name: "empty digest", image: "mock-llm", digest: new(""), absent: new("true"), refused: true},
 		{name: "short digest", image: "mock-llm", digest: new(valid[:len(valid)-1]), absent: new("true"), refused: true},

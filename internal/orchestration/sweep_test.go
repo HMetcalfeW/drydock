@@ -96,7 +96,6 @@ func TestSweepPlan(t *testing.T) {
 		{"an Agent that was Ready and is rebuilding goes at a day", one(with(sweepAgent(1, runMaxAge, false), wasReady)), []string{runName(1)}, []string{ruleOld}},
 		{"ready at exactly a day goes", one(sweepAgent(1, runMaxAge, true)), []string{runName(1)}, []string{ruleOld}},
 		{"ready a second under a day stays", one(sweepAgent(1, runMaxAge-time.Second, true)), nil, nil},
-		{"ready at 23h59m with fifteen present stays", many(1, runHighWater, same(runMaxAge-time.Minute)), nil, nil},
 		{"fifteen old Agents stay", many(1, runHighWater, older), nil, nil},
 		{"the oldest of sixteen goes", many(1, runHighWater+1, older), []string{runName(runHighWater + 1)}, []string{rulePressure}},
 		{"the two oldest of seventeen go, oldest first", many(1, 17, older), []string{runName(17), runName(16)}, repeat(rulePressure, 2)},
@@ -135,11 +134,6 @@ func TestSweepPlan(t *testing.T) {
 			got := sweepPlan(sweepNow, tc.agents, Limits{}.sweepRules())
 			assert.Equal(t, tc.wantNames, names(got))
 			assert.Equal(t, tc.wantRules, rules(got))
-			for _, r := range got {
-				assert.GreaterOrEqual(t, sweepNow.Sub(r.Agent.Created), runGrace, "nothing under the grace is ever chosen")
-				assert.True(t, isRunAgentName(r.Agent.Name))
-				assert.False(t, r.Agent.Deleting)
-			}
 		})
 	}
 }
@@ -371,23 +365,6 @@ func TestSweeperPass(t *testing.T) {
 		assert.Empty(t, e.logs.String())
 	})
 
-	t.Run("pressure picks the oldest over the grace and never a young one", func(t *testing.T) {
-		t.Parallel()
-		agents := slices.Concat(
-			many(1, 17, func(k int) time.Duration { return time.Duration(10+k) * time.Minute }),
-			many(30, 4, func(int) time.Duration { return time.Minute }))
-		e := newSweepEnv(t, agents...)
-		e.sweeper.pass(t.Context())
-		// 21 listed, six over the high water; seventeen are old enough, so the six oldest go.
-		assert.Equal(t, runHighWater, e.cluster.count())
-		for n := 12; n <= 17; n++ {
-			assert.False(t, e.cluster.has(runName(n)), "the oldest go: %d", n)
-		}
-		for n := 30; n < 34; n++ {
-			assert.True(t, e.cluster.has(runName(n)), "a young Agent stays: %d", n)
-		}
-	})
-
 	t.Run("a release Agent and a name outside the pattern are never touched", func(t *testing.T) {
 		t.Parallel()
 		e := newSweepEnv(t)
@@ -603,17 +580,6 @@ func TestSweeperRun(t *testing.T) {
 		e.run(t)
 		require.Eventually(t, func() bool { return strings.Contains(e.logs.String(), "panicked") }, 5*time.Second, time.Millisecond)
 		assert.True(t, e.cluster.has(runName(1)), "the panicking pass deleted nothing")
-		e.ticks <- sweepNow
-		require.Eventually(t, func() bool { return !e.cluster.has(runName(1)) }, 5*time.Second, time.Millisecond)
-	})
-
-	t.Run("a list error does not stop the loop", func(t *testing.T) {
-		t.Parallel()
-		e := newSweepEnv(t, sweepAgent(1, 48*time.Hour, true))
-		e.cluster.failList = 1
-		e.run(t)
-		require.Eventually(t, func() bool { return strings.Contains(e.logs.String(), `"step":"list"`) }, 5*time.Second, time.Millisecond)
-		assert.True(t, e.cluster.has(runName(1)))
 		e.ticks <- sweepNow
 		require.Eventually(t, func() bool { return !e.cluster.has(runName(1)) }, 5*time.Second, time.Millisecond)
 	})

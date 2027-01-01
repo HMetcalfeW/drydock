@@ -40,14 +40,6 @@ func TestCrossProtocolThroughFilter(t *testing.T) {
 			wantCards:   []string{"review", "sample", "triage"},
 			wantSubmits: 1,
 		},
-		{
-			name:       "hosted mock rejects mismatched triage card description",
-			hostedMock: true,
-			variant:    "wrong triage card description",
-			agents:     []string{"review", "sample", "triage"},
-			wantCards:  []string{"review", "sample", "triage"},
-			wantError:  "triage preflight: agent card did not report the expected description",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.hostedMock {

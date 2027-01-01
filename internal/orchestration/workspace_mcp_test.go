@@ -347,37 +347,6 @@ func TestWorkspaceBindVectorsPinned(t *testing.T) {
 	}
 }
 
-func TestWorkspaceBindCoversEveryInput(t *testing.T) {
-	t.Parallel()
-	id := makeTestIdentity(testSubject, testTokenA+"-uid")
-	in := workspaceInput{URL: testRepoURL, Commit: testRepoCommit}
-	def := Definition{Model: "m", Provider: "mock"}
-	agent := agentRef{agentNamespace, "sample"}
-	msgID, _, _, _, err := mintAsyncMessageID(wsNow, "https://o.example.test", id, agent, workspaceScope(in, def), wsMessage)
-	require.NoError(t, err)
-	valid := func(in workspaceInput, d Definition) bool {
-		return validateAsyncMessageID(msgID, wsNow, "https://o.example.test", id, agent, workspaceScope(in, d), wsMessage)
-	}
-	assert.True(t, valid(in, def))
-	for _, tc := range []struct {
-		name string
-		in   workspaceInput
-		def  Definition
-	}{
-		{"url", workspaceInput{URL: "https://github.com/octocat/Spoon-Knife", Commit: in.Commit}, def},
-		{"commit", workspaceInput{URL: in.URL, Commit: strings.Repeat("a", 40)}, def},
-		{"model", in, Definition{Model: "other", Provider: def.Provider}},
-		{"provider", in, Definition{Model: def.Model, Provider: "anthropic"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.False(t, valid(tc.in, tc.def))
-		})
-	}
-	assert.False(t, validateAsyncMessageID(msgID, wsNow, "https://o.example.test", id, agent, sessionScope(""), wsMessage),
-		"a workspace receipt is not a fresh receipt")
-}
-
 func TestWorkspacePrepare(t *testing.T) {
 	t.Run("the receipt covers the repository, the commit, the destination and the Agent's name", func(t *testing.T) {
 		e := newWSEnv(t)

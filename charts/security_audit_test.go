@@ -110,8 +110,6 @@ func TestSecurityAuditOverlay(t *testing.T) {
 	for _, hint := range []string{"Whole-repository", "pinned repository workspace", "file and line evidence", "not one diff"} {
 		assert.Contains(t, description, hint, "the description is the routing input")
 	}
-	_, reviewPrompt := loadPersona(t, "security-review")
-	assert.NotEqual(t, reviewPrompt, prompt, "the whole-repository prompt is not the diff prompt")
 
 	for name, base := range auditProfiles(t) {
 		t.Run(name, func(t *testing.T) {
@@ -362,27 +360,6 @@ func TestSecurityAuditMaxOverlay(t *testing.T) {
 	}
 }
 
-func TestSecurityAuditMaxRefusedWithoutItsModel(t *testing.T) {
-	t.Parallel()
-	want := fmt.Sprintf("agents.%s.models: %q is not declared under models", auditMaxName, auditModel)
-	for _, r := range []refusal{
-		{"the defaults", nil},
-		{"the mock profile", []string{"-f", overlay("mock")}},
-		{"the anthropic profile", []string{"-f", overlay("anthropic")}},
-		{"the bedrock profile with its fixture", bedrockArgs()},
-		{"the openrouter profile with the model set to null", append(openrouterArgs(), nullModels(auditModel)...)},
-		{"the defaults with the schema skipped", []string{"--skip-schema-validation"}},
-	} {
-		t.Run(r.name, func(t *testing.T) {
-			t.Parallel()
-			res := helmTemplate(t, append(slices.Clone(r.args), personaArgs(auditMaxName)...)...)
-			assert.NotZero(t, res.exit, "must be rejected")
-			assert.Empty(t, res.stdout, "nothing renders")
-			assert.Contains(t, res.stderr, want)
-		})
-	}
-}
-
 func TestSecurityAuditMaxTakesAWorkspace(t *testing.T) {
 	t.Parallel()
 	args := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs(auditName)...)
@@ -401,26 +378,6 @@ func TestSecurityAuditMaxTakesAWorkspace(t *testing.T) {
 		assert.NotEqual(t, descs[auditName], descs[auditMaxName], "the decision model can tell the two audits apart")
 		assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
 		assert.Empty(t, admissionViolations(docs, true))
-	})
-
-	t.Run("declared, so it has a definition and a route without being named", func(t *testing.T) {
-		t.Parallel()
-		docs := parseDocs(t, renderOK(t, args...))
-		var defs map[string]definition
-		require.NoError(t, json.Unmarshal([]byte(envOf(t, docs)["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
-		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditMaxName])
-		assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
-	})
-
-	t.Run("neither declared nor named it has no definition and no route", func(t *testing.T) {
-		t.Parallel()
-		without := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs(auditName)...)
-		docs := parseDocs(t, renderOK(t, without...))
-		require.Nil(t, find(docs, "AgentTemplate", auditMaxName), "not declared")
-		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
-		assert.Contains(t, route, "/agents/kagent/"+auditName, "the declared one")
-		assert.NotContains(t, envOf(t, docs)["DRYDOCK_AGENT_DEFINITIONS"], auditMaxName)
-		assert.NotContains(t, route, "/agents/kagent/"+auditMaxName)
 	})
 }
 

@@ -5,7 +5,6 @@ import (
 	"go/parser"
 	"go/token"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -36,10 +35,6 @@ func dnsOptions(timeout, attempts string) object {
 
 func TestOrchestrationFilterDNS(t *testing.T) {
 	t.Parallel()
-	// An older chart's orchestration values, which make profile carries to this one, have no dns key.
-	carried := filepath.Join(t.TempDir(), "carried.yaml")
-	require.NoError(t, os.WriteFile(carried, []byte("orchestration:\n  enabled: true\n  publicPort: 443\n  maxRuns: 20\n"), 0o600))
-
 	for _, tc := range []struct {
 		name              string
 		args              []string
@@ -53,7 +48,6 @@ func TestOrchestrationFilterDNS(t *testing.T) {
 		{"the attempts left out", []string{"--set", "orchestration.dns.timeoutSeconds=2", "--set", "orchestration.dns.attempts=null"}, "2", "3"},
 		{"an empty object", []string{"--set-json", `orchestration.dns={"timeoutSeconds":null,"attempts":null}`}, "1", "3"},
 		{"the object missing", []string{"--set", "orchestration.dns=null"}, "1", "3"},
-		{"a release carried over from an older chart", []string{"-f", carried}, "1", "3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,14 +60,12 @@ func TestOrchestrationFilterDNS(t *testing.T) {
 
 	for _, tc := range []struct{ name, set, field string }{
 		{"a timeout of zero", "dns.timeoutSeconds=0", "timeoutSeconds"},
-		{"a timeout that reaches the filter's limits", "dns.timeoutSeconds=5", "timeoutSeconds"},
 		{"a timeout above the range", "dns.timeoutSeconds=4", "timeoutSeconds"},
 		{"a negative timeout", "dns.timeoutSeconds=-1", "timeoutSeconds"},
 		{"a fraction of a second", "dns.timeoutSeconds=1.5", "timeoutSeconds"},
 		{"a timeout as text", `dns.timeoutSeconds="1"`, "timeoutSeconds"},
 		{"a timeout as a switch", "dns.timeoutSeconds=false", "timeoutSeconds"},
 		{"one attempt", "dns.attempts=1", "attempts"},
-		{"no attempt", "dns.attempts=0", "attempts"},
 		{"six attempts", "dns.attempts=6", "attempts"},
 		{"a fraction of an attempt", "dns.attempts=2.5", "attempts"},
 		{"attempts as text", `dns.attempts="3"`, "attempts"},

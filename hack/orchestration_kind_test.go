@@ -388,6 +388,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 			"the mock fixture admits security-review without installing it")
 		assert.NotContains(t, args, "charts/drydock/personas/build.yaml", "only shard build installs the build agent")
 		assert.NotContains(t, "\n"+string(values), "\nbuild:", "only shard build switches build on")
+		assert.NotContains(t, string(values), "runStartMinutes", "only shard sweep shortens the start deadline")
 
 		assert.Contains(t, string(values), "\n  filterImage: drydock/orchestration-filter:ci\n  snapshotImage: drydock/snapshot-store:ci\n")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\tbuild\t-f\timages/snapshot-store/Dockerfile\t-t\tdrydock/snapshot-store:ci\t.")
@@ -721,6 +722,16 @@ done`
 			assert.Equal(t, built, f.callsTo(t, "build-image.sh"))
 			assert.Equal(t, agents, allowedAgentsOf(t, recorded(t, f, "e2e-values.yaml")+"\n"))
 
+			// Only shard sweep shortens the start deadline of a per-request Agent, so that its test waits less.
+			deadlines := 0
+			if shard == "sweep" {
+				deadlines = 1
+				assert.Contains(t, values, "\n  runStartMinutes: 3\n")
+			}
+			assert.Equal(t, deadlines, strings.Count(values, "runStartMinutes"), values)
+			assert.True(t, strings.HasPrefix(values, "\norchestration:\n"), "the key is under orchestration:\n%s", values)
+			assert.Equal(t, 1, strings.Count(values, "\norchestration:\n"))
+
 			kubectl := f.callsTo(t, "kubectl")
 			for _, want := range []string{
 				"agent/review\t--timeout=10m", "agent/triage\t--timeout=10m", "agent/security-verify\t--timeout=10m",
@@ -835,33 +846,6 @@ func TestOrchestrationKindBuildImage(t *testing.T) {
 			assert.Contains(t, res.stderr, tc.want)
 			assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"), "no e2e run")
 			assert.Empty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the fixture is not installed")
-		})
-	}
-}
-
-// TestOrchestrationKindStartDeadline: only shard sweep shortens the start deadline of a per-request Agent, so
-// that the sweep test waits less. Every other shard runs its tests with the chart's default.
-func TestOrchestrationKindStartDeadline(t *testing.T) {
-	t.Parallel()
-	for _, shard := range ciShards(t, loadCIWorkflow(t)) {
-		var want []string
-		if shard == "sweep" {
-			want = []string{"  runStartMinutes: 3"}
-		}
-		t.Run(shard, func(t *testing.T) {
-			t.Parallel()
-			f, res := runShard(t, shard, nil)
-			require.Zero(t, res.code, res.stderr)
-			values := recorded(t, f, "e2e-values.yaml")
-			var got []string
-			for _, line := range strings.Split(values, "\n") {
-				if strings.Contains(line, "runStartMinutes") {
-					got = append(got, line)
-				}
-			}
-			assert.Equal(t, want, got, "make e2e saw:\n%s", values)
-			assert.True(t, strings.HasPrefix(values, "orchestration:\n"), "the key is under orchestration:\n%s", values)
-			assert.Equal(t, 1, strings.Count("\n"+values, "\norchestration:\n"))
 		})
 	}
 }

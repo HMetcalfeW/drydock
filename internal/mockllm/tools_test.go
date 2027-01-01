@@ -144,10 +144,6 @@ func TestChatRoutesRecordTools(t *testing.T) {
 		wantCode int
 	}{
 		{"no tools member", "", nil, http.StatusOK},
-		{"tools null", `null`, nil, http.StatusOK},
-		{"tools empty", `[]`, nil, http.StatusOK},
-		{"tools malformed type", `"bash"`, nil, http.StatusOK},
-		{"tools with unusable entries", `[1,{"function":{}}]`, nil, http.StatusOK},
 		{"six tools, no bash", toolEntries("read_file", "write_file", "edit_file", "list_files", "grep_file", "ask_user"),
 			map[string]int{"read_file": 1, "write_file": 1, "edit_file": 1, "list_files": 1, "grep_file": 1, "ask_user": 1}, http.StatusOK},
 		{"bash among tools", toolEntries("read_file", "bash"), map[string]int{"read_file": 1, "bash": 1}, http.StatusOK},

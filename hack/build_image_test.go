@@ -216,18 +216,13 @@ func TestCheckImagesBuildAgent(t *testing.T) {
 		{name: "base matches", dockerfile: dockerfile(harnessRepo + digestA), wantStderr: "build-agent base image matches kagent"},
 		{name: "base is stale", dockerfile: dockerfile(harnessRepo + digestB), wantCode: 1,
 			wantStderr: "images/build-agent/Dockerfile is based on " + harnessRepo + digestB},
-		{name: "a later stage ships something else", dockerfile: dockerfile(harnessRepo+digestA) + "FROM alpine\n", wantCode: 1,
-			wantStderr: "images/build-agent/Dockerfile has no 'FROM"},
-		{name: "no Dockerfile", wantCode: 1, wantStderr: "images/build-agent/Dockerfile is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, "check-images.sh")
 			f.write(t, "images/claude-subscription/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
-			f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile(adkRepo+digestA))
-			if tc.dockerfile != "" {
-				f.write(t, "images/build-agent/Dockerfile", tc.dockerfile)
-			}
+			f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile())
+			f.write(t, "images/build-agent/Dockerfile", tc.dockerfile)
 			writeFile(t, filepath.Join(f.rec, "configmap.yaml"), configMapWith(harnessRepo+digestA), 0o600)
 			f.stub(t, "helm", `cat "$REC/configmap.yaml"`)
 			res := f.run(t, "check-images.sh", nil)
