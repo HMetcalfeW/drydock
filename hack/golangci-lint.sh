@@ -9,6 +9,7 @@ GCL_BIN="$ROOT/.bin/golangci-lint"
 CONFIG="$ROOT/.custom-gcl.yml"
 DEST="$ROOT/.bin/custom-gcl"
 STAMP_FILE="$ROOT/.bin/.custom-gcl.stamp"
+STAMP_FORMAT=2
 BUILD_TMP=""
 GO_VERSION_ACTUAL=""
 GO_ENV_STAMP=""
@@ -45,10 +46,12 @@ read_go_env() {
 }
 
 compute_stamp() {
-  local config_sha gcl_sha
+  local config_sha gcl_sha wrapper_sha
   config_sha="$(sha256_of "$CONFIG")"
   gcl_sha="$(sha256_of "$GCL_BIN")"
-  printf 'config=%s\ngolangci-lint=%s\ngo=%s\n' "$config_sha" "$gcl_sha" "$GO_ENV_STAMP"
+  wrapper_sha="$(sha256_of "${BASH_SOURCE[0]}")"
+  printf 'format=%s\nwrapper=%s\nconfig=%s\ngolangci-lint=%s\ngo=%s\n' \
+    "$STAMP_FORMAT" "$wrapper_sha" "$config_sha" "$gcl_sha" "$GO_ENV_STAMP"
 }
 
 cached_ok() {

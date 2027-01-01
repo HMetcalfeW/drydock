@@ -470,6 +470,37 @@ chmod 0755 "$dest/custom-gcl"
 		}
 	})
 
+	t.Run("previous-format stamp triggers rebuild and updates stamp", func(t *testing.T) {
+		t.Parallel()
+		f := newGolangciFixture(t)
+		require.Equal(t, 0, f.run(t, "golangci-lint.sh", []string{"run"}).code)
+		stampPath := filepath.Join(f.root, ".bin", ".custom-gcl.stamp")
+		currentBytes, err := os.ReadFile(stampPath) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		current := string(currentBytes)
+		assert.Contains(t, current, "format=2\n")
+		assert.Contains(t, current, "wrapper=")
+
+		// Simulate the unversioned stamp written before format=2/wrapper= existed.
+		var legacy []string
+		for _, line := range strings.Split(strings.TrimRight(current, "\n"), "\n") {
+			if strings.HasPrefix(line, "format=") || strings.HasPrefix(line, "wrapper=") {
+				continue
+			}
+			legacy = append(legacy, line)
+		}
+		writeFile(t, stampPath, strings.Join(legacy, "\n")+"\n", 0o600)
+
+		res := f.run(t, "golangci-lint.sh", []string{"run"})
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, "custom-gcl-v1:run\n", res.stdout)
+		assert.Len(t, f.callsTo(t, "golangci-lint"), 2, "unversioned stamp must trigger rebuild")
+
+		rebuiltBytes, err := os.ReadFile(stampPath) //nolint:gosec // fixture file
+		require.NoError(t, err)
+		assert.Equal(t, current, string(rebuiltBytes))
+	})
+
 	t.Run("empty .bin/custom-gcl triggers rebuild", func(t *testing.T) {
 		t.Parallel()
 		f := newGolangciFixture(t)
