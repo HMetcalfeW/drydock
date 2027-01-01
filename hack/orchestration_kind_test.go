@@ -34,7 +34,7 @@ func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh", "lib-mock-guard.sh")
 	f.gitInit(t)
-	// The build shard runs build-image.sh, which has tests of its own: a stub stands for it here.
+	// The build shards run build-image.sh, which has tests of its own: a stub stands for it here.
 	writeFile(t, filepath.Join(f.root, "hack", "build-image.sh"), "#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+
 		"[ ! -f \"$REC/build-image-fails\" ] || exit 1\n"+
 		"cat \"$REC/build-image-output\" 2>/dev/null || echo '"+buildImageByDigest+"'\n", 0o700)
@@ -321,7 +321,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
 		assert.Equal(t, "run=unset skip="+shardPattern(listedTests(t))+" uninstall=unset", recorded(t, f, "e2e-runs"),
 			"main runs once, leaves out the other shards' tests only, and never opts in to the uninstall, whatever the caller exported")
-		assert.Empty(t, f.callsTo(t, "build-image.sh"), "only shard build builds the build agent's image")
+		assert.Empty(t, f.callsTo(t, "build-image.sh"), "only shards build, limits and pool build the build agent's image")
 		assert.Equal(t, "unset", recorded(t, f, "e2e-build-image"), "a caller's image does not reach make e2e")
 	})
 
@@ -386,8 +386,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		}
 		assert.NotContains(t, args, "charts/drydock/personas/security-review.yaml",
 			"the mock fixture admits security-review without installing it")
-		assert.NotContains(t, args, "charts/drydock/personas/build.yaml", "only shard build installs the build agent")
-		assert.NotContains(t, "\n"+string(values), "\nbuild:", "only shard build switches build on")
+		assert.NotContains(t, args, "charts/drydock/personas/build.yaml", "only shards build, limits and pool install the build agent")
+		assert.NotContains(t, "\n"+string(values), "\nbuild:", "only shards build, limits and pool switch build on")
 
 		assert.Contains(t, string(values), "\n  filterImage: drydock/orchestration-filter:ci\n  snapshotImage: drydock/snapshot-store:ci\n")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\tbuild\t-f\timages/snapshot-store/Dockerfile\t-t\tdrydock/snapshot-store:ci\t.")
@@ -696,8 +696,8 @@ done`
 			assert.Equal(t, runs, recorded(t, f, "e2e-runs"), "only shard cluster uninstalls, in a run of its own")
 			assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
 
-			// Only shard build builds the build agent's image, switches build on with it, installs the build agent,
-			// hands its tests the image and admits the one Agent they apply by hand.
+			// Only shards build, limits and pool build the build agent's image, switch build on with it, install the
+			// build agent and hand their tests the image. Only build admits the one Agent its tests apply by hand.
 			images, built := slices.Repeat([]string{"unset"}, len(makes)-1), []string(nil)
 			agents := []string{
 				"review", "triage", "sample", "security-review", "security-verify", "security-audit-max",
@@ -709,8 +709,10 @@ done`
 				upgrades = append(upgrades, strings.Split(c, "\t")...)
 			}
 			if shard == "build" {
-				images, built = []string{buildImageByDigest}, []string{"build-image.sh"}
 				agents = append(agents, "e2e-build-warm")
+			}
+			if slices.Contains(buildImageShards, shard) {
+				images, built = []string{buildImageByDigest}, []string{"build-image.sh"}
 				assert.Contains(t, values, "\nbuild:\n  enabled: true\n  image: "+buildImageByDigest+"\n  maxPatchKiB: 4\n")
 				assert.Contains(t, upgrades, "charts/drydock/personas/build.yaml")
 			} else {
@@ -805,8 +807,11 @@ esac`+echoResults)
 	}
 }
 
-// TestOrchestrationKindBuildImage: shard build runs nothing without its image by digest. A test that got no
-// image, or a tag that can move, would skip itself or prove something about another image.
+// buildImageShards are the shards that build the build agent's image.
+var buildImageShards = []string{"build", "limits", "pool"}
+
+// TestOrchestrationKindBuildImage: shards build, limits and pool run nothing without their image by digest. A
+// test that got no image, or a tag that can move, would skip itself or prove something about another image.
 func TestOrchestrationKindBuildImage(t *testing.T) {
 	t.Parallel()
 	digest := strings.Repeat("a", 64)
@@ -824,18 +829,25 @@ func TestOrchestrationKindBuildImage(t *testing.T) {
 		{"another image", "build-image-output", "172.18.0.5:5000/drydock/other@sha256:" + digest + "\n", "did not print the image by its digest"},
 		{"a second line", "build-image-output", buildImageByDigest + "\nmore\n", "did not print the image by its digest"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newKindFixture(t)
-			up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
-			require.Zero(t, up.code, up.stderr)
-			writeFile(t, filepath.Join(f.rec, tc.file), tc.output, 0o600)
-			res := f.run(t, kindFixtureScript, []string{"test", "build"}, f.kindEnv()...)
-			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.want)
-			assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"), "no e2e run")
-			assert.Empty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the fixture is not installed")
-		})
+		// Every case for shard build, and one for each of the others, which go through the same gate.
+		shards := []string{"build"}
+		if tc.name == "the build fails" {
+			shards = buildImageShards
+		}
+		for _, shard := range shards {
+			t.Run(shard+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newKindFixture(t)
+				up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+				require.Zero(t, up.code, up.stderr)
+				writeFile(t, filepath.Join(f.rec, tc.file), tc.output, 0o600)
+				res := f.run(t, kindFixtureScript, []string{"test", shard}, f.kindEnv()...)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.want)
+				assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"), "no e2e run")
+				assert.Empty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the fixture is not installed")
+			})
+		}
 	}
 }
 
