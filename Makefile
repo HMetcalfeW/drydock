@@ -160,7 +160,14 @@ bedrock-live: ## Manual, billed: two small requests to Bedrock through the gatew
 host-kubeconfig-before:
 	hack/host-kubeconfig.sh record .kube/host-kubeconfig-before
 
-up: host-kubeconfig-before tools cluster metrics-server install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, metrics-server, kagent, gateway, image, drydock chart, orchestration gateway
+# `make up DRYDOCK_UP_METRICS_SERVER=skip` leaves metrics-server out: CI does so in every e2e shard but main, the
+# one that runs TestMetricsServer. Only that exact value does.
+_drydock_up_metrics_server := metrics-server
+ifeq ($(value DRYDOCK_UP_METRICS_SERVER),skip)
+_drydock_up_metrics_server :=
+endif
+
+up: host-kubeconfig-before tools cluster $(_drydock_up_metrics_server) install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, metrics-server, kagent, gateway, image, drydock chart, orchestration gateway
 	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
 down: ## Destroy the kind cluster and the local image registry

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -309,14 +310,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 		res := f.makeWithEnv(t, nil, "MAKE=make", "-n", "up")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.NoFileExists(t, marker, "the planted .bin/make ran")
-		last := -1
-		for _, step := range upSteps {
-			idx := strings.Index(res.stdout, step)
-			if assert.GreaterOrEqual(t, idx, 0, "%q is missing from make -n up: %s", step, res.stdout) {
-				assert.Greater(t, idx, last, "%q runs out of order", step)
-				last = idx
-			}
-		}
+		assertStepsInOrder(t, res.stdout, upSteps)
 	})
 	t.Run("make -j4 up runs the steps in order", func(t *testing.T) {
 		f := makeStubFixture(t)
@@ -339,6 +333,62 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 			}
 		}
 		assert.Equal(t, []string{"tools.sh", "tofu", "install-metrics-server.sh", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
+	})
+}
+
+// assertStepsInOrder asserts that the output of `make -n up` names every step, each after the one before it.
+func assertStepsInOrder(t *testing.T, out string, steps []string) {
+	t.Helper()
+	last := -1
+	for _, step := range steps {
+		idx := strings.Index(out, step)
+		if assert.GreaterOrEqual(t, idx, 0, "%q is missing from make -n up: %s", step, out) {
+			assert.Greater(t, idx, last, "%q runs out of order", step)
+			last = idx
+		}
+	}
+}
+
+// TestMakeUpMetricsServer: only DRYDOCK_UP_METRICS_SERVER=skip leaves metrics-server out of `make up`, and it
+// leaves out nothing else.
+func TestMakeUpMetricsServer(t *testing.T) {
+	t.Parallel()
+	const variable, script = "DRYDOCK_UP_METRICS_SERVER", "hack/install-metrics-server.sh"
+	without := slices.DeleteFunc(slices.Clone(upSteps), func(step string) bool { return step == script })
+	require.Len(t, without, len(upSteps)-1)
+	for _, tc := range []struct {
+		name      string
+		env, args []string
+		skips     bool
+	}{
+		{name: "skip on the command line", args: []string{variable + "=skip"}, skips: true},
+		{name: "skip in the environment", env: []string{variable + "=skip"}, skips: true},
+		{name: "unset"},
+		{name: "empty", args: []string{variable + "="}},
+		{name: "another case", args: []string{variable + "=Skip"}},
+		{name: "a longer word", args: []string{variable + "=skipped"}},
+		{name: "a trailing space", args: []string{variable + "=skip "}},
+		{name: "two words", args: []string{variable + "=skip skip"}},
+		{name: "a truth value", args: []string{variable + "=1"}},
+		{name: "a wrong value in the environment", env: []string{variable + "=false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res := makeFixture(t).makeWithEnv(t, tc.env, append(slices.Clone(tc.args), "-n", "up")...)
+			require.Equal(t, 0, res.code, res.stderr)
+			if tc.skips {
+				assertStepsInOrder(t, res.stdout, without)
+				assert.NotContains(t, res.stdout, script)
+				return
+			}
+			assertStepsInOrder(t, res.stdout, upSteps)
+		})
+	}
+	t.Run("make metrics-server still installs it", func(t *testing.T) {
+		t.Parallel()
+		res := makeFixture(t).makeWithEnv(t, []string{variable + "=skip"}, "-n", "metrics-server")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stdout, script)
 	})
 }
 

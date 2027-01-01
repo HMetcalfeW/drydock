@@ -393,7 +393,9 @@ jobs:
       - name: Up
         id: up
         if: steps.changes.outputs.skip != 'true'
-        run: hack/orchestration-kind.sh up
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
+        run: hack/orchestration-kind.sh up "$E2E_SHARD"
       - name: E2E
         if: steps.changes.outputs.skip != 'true'
         env:

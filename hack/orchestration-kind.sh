@@ -1,7 +1,8 @@
 #!/bin/bash -p
 # Bootstraps and exercises the private HTTPS gateway on a fresh GitHub-hosted kind runner (job e2e only):
-#   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns,
-#                                          filling the build caches in the background meanwhile
+#   hack/orchestration-kind.sh up SHARD    make up with the mock profile, on a cluster this job creates and owns,
+#                                          filling the build caches in the background meanwhile. SHARD is one of
+#                                          test's below; only main installs metrics-server
 #   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
 #                                          make e2e through the gateway, without the other shards' tests
 #   hack/orchestration-kind.sh test SHARD  installs the same fixture, then runs make e2e with SHARD's tests alone,
@@ -241,8 +242,10 @@ up_cleanup() {
   remove_private_dirs || true
 }
 
+# up SHARD: only shard main runs a test that uses metrics-server (TestMetricsServer).
 up() {
-  local existing baseline_tmp rc=0 verify_rc=0
+  local existing baseline_tmp rc=0 verify_rc=0 metrics=""
+  [ "$1" = main ] || metrics=DRYDOCK_UP_METRICS_SERVER=skip
   [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/infra/kind/terraform.tfstate" ] ||
     die "the orchestration fixture requires a fresh checkout"
   existing="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")" ||
@@ -258,7 +261,7 @@ up() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   start_warmup
-  INFERENCE_PROFILE=mock make up || rc=$?
+  INFERENCE_PROFILE=mock make up ${metrics:+"$metrics"} || rc=$?
   [ "$rc" -ne 0 ] || finish_warmup
   "$ROOT/hack/host-kubeconfig.sh" verify "$baseline_tmp" || verify_rc=$?
   [ "$rc" -eq 0 ] || exit "$rc"
@@ -631,12 +634,17 @@ test_fixture() {
 cd "$ROOT" || exit 1
 ci_only
 case "${1:-}" in
-  up) up ;;
+  up)
+    case "${2:-}" in
+      main | sweep | cluster | profiles | failures | runs | tasks | build) up "$2" ;;
+      *) die "usage: orchestration-kind.sh up main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
+    esac
+    ;;
   test)
     case "${2:-}" in
       main | sweep | cluster | profiles | failures | runs | tasks | build) test_fixture "$2" ;;
       *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
     esac
     ;;
-  *) die "usage: orchestration-kind.sh up | test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
+  *) die "usage: orchestration-kind.sh up|test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
 esac

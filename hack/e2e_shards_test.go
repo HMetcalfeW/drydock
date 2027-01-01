@@ -230,6 +230,14 @@ func TestShardTests(t *testing.T) {
 		})
 	}
 
+	// up installs metrics-server in shard main alone, which runs every test that no list names.
+	t.Run("TestMetricsServer stays in shard main", func(t *testing.T) {
+		t.Parallel()
+		const metrics = "TestMetricsServer"
+		require.NotNil(t, e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), metrics), "test/e2e has no test %s", metrics)
+		assert.NotContains(t, append(listedTests(t), uninstall), metrics)
+	})
+
 	const header = "//go:build e2e\n\npackage e2e\n\nimport \"testing\"\n\n"
 	for _, tc := range []struct {
 		name string
