@@ -91,14 +91,14 @@ func findStepByName(t *testing.T, job ciJob, name string) ciStep {
 	return ciStep{}
 }
 
-func findStepByID(t *testing.T, job ciJob, id string) ciStep {
+func findChangesStep(t *testing.T, job ciJob) ciStep {
 	t.Helper()
 	for _, s := range job.Steps {
-		if s.ID == id {
+		if s.ID == "changes" {
 			return s
 		}
 	}
-	require.FailNowf(t, "missing step", "step with id %q not found in job %q", id, job.Name)
+	require.FailNowf(t, "missing step", "step with id \"changes\" not found in job %q", job.Name)
 	return ciStep{}
 }
 
@@ -578,7 +578,7 @@ func TestCIWorkflowE2EShards(t *testing.T) {
 		t.Parallel()
 		step := findStepByName(t, e2e, "E2E")
 		assert.Equal(t, map[string]string{"E2E_SHARD": "${{ matrix.shard }}"}, step.Env)
-		assert.Equal(t, "${{ matrix.shard }}", findStepByID(t, e2e, "changes").Env["E2E_SHARD"],
+		assert.Equal(t, "${{ matrix.shard }}", findChangesStep(t, e2e).Env["E2E_SHARD"],
 			"the push lookup asks for this shard's own job")
 		assert.Equal(t, `hack/orchestration-kind.sh test "$E2E_SHARD"`, strings.TrimSpace(step.Run))
 		assert.Equal(t, "hack/orchestration-kind.sh up", strings.TrimSpace(findStepByName(t, e2e, "Up").Run))
@@ -722,7 +722,7 @@ func makePRMergeCommit(t *testing.T, dir string, mutate func(t *testing.T, dir s
 func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
-	changesStep := findStepByID(t, wf.Jobs["e2e"], "changes")
+	changesStep := findChangesStep(t, wf.Jobs["e2e"])
 	script := changesStep.Run
 	require.NotEmpty(t, script)
 
@@ -731,6 +731,8 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		eventName string
 		setup     func(t *testing.T) string
 		wantSkip  string
+		// noOwnTree marks a pull_request checkout that must not write own_tree=true; any other one must.
+		noOwnTree bool
 	}{
 		{
 			name:      "docs-only PR across docs, README, AGENTS, LICENSE",
@@ -880,6 +882,7 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		{
 			name:      "non-merge 1-parent commit on pull_request fails closed",
 			eventName: "pull_request",
+			noOwnTree: true,
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := initBaseCIRepo(t)
@@ -893,6 +896,7 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		{
 			name:      "3-parent octopus merge commit on pull_request fails closed",
 			eventName: "pull_request",
+			noOwnTree: true,
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := initBaseCIRepo(t)
@@ -914,6 +918,7 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		{
 			name:      "shallow clone lacking parents on pull_request fails closed",
 			eventName: "pull_request",
+			noOwnTree: true,
 			setup: func(t *testing.T) string {
 				t.Helper()
 				origin := initBaseCIRepo(t)
@@ -940,6 +945,52 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		},
 	}
 
+	// A pull request whose base moved on, so the merge's tree is not the head's; and the same two as
+	// actions/checkout fetches them, at depth 2.
+	for _, c := range []struct{ change, path, wantSkip string }{
+		{"docs-only", "docs/new.md", "true"},
+		{"code", "hack/new.sh", "false"},
+	} {
+		for _, stale := range []bool{false, true} {
+			for _, shallow := range []bool{false, true} {
+				if !stale && !shallow {
+					continue // the cases above
+				}
+				tests = append(tests, struct {
+					name      string
+					eventName string
+					setup     func(t *testing.T) string
+					wantSkip  string
+					noOwnTree bool
+				}{
+					name:      fmt.Sprintf("%s change, base moved on %t, depth 2 %t", c.change, stale, shallow),
+					eventName: "pull_request", wantSkip: c.wantSkip, noOwnTree: stale,
+					setup: func(t *testing.T) string {
+						t.Helper()
+						dir := initBaseCIRepo(t)
+						makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+							t.Helper()
+							writeFile(t, filepath.Join(d, filepath.FromSlash(c.path)), "new\n", 0o600)
+						}, false)
+						if stale {
+							ciGitRun(t, dir, "reset", "-q", "--hard", "HEAD^1")
+							writeFile(t, filepath.Join(dir, "hack", "base.sh"), "#!/bin/sh\n", 0o600)
+							ciGitRun(t, dir, "add", "-A")
+							ciGitRun(t, dir, "commit", "-q", "-m", "base moved on")
+							ciGitRun(t, dir, "merge", "-q", "--no-ff", "--no-edit", "pr")
+						}
+						if !shallow {
+							return dir
+						}
+						clone := filepath.Join(t.TempDir(), "depth2")
+						ciGitRun(t, t.TempDir(), "clone", "-q", "--depth=2", "file://"+dir, clone)
+						return clone
+					},
+				})
+			}
+		}
+	}
+
 	// A pull request that changes one file.
 	for _, f := range []struct{ path, wantSkip string }{
 		{"test/README.md", "true"},
@@ -960,6 +1011,7 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 			eventName string
 			setup     func(t *testing.T) string
 			wantSkip  string
+			noOwnTree bool
 		}{
 			name: "a change to " + f.path + " alone", eventName: "pull_request", wantSkip: f.wantSkip,
 			setup: func(t *testing.T) string {
@@ -982,6 +1034,7 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 			tmp := t.TempDir()
 			// The fake stands first on PATH, so no case reaches the real gh; it holds no records.
 			gh := newCIRecordsGH(t, t.TempDir(), ciRecords{})
+			newCITimeout(t, gh.dir, 0)
 			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", script) //nolint:gosec // repository workflow script
 			cmd.Dir = repo
 			cmd.Env = []string{
@@ -1009,7 +1062,11 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 
 			data, err := os.ReadFile(outFile) //nolint:gosec // test temp file
 			require.NoError(t, err)
-			assert.Equal(t, "skip="+tc.wantSkip+"\n", string(data))
+			want := "skip=" + tc.wantSkip + "\n"
+			if tc.eventName == "pull_request" && !tc.noOwnTree {
+				want = "own_tree=true\n" + want
+			}
+			assert.Equal(t, want, string(data))
 			if tc.wantSkip == "true" {
 				assert.Contains(t, stdout.String(), "docs-only pull request; skipping kind e2e")
 			} else {
@@ -1058,26 +1115,43 @@ esac
 	return f
 }
 
-// ciProof holds records that prove a push repeats a passed pull request; each test case breaks one of them.
-type ciProof struct {
-	pull, run, job, step map[string]any
-	pulls, runs, jobs    []any
-	tree                 string
+// newCITimeout puts a timeout stub in dir, because not every Mac has one. It logs each call's limit to the file it
+// returns and runs the command; call number expire then exits 124, as on expiry (0: none does).
+func newCITimeout(t *testing.T, dir string, expire int) string {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "limits")
+	script := `#!/bin/bash
+echo "$1" >> '` + log + `'
+shift
+"$@"
+status=$?
+[ "$(/usr/bin/wc -l < '` + log + `')" -ne ` + strconv.Itoa(expire) + ` ] || exit 124
+exit "$status"
+`
+	writeFile(t, filepath.Join(dir, "timeout"), script, 0o700)
+	return log
 }
 
-func newCIProof(mergeSHA, tree, jobName, stepName string) *ciProof {
+// ciProof holds records that prove a push repeats a passed pull request; each test case breaks one of them.
+type ciProof struct {
+	pull, run, job, marker map[string]any
+	pulls, runs, jobs      []any
+	tree                   string
+}
+
+func newCIProof(mergeSHA, tree, jobName, markerName string) *ciProof {
 	p := &ciProof{
 		pull: map[string]any{
 			"number": ciPRNumber, "merge_commit_sha": mergeSHA, "merged_at": "2027-01-01T00:00:00Z",
 			"base": map[string]any{"ref": "main"}, "head": map[string]any{"sha": ciPRHead},
 		},
-		run:  map[string]any{"id": ciRunID, "head_sha": ciPRHead, "status": "completed", "conclusion": "success"},
-		step: map[string]any{"name": stepName, "conclusion": "success"},
-		tree: tree,
+		run:    map[string]any{"id": ciRunID, "head_sha": ciPRHead, "status": "completed", "conclusion": "success"},
+		marker: map[string]any{"name": markerName, "conclusion": "success"},
+		tree:   tree,
 	}
 	p.job = map[string]any{
 		"name": jobName, "conclusion": "success",
-		"steps": []any{map[string]any{"name": "Up", "conclusion": "success"}, p.step},
+		"steps": []any{map[string]any{"name": "E2E", "conclusion": "success"}, p.marker},
 	}
 	p.pulls, p.runs, p.jobs = []any{p.pull}, []any{p.run}, []any{p.job}
 	return p
@@ -1114,6 +1188,18 @@ func ciGitOutput(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// ciMarkerStep is the step that stands directly after E2E in job e2e.
+func ciMarkerStep(t *testing.T, job ciJob) ciStep {
+	t.Helper()
+	for i, s := range job.Steps {
+		if s.Name == "E2E" && i+1 < len(job.Steps) {
+			return job.Steps[i+1]
+		}
+	}
+	require.FailNow(t, "missing step", "job e2e has no step after E2E")
+	return ciStep{}
+}
+
 // ciToolDir is a PATH that holds git and jq and nothing else, so that no real gh is in reach.
 func ciToolDir(t *testing.T) string {
 	t.Helper()
@@ -1132,34 +1218,34 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
 	e2e := wf.Jobs["e2e"]
-	script := findStepByID(t, e2e, "changes").Run
+	script := findChangesStep(t, e2e).Run
 
 	// The names that GitHub records come from the workflow, so renaming the job or the step fails here.
 	jobName := func(shard string) string { return strings.ReplaceAll(e2e.Name, "${{ matrix.shard }}", shard) }
-	var stepName string
-	for _, s := range e2e.Steps {
-		if strings.HasPrefix(s.Run, "hack/orchestration-kind.sh test ") {
-			stepName = s.Name
-		}
-	}
-	require.NotEmpty(t, stepName, "job e2e has no step that runs the shard's tests")
+	markerName := ciMarkerStep(t, e2e).Name
 
 	type pushRun struct {
-		shard string
-		fail  string // a lookup whose gh call exits 1
-		noGH  bool
-		edit  func(p *ciProof)
-		raw   func(r *ciRecords) // replaces a record's text
+		shard  string
+		fail   string // a lookup whose gh call exits 1
+		expire int    // the gh call, counted from 1, whose time limit expires
+		noGH   bool
+		edit   func(p *ciProof)
+		raw    func(r *ciRecords) // replaces a record's text
 	}
-	// run executes the step in a fresh repository and returns its output and the gh calls.
-	run := func(t *testing.T, tc pushRun) (skip, stdout string, calls [][]string, sha string) {
+	type pushResult struct {
+		output, stdout, sha string
+		calls               [][]string
+		limits              []string
+	}
+	// run executes the step in a fresh repository.
+	run := func(t *testing.T, tc pushRun) pushResult {
 		t.Helper()
 		if tc.shard == "" {
 			tc.shard = "main"
 		}
 		repo := initBaseCIRepo(t)
-		sha = ciGitOutput(t, repo, "rev-parse", "HEAD")
-		proof := newCIProof(sha, ciGitOutput(t, repo, "rev-parse", "HEAD^{tree}"), jobName(tc.shard), stepName)
+		sha := ciGitOutput(t, repo, "rev-parse", "HEAD")
+		proof := newCIProof(sha, ciGitOutput(t, repo, "rev-parse", "HEAD^{tree}"), jobName(tc.shard), markerName)
 		if tc.edit != nil {
 			tc.edit(proof)
 		}
@@ -1172,6 +1258,7 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 		if !tc.noGH {
 			gh = newCIRecordsGH(t, path, records, tc.fail)
 		}
+		limits := newCITimeout(t, path, tc.expire)
 		outFile := filepath.Join(t.TempDir(), "github_output")
 		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", script) //nolint:gosec // repository workflow script
 		cmd.Dir = repo
@@ -1191,106 +1278,147 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 		require.NoError(t, cmd.Run(), "the step must not fail\nstdout: %s\nstderr: %s", out.String(), errOut.String())
 		data, err := os.ReadFile(outFile) //nolint:gosec // test temp file
 		require.NoError(t, err)
-		return string(data), out.String(), gh.calls(t), sha
+		logged, err := os.ReadFile(limits) //nolint:gosec // test temp file
+		require.NoError(t, err)
+		return pushResult{
+			output: string(data), stdout: out.String(), sha: sha,
+			calls: gh.calls(t), limits: strings.Fields(string(logged)),
+		}
 	}
 	logLine := fmt.Sprintf("pull request %d passed E2E on this tree in run %d; skipping kind e2e\n", ciPRNumber, ciRunID)
 
-	t.Run("every record holds, so each shard skips after four reads", func(t *testing.T) {
+	t.Run("every record holds, so each shard skips after four reads of at most 30s", func(t *testing.T) {
 		t.Parallel()
 		for _, shard := range ciShards(t, wf) {
-			skip, stdout, calls, sha := run(t, pushRun{shard: shard})
-			assert.Equal(t, "skip=true\n", skip, shard)
-			assert.Equal(t, logLine, stdout, shard)
+			res := run(t, pushRun{shard: shard})
+			assert.Equal(t, "skip=true\n", res.output, shard)
+			assert.Equal(t, logLine, res.stdout, shard)
+			assert.Equal(t, []string{"30", "30", "30", "30"}, res.limits, shard)
 			repo := "repos/" + ciRepoName
 			assert.Equal(t, [][]string{
-				{"api", repo + "/commits/" + sha + "/pulls"},
+				{"api", repo + "/commits/" + res.sha + "/pulls"},
 				{"api", repo + "/git/commits/" + ciPRHead},
 				{"api", repo + "/actions/workflows/ci.yml/runs?event=pull_request&head_sha=" + ciPRHead},
 				{"api", fmt.Sprintf("%s/actions/runs/%d/jobs?per_page=100", repo, ciRunID)},
-			}, calls, shard)
+			}, res.calls, shard)
 		}
 	})
 
-	t.Run("other pull requests, runs and jobs beside the proof change nothing", func(t *testing.T) {
-		t.Parallel()
-		skip, stdout, _, _ := run(t, pushRun{edit: func(p *ciProof) {
+	for name, edit := range map[string]func(p *ciProof){
+		"other pull requests, runs and jobs beside the proof change nothing": func(p *ciProof) {
 			p.pulls = []any{ciCopy(p.pull, "merge_commit_sha", ciOtherSHA), p.pull}
 			p.runs = []any{ciCopy(p.run, "conclusion", "failure"), p.run}
 			p.jobs = []any{ciCopy(p.job, "name", jobName("sweep")), p.job}
-		}})
-		assert.Equal(t, "skip=true\n", skip)
-		assert.Equal(t, logLine, stdout)
-	})
+		},
+		"of two successful runs of the head, the first listed counts": func(p *ciProof) {
+			p.runs = []any{p.run, ciCopy(p.run, "id", ciRunID-1)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			res := run(t, pushRun{edit: edit})
+			assert.Equal(t, "skip=true\n", res.output)
+			assert.Equal(t, logLine, res.stdout)
+		})
+	}
 
-	cases := map[string]pushRun{
+	// Each group breaks one of the four checks, and the log names that check.
+	pulls := map[string]pushRun{
 		"no pull request":  {edit: func(p *ciProof) { p.pulls = []any{} }},
 		"two that match":   {edit: func(p *ciProof) { p.pulls = []any{p.pull, ciCopy(p.pull, "number", 179)} }},
 		"another merge":    {edit: func(p *ciProof) { p.pull["merge_commit_sha"] = ciOtherSHA }},
 		"not merged":       {edit: func(p *ciProof) { p.pull["merged_at"] = nil }},
 		"another base":     {edit: func(p *ciProof) { p.pull["base"] = map[string]any{"ref": "release"} }},
 		"a number as text": {edit: func(p *ciProof) { p.pull["number"] = "178; true" }},
-		"tree differs":     {edit: func(p *ciProof) { p.tree = ciOtherSHA }},
-		"no run":           {edit: func(p *ciProof) { p.runs = []any{} }},
-		"run failed":       {edit: func(p *ciProof) { p.run["conclusion"] = "failure" }},
-		"run cancelled":    {edit: func(p *ciProof) { p.run["conclusion"] = "cancelled" }},
+		"gh missing":       {noGH: true},
+	}
+	for label, head := range map[string]any{
+		"short": ciPRHead[:39], "long": ciPRHead + "0", "upper case": strings.ToUpper(ciPRHead),
+		"a path": "../" + ciPRHead[3:], "a second line": ciPRHead + "\nx", "null": nil,
+	} {
+		pulls["head SHA "+label] = pushRun{edit: func(p *ciProof) { p.pull["head"] = map[string]any{"sha": head} }}
+	}
+	commit := map[string]pushRun{
+		"tree differs": {edit: func(p *ciProof) { p.tree = ciOtherSHA }},
+	}
+	runs := map[string]pushRun{
+		"no run":        {edit: func(p *ciProof) { p.runs = []any{} }},
+		"run failed":    {edit: func(p *ciProof) { p.run["conclusion"] = "failure" }},
+		"run cancelled": {edit: func(p *ciProof) { p.run["conclusion"] = "cancelled" }},
 		"run in progress": {edit: func(p *ciProof) {
 			p.run["status"], p.run["conclusion"] = "in_progress", nil
 		}},
 		"run of another head": {edit: func(p *ciProof) { p.run["head_sha"] = ciOtherSHA }},
 		"run id with a path":  {edit: func(p *ciProof) { p.run["id"] = "1/../2" }},
 		"no run id":           {edit: func(p *ciProof) { p.run["id"] = nil }},
-		"E2E skipped, as on a docs-only pull request": {edit: func(p *ciProof) { p.step["conclusion"] = "skipped" }},
-		"E2E failed":    {edit: func(p *ciProof) { p.step["conclusion"] = "failure" }},
-		"E2E cancelled": {edit: func(p *ciProof) { p.step["conclusion"] = "cancelled" }},
-		"E2E absent":    {edit: func(p *ciProof) { p.step["name"] = "Down" }},
-		"E2E twice": {edit: func(p *ciProof) {
-			p.job["steps"] = []any{p.step, p.step}
+	}
+	// E2E itself is green in every one of these records, so only the step after it can tell.
+	jobs := map[string]pushRun{
+		"marker skipped, as on another tree or a docs-only pull request": {
+			edit: func(p *ciProof) { p.marker["conclusion"] = "skipped" },
+		},
+		"marker failed":                  {edit: func(p *ciProof) { p.marker["conclusion"] = "failure" }},
+		"marker cancelled":               {edit: func(p *ciProof) { p.marker["conclusion"] = "cancelled" }},
+		"marker absent, as in older run": {edit: func(p *ciProof) { p.marker["name"] = "Down" }},
+		"marker twice": {edit: func(p *ciProof) {
+			p.job["steps"] = []any{p.marker, p.marker}
 		}},
 		"job without steps": {edit: func(p *ciProof) { delete(p.job, "steps") }},
 		"job missing":       {edit: func(p *ciProof) { p.jobs = []any{} }},
 		"job twice":         {edit: func(p *ciProof) { p.jobs = []any{p.job, p.job} }},
-		"only another shard's E2E passed": {edit: func(p *ciProof) {
+		"only another shard's marker passed": {edit: func(p *ciProof) {
 			other := ciCopy(p.job, "name", jobName("sweep"))
-			p.jobs = []any{other, ciCopy(p.job, "steps", []any{ciCopy(p.step, "conclusion", "skipped")})}
+			p.jobs = []any{other, ciCopy(p.job, "steps", []any{ciCopy(p.marker, "conclusion", "skipped")})}
 		}},
-		"gh missing": {noGH: true},
 	}
-	for label, head := range map[string]any{
-		"short": ciPRHead[:39], "long": ciPRHead + "0", "upper case": strings.ToUpper(ciPRHead),
-		"a path": "../" + ciPRHead[3:], "a second line": ciPRHead + "\nx", "null": nil,
+
+	for i, group := range []struct {
+		call, why string
+		cases     map[string]pushRun
+		record    func(r *ciRecords) *string
+	}{
+		{
+			"pulls", "no single merged pull request found for this commit",
+			pulls, func(r *ciRecords) *string { return &r.pulls },
+		},
+		{
+			"commit", "the pull request's head was not shown to have this tree",
+			commit, func(r *ciRecords) *string { return &r.commit },
+		},
+		{
+			"runs", "no successful pull request run found for that head",
+			runs, func(r *ciRecords) *string { return &r.runs },
+		},
+		{
+			"jobs", "that run does not show this shard passing E2E on the head's own tree",
+			jobs, func(r *ciRecords) *string { return &r.jobs },
+		},
 	} {
-		cases["head SHA "+label] = pushRun{edit: func(p *ciProof) { p.pull["head"] = map[string]any{"sha": head} }}
-	}
-	for call, record := range map[string]func(r *ciRecords) *string{
-		"pulls":  func(r *ciRecords) *string { return &r.pulls },
-		"commit": func(r *ciRecords) *string { return &r.commit },
-		"runs":   func(r *ciRecords) *string { return &r.runs },
-		"jobs":   func(r *ciRecords) *string { return &r.jobs },
-	} {
-		cases["gh fails at "+call] = pushRun{fail: call}
+		group.cases["gh fails at "+group.call] = pushRun{fail: group.call}
+		group.cases["the time limit expires at "+group.call] = pushRun{expire: i + 1}
 		for label, text := range map[string]string{
 			"empty": "", "not JSON": "<html>502</html>", "an error object": `{"message":"Not Found"}`,
 		} {
-			cases[call+" answer "+label] = pushRun{raw: func(r *ciRecords) { *record(r) = text }}
+			group.cases[group.call+" answer "+label] = pushRun{raw: func(r *ciRecords) { *group.record(r) = text }}
 		}
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			skip, stdout, _, _ := run(t, tc)
-			assert.Equal(t, "skip=false\n", skip)
-			assert.Empty(t, stdout)
-		})
+		for name, tc := range group.cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				res := run(t, tc)
+				assert.Equal(t, "skip=false\n", res.output)
+				assert.Equal(t, "running kind e2e: "+group.why+"\n", res.stdout)
+			})
+		}
 	}
 }
 
-// TestCIWorkflowPushRepeatStep pins what the push lookup may reach, and the names it looks for.
+// TestCIWorkflowPushRepeatStep pins what the push lookup may reach, the step that records the proof, and the
+// names the lookup looks for.
 func TestCIWorkflowPushRepeatStep(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
 	e2e := wf.Jobs["e2e"]
-	step := findStepByID(t, e2e, "changes")
+	step := findChangesStep(t, e2e)
 
 	t.Run("the job holds three reads and nothing else", func(t *testing.T) {
 		t.Parallel()
@@ -1299,7 +1427,7 @@ func TestCIWorkflowPushRepeatStep(t *testing.T) {
 
 	t.Run("the token is in the lookup's environment alone", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, map[string]string{
+		assert.Equal(t, map[string]string{ //nolint:gosec // a workflow expression, not a credential
 			"EVENT_NAME": "${{ github.event_name }}",
 			"E2E_SHARD":  "${{ matrix.shard }}",
 			"GH_TOKEN":   "${{ github.token }}",
@@ -1321,12 +1449,24 @@ func TestCIWorkflowPushRepeatStep(t *testing.T) {
 		assert.NotContains(t, step.Run, "${{")
 	})
 
+	t.Run("the step right after E2E runs only where E2E passed on the head's own tree", func(t *testing.T) {
+		t.Parallel()
+		marker := ciMarkerStep(t, e2e)
+		assert.Equal(t, "E2E passed on the head's own tree", marker.Name)
+		// No status function, so GitHub adds success(): a failed E2E skips the step.
+		assert.Equal(t, "steps.changes.outputs.skip != 'true' && steps.changes.outputs.own_tree == 'true'", marker.If)
+		assert.Equal(t, "steps.changes.outputs.skip != 'true'", findStepByName(t, e2e, "E2E").If)
+		assert.Equal(t, `echo "E2E passed on the head's own tree"`, strings.TrimSpace(marker.Run))
+		assert.Empty(t, marker.Uses)
+		assert.Empty(t, marker.Env)
+		assert.Nil(t, marker.ContinueOnError)
+	})
+
 	t.Run("the script looks for the job and step names that the workflow has", func(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, "kind e2e (${{ matrix.shard }})", e2e.Name)
-		assert.Contains(t, step.Run, `"kind e2e ($E2E_SHARD)"`)
-		findStepByName(t, e2e, "E2E")
-		assert.Contains(t, step.Run, `.name == "E2E"`)
+		assert.Contains(t, step.Run, `--arg job "kind e2e ($E2E_SHARD)"`)
+		assert.Contains(t, step.Run, `--arg step "`+ciMarkerStep(t, e2e).Name+`"`)
 	})
 }
 
