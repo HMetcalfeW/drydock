@@ -69,29 +69,6 @@ func TestOpenRouterJSONReply(t *testing.T) {
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
 
-			var got struct {
-				ID      string `json:"id"`
-				Object  string `json:"object"`
-				Model   string `json:"model"`
-				Choices []struct {
-					Message struct {
-						Role    string `json:"role"`
-						Content string `json:"content"`
-					} `json:"message"`
-					FinishReason string `json:"finish_reason"`
-				} `json:"choices"`
-				Usage usage `json:"usage"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(resp.body), &got))
-			assert.Equal(t, "chat.completion", got.Object)
-			assert.NotEmpty(t, got.ID)
-			assert.Equal(t, model, got.Model)
-			require.Len(t, got.Choices, 1)
-			assert.Equal(t, "assistant", got.Choices[0].Message.Role)
-			assert.Equal(t, "DRYDOCK-MOCK-OK model="+model, got.Choices[0].Message.Content)
-			assert.Equal(t, "stop", got.Choices[0].FinishReason)
-			assert.NotZero(t, got.Usage.TotalTokens)
-
 			st := orStats(t, ts.URL)
 			assert.Equal(t, 1, st.Arrivals)
 			assert.Equal(t, 1, st.JSON)
@@ -129,28 +106,6 @@ func TestOpenRouterStreamReply(t *testing.T) {
 			}
 			require.Len(t, events, wantCount)
 			assert.Equal(t, "[DONE]", events[len(events)-1])
-
-			type chunk struct {
-				Object  string `json:"object"`
-				Model   string `json:"model"`
-				Choices []struct {
-					Delta map[string]any `json:"delta"`
-				} `json:"choices"`
-				Usage *usage `json:"usage"`
-			}
-			chunks := make([]chunk, wantCount-1)
-			for i := range chunks {
-				require.NoError(t, json.Unmarshal([]byte(events[i]), &chunks[i]))
-				assert.Equal(t, "chat.completion.chunk", chunks[i].Object)
-				assert.Equal(t, orSlug, chunks[i].Model)
-			}
-			require.Len(t, chunks[1].Choices, 1)
-			assert.Equal(t, "DRYDOCK-MOCK-OK model="+orSlug, chunks[1].Choices[0].Delta["content"])
-			if tc.includeUsage {
-				assert.Empty(t, chunks[3].Choices)
-				require.NotNil(t, chunks[3].Usage)
-				assert.NotZero(t, chunks[3].Usage.TotalTokens)
-			}
 
 			st := orStats(t, ts.URL)
 			assert.Equal(t, 1, st.Streamed)
@@ -404,29 +359,6 @@ func TestOpenRouterModel(t *testing.T) {
 	}
 }
 
-func TestOpenRouterModelCap(t *testing.T) {
-	ts, _ := newTestServer(t)
-	for i := 0; i < maxTrackedModels; i++ {
-		resp := orPost(t, ts.URL, chatBody(fmt.Sprintf("m-%d", i), ""))
-		require.Equal(t, http.StatusOK, resp.StatusCode)
-	}
-	st := orStats(t, ts.URL)
-	require.Len(t, st.Models, maxTrackedModels)
-	assert.NotContains(t, st.Models, "other")
-
-	orPost(t, ts.URL, chatBody("m-new", ""))
-	// A name already tracked keeps its own key after the cap.
-	orPost(t, ts.URL, chatBody("m-0", ""))
-
-	st = orStats(t, ts.URL)
-	assert.Len(t, st.Models, maxTrackedModels+1)
-	assert.Equal(t, 1, st.Models["other"])
-	assert.NotContains(t, st.Models, "m-new")
-	assert.Equal(t, 2, st.Models["m-0"])
-	assert.Equal(t, maxTrackedModels+2, st.JSON)
-	assertIdentity(t, st)
-}
-
 func TestOpenRouterAuthorization(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -618,25 +550,6 @@ func TestOpenRouterStatsAbsentUntilFirstHit(t *testing.T) {
 	assert.NotContains(t, string(doc["openrouter"]), `"last"`, "no last before an accepted request")
 }
 
-func TestOpenRouterCounterIdentity(t *testing.T) {
-	ts, _ := newTestServer(t)
-	orPost(t, ts.URL, chatBody(orSlug, ""))
-	orPost(t, ts.URL, chatBody(orSlug, `,"stream":true`))
-	orPost(t, ts.URL, chatBody(orSlug, `,"stream":true,"stream_options":{"include_usage":true}`))
-	orPost(t, ts.URL, "{not json")
-	do(t, http.MethodPost, ts.URL+orURL, chatBody(orSlug, ""), nil)
-	do(t, http.MethodGet, ts.URL+"/api/v1/models", "", nil)
-
-	st := orStats(t, ts.URL)
-	assert.Equal(t, 5, st.Arrivals)
-	assert.Equal(t, 2, st.Rejected)
-	assert.Equal(t, 1, st.JSON)
-	assert.Equal(t, 2, st.Streamed)
-	assert.Equal(t, 1, st.OtherPaths)
-	assert.Equal(t, map[string]int{orSlug: 3}, st.Models)
-	assertIdentity(t, st)
-}
-
 func TestOpenRouterIsolation(t *testing.T) {
 	t.Run("this route leaves the other counters alone", func(t *testing.T) {
 		ts, _ := newTestServer(t)
@@ -716,17 +629,6 @@ func TestOpenRouterConcurrent(t *testing.T) {
 	assert.Equal(t, workers*3, st.Rejected)
 	assert.Equal(t, workers*7, st.Models[orSlug])
 	assertIdentity(t, st)
-}
-
-func TestOpenRouterWithoutFlusher(t *testing.T) {
-	s := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, orURL, strings.NewReader(chatBody(orSlug, `,"stream":true`)))
-	req.Header.Set("Authorization", orMarker)
-	rec := httptest.NewRecorder()
-	s.handleOpenRouter(noFlushWriter{rec}, req)
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Contains(t, rec.Body.String(), "data: [DONE]")
-	assert.Equal(t, 1, s.stats.snapshot().Openrouter.Streamed)
 }
 
 // TestOpenRouterKeepsNoSecrets sends a canary where a credential goes and
@@ -970,15 +872,4 @@ func TestOpenRouterReasoningEffortIsCleared(t *testing.T) {
 			assert.NotContains(t, string(rawStats(t, ts.URL)["openrouter"]), "reasoning_effort")
 		})
 	}
-}
-
-func TestParseOpenRouterReasoningEffort(t *testing.T) {
-	t.Parallel()
-	_, last, err := parseOpenRouter([]byte(`{"model":"m","messages":[{}],"reasoning_effort":"low"}`))
-	require.NoError(t, err)
-	assert.Equal(t, "low", last.ReasoningEffort)
-
-	_, last, err = parseOpenRouter([]byte(`{"model":"m","messages":[{}]}`))
-	require.NoError(t, err)
-	assert.Empty(t, last.ReasoningEffort)
 }

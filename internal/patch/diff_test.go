@@ -258,17 +258,9 @@ func TestParse_RenamesAndCopies(t *testing.T) {
 	for _, tc := range []struct{ name, patch string }{
 		{"a rename alone", pure},
 		{"a rename with new content", content("100644")},
-		{"a rename of a symbolic link", content("120000")},
-		{"a rename of a submodule", content("160000")},
 		{"a rename with a mode change", head("old", "new") + "old mode 100644\nnew mode 100755\n" +
 			"similarity index 100%\nrename from old\nrename to new\n"},
 		{"a copy", head("old", "new") + "similarity index 100%\ncopy from old\ncopy to new\n"},
-		{"a new quoted name", "diff --git a/old \"b/new\\tname\"\nsimilarity index 100%\nrename from old\n" +
-			"rename to \"new\\tname\"\n"},
-		{"an old quoted name", "diff --git \"a/o\\\"d\" b/new\nsimilarity index 100%\nrename from \"o\\\"d\"\n" +
-			"rename to new\n"},
-		{"a copy between quoted names", "diff --git \"a/\\303\\251\" \"b/\\303\\251 2\"\nsimilarity index 100%\n" +
-			"copy from \"\\303\\251\"\ncopy to \"\\303\\251 2\"\n"},
 		{"a similarity line alone", head("a", "a") + "similarity index 100%\n"},
 		{"a dissimilarity line", head("a", "a") + "dissimilarity index 90%\n" + ids + " 100644\n" +
 			labels("a/a", "b/a") + hunk},

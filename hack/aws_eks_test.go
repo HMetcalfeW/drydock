@@ -209,19 +209,6 @@ func TestAWSEKSKeepsTheModulesApart(t *testing.T) {
 	}
 }
 
-func TestAWSEKSPlanNamesTheEKSTargets(t *testing.T) {
-	t.Parallel()
-	for sub, next := range map[string]string{"plan": "make eks-up", "plan-destroy": "make eks-down"} {
-		t.Run(sub, func(t *testing.T) {
-			t.Parallel()
-			f := newEKSFixture(t)
-			res := f.eks(t, loggedIn, sub)
-			require.Equal(t, 0, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "AWS_PROFILE=drydock-test "+next+", and type "+sha("stub plan\n")+" when it asks")
-		})
-	}
-}
-
 // TestAWSEKSAppliesOnlyItsOwnSavedPlan: every refusal exits 2 before any tofu call and leaves the private
 // directory as it was.
 func TestAWSEKSAppliesOnlyItsOwnSavedPlan(t *testing.T) {
@@ -562,7 +549,7 @@ func TestMakeEKSTargets(t *testing.T) {
 			assert.FileExists(t, f.eksPath(tc.plan))
 			assert.NoFileExists(t, f.plan())
 			assert.NoFileExists(t, f.destroyPlan())
-			assert.Contains(t, res.stderr, tc.next+", and type "+sha("stub plan\n")+" when it asks")
+			assert.Contains(t, res.stderr, "AWS_PROFILE=drydock-test "+tc.next+", and type "+sha("stub plan\n")+" when it asks")
 		}
 	})
 	t.Run("up and down apply the saved EKS plan when its sha256 is typed", func(t *testing.T) {

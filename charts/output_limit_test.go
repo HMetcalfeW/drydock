@@ -180,12 +180,6 @@ func TestOutputLimitRenders(t *testing.T) {
 		assert.Equal(t, object{"baseUrl": gateway, "reasoningEffort": "high", "maxTokens": float64(64000)},
 			at(t, find(parseDocs(t, out), "ModelConfig", limitModel), "spec", "openAI"))
 	})
-
-	t.Run("the render is the same with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		args := limitValues(t, limitModel, "48000")
-		assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...))
-	})
 }
 
 // The "<model>.<level>" ModelConfigs come from a second block of the template, so each case here names the

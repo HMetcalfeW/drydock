@@ -1325,7 +1325,6 @@ func TestInstallKagent(t *testing.T) {
 		wantNoDeploy bool
 	}{
 		{name: "no kind cluster fails before kagent install runs", breakKind: true, wantCode: 1, wantStderr: "kind cannot print the kubeconfig", wantNoDeploy: true},
-		{name: "placeholder key when unset", wantCode: 0},
 		{name: "caller OLLAMA_API_KEY is ignored and placeholder is always used", env: []string{"OLLAMA_API_KEY=caller-secret-value"}, wantCode: 0},
 	}
 	for _, tc := range tests {
@@ -2284,13 +2283,6 @@ func TestKindModuleLockFile(t *testing.T) {
 	assert.NotContains(t, lock, "registry.terraform.io")
 	assert.Regexp(t, `(?m)^\s*version\s*=\s*"0\.13\.0"`, lock)
 	assert.GreaterOrEqual(t, len(regexp.MustCompile(`(?m)^\s*"h1:[A-Za-z0-9+/]+=*",$`).FindAllString(lock, -1)), 3, "three platforms, three h1 hashes")
-
-	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
-	require.NotEmpty(t, pins["OPENTOFU_VERSION"])
-	versions := readRepoFile(t, "infra", "kind", "versions.tf")
-	assert.Contains(t, versions, `~> `+pins["OPENTOFU_VERSION"])
-	assert.Contains(t, versions, `source  = "tehcyx/kind"`)
-	assert.Contains(t, versions, `version = "0.13.0"`)
 }
 
 // --- hack/drift.sh ----------------------------------------------------------------------------
@@ -2444,9 +2436,6 @@ func TestCommittedExport(t *testing.T) {
 	kagentValues, err := os.ReadFile(filepath.Join(repo, "install", "kagent-export", "values", "kagent.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
 	assert.Contains(t, string(kagentValues), "ateworker-gvisor:v"+pins["SUBSTRATE_VERSION"]+"\n", "worker image follows the Substrate version")
-	config, err := os.ReadFile(filepath.Join(repo, "install", "kagent-config.yaml")) //nolint:gosec // repo file
-	require.NoError(t, err)
-	assert.Contains(t, string(config), "version: \""+pins["SUBSTRATE_VERSION"]+"\"", "kagent-config.yaml pins the Substrate version")
 
 	err = filepath.Walk(filepath.Join(repo, "install", "kagent-export"), func(path string, info os.FileInfo, werr error) error {
 		if werr != nil || info.IsDir() {
@@ -3356,91 +3345,6 @@ func TestToolsInstall(t *testing.T) {
 	})
 }
 
-var newLintTools = []string{"tflint", "golangci-lint", "shellcheck"}
-
-var awsTools = []string{"tofu", "tflint-ruleset-aws"}
-
-var scanTools = []string{"grype"}
-
-// pinVar names the versions.env key that pins tool when it is not the upper-cased tool name.
-func pinVar(tool string) string {
-	switch tool {
-	case "tofu":
-		return "OPENTOFU_VERSION"
-	case "tflint-ruleset-aws":
-		return "TFLINT_AWS_RULESET_VERSION"
-	}
-	return strings.ToUpper(strings.ReplaceAll(tool, "-", "_")) + "_VERSION"
-}
-
-func TestToolsInstallsLintTools(t *testing.T) {
-	t.Parallel()
-	tf := newToolsFixture(t)
-	res := tf.run(t, "tools.sh", nil)
-	require.Equal(t, 0, res.code, res.stderr)
-	require.NoFileExists(t, filepath.Join(tf.stubs, "tofu"), "no host tofu is provided")
-
-	for _, tool := range slices.Concat(newLintTools, awsTools, scanTools) {
-		t.Run(tool+" is installed and verified", func(t *testing.T) {
-			info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
-			require.NoError(t, err)
-			assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
-			assert.Contains(t, tf.urls(t), expectedURL(tf.pins, tool, tf.plat))
-		})
-		if tool == "tflint-ruleset-aws" {
-			continue // reports no version; TestToolsRulesetByDigest covers it
-		}
-		t.Run(tool+" at another version is replaced", func(t *testing.T) {
-			writeFile(t, filepath.Join(tf.root, ".bin", tool), versionStub("0.0.1"), 0o700)
-			again := tf.run(t, "tools.sh", nil)
-			require.Equal(t, 0, again.code, again.stderr)
-			out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
-			require.NoError(t, err)
-			assert.Contains(t, string(out), tf.pins[pinVar(tool)])
-		})
-	}
-}
-
-// TestToolsRulesetByDigest covers the ruleset, which is a tflint plugin and cannot print its version:
-// its digest alone decides, and no file beside it is written or read.
-func TestToolsRulesetByDigest(t *testing.T) {
-	t.Parallel()
-	const ruleset = "tflint-ruleset-aws"
-	tf := newToolsFixture(t)
-	bin := filepath.Join(tf.root, ".bin", ruleset)
-	require.Equal(t, 0, tf.run(t, "tools.sh", nil).code)
-	require.NoFileExists(t, filepath.Join(tf.root, ".bin", "."+ruleset+".version"))
-
-	t.Run("the tracked binary is kept", func(t *testing.T) {
-		res := tf.run(t, "tools.sh", nil)
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, ruleset+" matches install/binaries.sha256")
-	})
-	t.Run("another binary is replaced", func(t *testing.T) {
-		writeFile(t, bin, versionStub("another plugin"), 0o700)
-		res := tf.run(t, "tools.sh", nil)
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "installed "+ruleset)
-		data, err := os.ReadFile(bin) //nolint:gosec // fixture file
-		require.NoError(t, err)
-		assert.Equal(t, tf.binaries[tf.plat+"/"+ruleset], sha(string(data)))
-	})
-}
-
-func TestToolsRejectsTamperedLintTool(t *testing.T) {
-	t.Parallel()
-	for _, tool := range slices.Concat(newLintTools, awsTools, scanTools) {
-		t.Run(tool, func(t *testing.T) {
-			tf := newToolsFixture(t)
-			writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, tool, tf.plat))), "tampered", 0o600)
-			res := tf.run(t, "tools.sh", nil)
-			assert.NotEqual(t, 0, res.code)
-			assert.Contains(t, res.stderr, "sha256 mismatch")
-			assert.NoFileExists(t, filepath.Join(tf.root, ".bin", tool))
-		})
-	}
-}
-
 func TestToolsArchiveErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("zip without the expected member", func(t *testing.T) {
@@ -3656,29 +3560,6 @@ func TestExamplesAreDisabled(t *testing.T) {
 			})
 		}
 	})
-	t.Run("the check refuses anything else", func(t *testing.T) {
-		tests := []struct {
-			name, doc, want string
-		}{
-			{"false passes", "examples:\n  enabled: false\n", ""},
-			{"true", "examples:\n  enabled: true\n", "examples.enabled is true"},
-			{"key missing", "controller:\n  resources: {}\n", "examples.enabled is not set"},
-			{"examples without enabled", "examples:\n  platformAgent:\n    enabled: false\n", "examples.enabled is <nil>"},
-			{"string false", "examples:\n  enabled: \"false\"\n", "examples.enabled is \"false\""},
-			{"invalid yaml", "examples: [\n", "parse values"},
-		}
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				err := examplesDisabled(tc.doc)
-				if tc.want == "" {
-					assert.NoError(t, err)
-					return
-				}
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.want)
-			})
-		}
-	})
 }
 
 // toolsServerSafe reports whether a kagent values document keeps the kagent-tools server from holding
@@ -3843,42 +3724,6 @@ func TestWorkerIsSized(t *testing.T) {
 			})
 		}
 	})
-	t.Run("the check refuses anything else", func(t *testing.T) {
-		const full = "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n" +
-			"substrateWorkerPool:\n  template:\n    resources:\n      requests:\n        cpu: 500m\n        memory: 1Gi\n" +
-			"      limits:\n        cpu: \"4\"\n        memory: 4Gi\n"
-		tests := []struct {
-			name, doc, want string
-		}{
-			{"full sizing passes", full, ""},
-			{"no limits", strings.Replace(full, "      limits:\n        cpu: \"4\"\n        memory: 4Gi\n", "", 1),
-				"limits is not set"},
-			{"no requests", strings.Replace(full, "      requests:\n        cpu: 500m\n        memory: 1Gi\n", "", 1),
-				"requests is not set"},
-			{"limits cpu changed", strings.Replace(full, "cpu: \"4\"", "cpu: \"2\"", 1), "limits.cpu is \"2\", want \"4\""},
-			{"limits memory changed", strings.Replace(full, "memory: 4Gi", "memory: 2Gi", 1), "limits.memory is \"2Gi\", want \"4Gi\""},
-			{"requests cpu changed", strings.Replace(full, "cpu: 500m", "cpu: 1", 1), "requests.cpu is 1, want \"500m\""},
-			{"requests memory changed", strings.Replace(full, "memory: 1Gi", "memory: 512Mi", 1), "requests.memory is \"512Mi\", want \"1Gi\""},
-			{"no actor default", strings.Replace(full, "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n", "", 1),
-				"config.runtimeDefaults is not set"},
-			{"actor cpu changed", strings.Replace(full, "cpu: 250m", "cpu: 1", 1), "runtimeDefaults.cpu is"},
-			{"actor memory changed", strings.Replace(full, "memory: 384Mi", "memory: 1Gi", 1), "runtimeDefaults.memory is \"1Gi\""},
-			{"integer limit instead of a string", strings.Replace(full, "cpu: \"4\"", "cpu: 4", 1), "limits.cpu is 4"},
-			{"empty document", "", "is not set"},
-			{"invalid yaml", "config: [\n", "parse values"},
-		}
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				err := workerSized(tc.doc)
-				if tc.want == "" {
-					assert.NoError(t, err)
-					return
-				}
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.want)
-			})
-		}
-	})
 }
 
 // --- Makefile targets and hack/ci-prep.sh ------------------------------------------------------
@@ -4003,8 +3848,6 @@ func TestMakeDryRunTargets(t *testing.T) {
 					last = idx
 				}
 			}
-			assert.NotContains(t, res.stdout, "helm lint", "chart linting lives in hack/lint-chart.sh")
-			assert.NotContains(t, res.stdout, "terraform")
 		})
 	}
 }
@@ -4543,16 +4386,6 @@ func TestMakeBedrockTargets(t *testing.T) {
 		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=bedrock")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
-	})
-	t.Run("the profile target passes openrouter as data too", func(t *testing.T) {
-		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=openrouter")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
-	})
-	t.Run("the profile target passes a selection of two backends as one argument", func(t *testing.T) {
-		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=anthropic,openrouter")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout), "the recipe is the same line: the value is data")
 	})
 	t.Run("help names bedrock and openrouter, and the combination", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")

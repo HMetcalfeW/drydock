@@ -72,6 +72,9 @@ func pack(t *testing.T, objects ...object) []byte {
 	out := binary.BigEndian.AppendUint32([]byte("PACK"), 2)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(objects))) //nolint:gosec // a few test objects
 	offsets := map[string]int{}
+	// One compressor for every object: a new one for each takes most of the time of a pack of many objects.
+	var packed bytes.Buffer
+	w := zlib.NewWriter(&packed)
 	for _, o := range objects {
 		start := len(out)
 		if o.kind != packOfsDelta && o.kind != packRefDelta {
@@ -97,8 +100,8 @@ func pack(t *testing.T, objects ...object) []byte {
 			require.NoError(t, err)
 			out = append(out, base...)
 		}
-		var packed bytes.Buffer
-		w := zlib.NewWriter(&packed)
+		packed.Reset()
+		w.Reset(&packed)
 		_, err := w.Write(o.data)
 		require.NoError(t, err)
 		require.NoError(t, w.Close())

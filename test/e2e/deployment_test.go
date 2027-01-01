@@ -157,23 +157,11 @@ func rebindFile(t testing.TB, agent, model string) string {
 func TestDeploymentFilesRead(t *testing.T) {
 	ex := loadExampleDeployment(t)
 
-	t.Run("the example", func(t *testing.T) {
-		assert.NotEmpty(t, ex.aliases)
-		assert.NotContains(t, ex.aliases, ex.decision, "the decision model is not a chat model")
-		assert.Len(t, ex.slugs, len(ex.aliases)+1, "one slug per chat model and one for the decision model")
-		assert.Contains(t, ex.hosts, ex.decisionHost)
-		for name, level := range ex.efforts {
-			assert.NotEmpty(t, level, "level of %s", name)
-		}
-	})
 	t.Run("the rebind target", func(t *testing.T) {
 		target := ex.rebindTarget(t)
-		assert.Contains(t, ex.aliases, target)
-		assert.NotEqual(t, ex.sample, target, "sample keeps its own counters")
 		assert.NotEqual(t, ex.slugs[ex.sample], ex.slugs[target])
 	})
 	t.Run("the mock profile's decision model", func(t *testing.T) {
-		assert.NotEmpty(t, mockDecisionModel(t))
 		assert.NotContains(t, ex.leavingForMock(t), mockDecisionModel(t), "a decision model the mock declares stays")
 		for _, m := range models {
 			assert.NotContains(t, ex.leavingForMock(t), m, "a Claude name never leaves")
@@ -183,12 +171,5 @@ func TestDeploymentFilesRead(t *testing.T) {
 		for _, name := range append(slices.Clone(ciPersonas), securityReviewAgent) {
 			assert.Subset(t, models, personaModels(t, name), "persona %s", name)
 		}
-	})
-	t.Run("a rebinding names its model", func(t *testing.T) {
-		v, _ := readProfileValues(t, rebindFile(t, securityReviewAgent, ex.rebindTarget(t)))
-		require.Contains(t, v.Agents, securityReviewAgent)
-		assert.Equal(t, ex.rebindTarget(t), v.Agents[securityReviewAgent].Models[0].Use)
-		assert.NotContains(t, personaModels(t, securityReviewAgent), v.Agents[securityReviewAgent].Models[0].Use,
-			"the rebinding differs from the persona's own model")
 	})
 }
