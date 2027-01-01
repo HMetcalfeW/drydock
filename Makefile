@@ -305,11 +305,13 @@ try:
         time.sleep(0.05)
         for part in [p for p in running if p.poll() is not None]:
             name, out = running.pop(part)
+            status = "FAILED (exit %d)" % part.returncode if part.returncode else "ok"
             if part.returncode:
                 failed.append(name)
             if out:
-                status = "FAILED (exit %d)" % part.returncode if part.returncode else "ok"
                 done.append((name, status, out))
+            elif part.returncode:
+                print("== %s: %s" % (name, status), file=sys.stderr, flush=True)
         if all(out for _, out in running.values()):
             for entry in done:
                 show(*entry)

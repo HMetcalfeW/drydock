@@ -158,8 +158,10 @@ func TestLintRunsTheSameCommands(t *testing.T) {
 		t.Parallel()
 		for _, p := range lintParts {
 			s := newPartStubs(t)
-			s.fail(t, p.tool)
-			assert.NotEqual(t, 0, s.make(t, p.name).code, p.name)
+			s.hook(t, p.tool, "exit 7")
+			res := s.make(t, p.name)
+			assert.NotEqual(t, 0, res.code, p.name)
+			assert.Contains(t, res.stderr, "== "+p.name+": FAILED (exit 7)\n", "the status of the command that failed")
 		}
 	})
 }
@@ -207,6 +209,9 @@ func TestLintFailsWhenAPartIsKilledByASignal(t *testing.T) {
 	require.NotEqual(t, 0, res.code, res.stdout)
 	assert.Contains(t, res.stdout, "== lint-go: FAILED (exit -9)\n")
 	assert.Contains(t, res.stderr, "make lint: failed: lint-go\n")
+	res = s.make(t, "lint-go")
+	require.NotEqual(t, 0, res.code, res.stdout)
+	assert.Contains(t, res.stderr, "== lint-go: FAILED (exit -9)\n", "a part run alone")
 }
 
 // The output of a part names the command that failed, as make's own echo of a recipe line does.
