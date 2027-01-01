@@ -66,7 +66,7 @@ if [ "$1" = "wait" ] && [ "${KUBECTL_WAIT_FAIL:-}" = "1" ]; then
   exit 1
 fi`)
 
-	f.trusted(t, "helm", `if [ -n "${HELM_FAIL_CHART:-}" ] && [ "$3" = "$HELM_FAIL_CHART" ]; then
+	f.trusted(t, "helm", helmFindsFolders+`if [ -n "${HELM_FAIL_CHART:-}" ] && [ "$3" = "$HELM_FAIL_CHART" ]; then
   echo "helm failed for $3" >&2
   exit 1
 fi`)
@@ -173,6 +173,25 @@ func TestInstallGateway(t *testing.T) {
 			assert.True(t, strings.HasSuffix(env["KUBECONFIG"], "/kube/config"), "%s: %s", tool, env["KUBECONFIG"])
 		}
 	}
+}
+
+func TestInstallGatewayIgnoresChartFoldersInTheWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	f, pins := installGatewayFixture(t)
+	record := ociRecord(t, f.recordPath())
+	dir := t.TempDir()
+	for _, chart := range []string{"agentgateway-crds", "agentgateway"} {
+		plantChart(t, dir, "oci://cr.agentgateway.dev/charts/"+chart+"@"+
+			record["cr.agentgateway.dev/charts/"+chart+":v"+pins["AGENTGATEWAY_VERSION"]])
+	}
+
+	res := f.runIn(t, dir, "install-gateway.sh", "DRYDOCK_PLATFORM=kind")
+	require.Equal(t, 0, res.code, res.stderr)
+	f.assertHelmRanFromRoot(t, 2)
+	// Both calls still find the kubeconfig that the script wrote: leaving for / removed nothing.
+	kubeconfigs, err := filepath.Glob(filepath.Join(f.rec, "kubeconfig-helm-*"))
+	require.NoError(t, err)
+	assert.Len(t, kubeconfigs, 2)
 }
 
 func TestInstallGatewayFailures(t *testing.T) {

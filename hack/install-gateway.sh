@@ -81,10 +81,11 @@ for chart in agentgateway-crds agentgateway; do
     )
   fi
   # No --version beside a digest: Helm 4.3.3 then fails (https://github.com/helm/helm/issues/33052).
-  "$HELM" upgrade --install "$chart" "$chart_repo/$chart@$digest" \
+  # From /, because helm takes a folder in the working directory with the chart's name before the registry.
+  (cd / && "$HELM" upgrade --install "$chart" "$chart_repo/$chart@$digest" \
     --namespace agentgateway-system --create-namespace \
     ${set_args[@]+"${set_args[@]}"} \
-    --wait --timeout 5m
+    --wait --timeout 5m)
 done
 
 # The controller creates the GatewayClass shortly after it starts.
