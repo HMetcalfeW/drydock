@@ -73,6 +73,7 @@ func (g gitFixture) commit(t *testing.T, parent string, files ...fixtureFile) st
 }
 
 func TestPrepareUsesOnlySelectedObjects(t *testing.T) {
+	t.Parallel()
 	g := fixture(t, "sha1", false)
 	base := g.commit(t, "", fixtureFile{name: "service.go", text: "old\nline\n"},
 		fixtureFile{name: "ignored.md", text: "unchosen base"})
@@ -113,6 +114,7 @@ func TestPrepareUsesOnlySelectedObjects(t *testing.T) {
 }
 
 func TestPrepareSupportsGitLayouts(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name   string
 		format string
@@ -140,6 +142,7 @@ func TestPrepareSupportsGitLayouts(t *testing.T) {
 }
 
 func TestPrepareRejectsUnsafeSelection(t *testing.T) {
+	t.Parallel()
 	g := fixture(t, "sha1", false)
 	base := g.commit(t, "", fixtureFile{name: "deleted.txt", text: "old"},
 		fixtureFile{name: "before.txt", text: "base binary\000"})
@@ -190,6 +193,7 @@ func TestPrepareRejectsUnsafeSelection(t *testing.T) {
 }
 
 func TestPrepareBoundsEntireInput(t *testing.T) {
+	t.Parallel()
 	g := fixture(t, "sha1", false)
 	empty := g.commit(t, "")
 	largeLine := strings.Repeat("q", maxBlobBytes)
@@ -217,6 +221,7 @@ func TestPrepareBoundsEntireInput(t *testing.T) {
 }
 
 func TestCriteriaFileRules(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, tt := range []struct {
 		name  string
@@ -271,6 +276,7 @@ func (g gitFixture) commitNested(t *testing.T, parent string, files ...fixtureFi
 }
 
 func TestPrepareDrydockConfigSelection(t *testing.T) {
+	t.Parallel()
 	g := fixture(t, "sha1", false)
 	base := g.commitNested(t, "")
 	head := g.commitNested(t, base,
@@ -352,6 +358,7 @@ func TestCriteriaRejectsDrydockConfigDirectory(t *testing.T) {
 }
 
 func TestPGPPrivateKeyBlocksAreRefused(t *testing.T) {
+	t.Parallel()
 	private := "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n"
 	legacy := "-----BEGIN PGP " + "SECRET KEY BLOCK-----\n"
 	public := "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
@@ -399,6 +406,7 @@ func TestPGPPrivateKeyBlocksAreRefused(t *testing.T) {
 }
 
 func TestCriteriaRejectsFilesystemFoldedConfigDirectory(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	configDir := filepath.Join(home, ".config", "drydock")
 	require.NoError(t, os.MkdirAll(configDir, 0o700))
@@ -438,6 +446,7 @@ func TestCriteriaRejectsFilesystemFoldedConfigDirectory(t *testing.T) {
 }
 
 func TestPrepareRefusesPathsUnderConfigRoot(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	files := []fixtureFile{
 		{name: "values.yaml", text: "synthetic"},
@@ -501,6 +510,7 @@ func TestPrepareRefusesPathsUnderConfigRoot(t *testing.T) {
 }
 
 func TestPrepareRefusesFilesystemFoldedConfigRoot(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	files := []fixtureFile{{name: "drydock/values.yaml", text: "synthetic"}, {name: "ok.txt", text: "ok"}}
 	repoAt := func(t *testing.T, root string) (gitFixture, string, string) {
@@ -531,6 +541,7 @@ func TestPrepareRefusesFilesystemFoldedConfigRoot(t *testing.T) {
 }
 
 func TestPrepareFailsClosedWhenRepositoryCannotBeResolved(t *testing.T) {
+	t.Parallel()
 	g := fixture(t, "sha1", false)
 	base := g.commit(t, "")
 	head := g.commit(t, base, fixtureFile{name: "ok.txt", text: "ok"})
@@ -540,6 +551,7 @@ func TestPrepareFailsClosedWhenRepositoryCannotBeResolved(t *testing.T) {
 }
 
 func TestFilesystemPathRefusesNonDirectories(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file.txt")
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
@@ -572,6 +584,7 @@ func configRootRepo(t *testing.T, root string, files []fixtureFile) (g gitFixtur
 }
 
 func TestPrepareRefusesPathsUnderConfigRootOfObjectStore(t *testing.T) {
+	t.Parallel()
 	files := []fixtureFile{
 		{name: "drydock/values.yaml", text: "synthetic"},
 		{name: "other/values.yaml", text: "synthetic"},
@@ -616,6 +629,7 @@ func TestPrepareRefusesPathsUnderConfigRootOfObjectStore(t *testing.T) {
 }
 
 func TestPrepareRefusesConfigRootWhenGitDirIsNotNamedDotGit(t *testing.T) {
+	t.Parallel()
 	files := []fixtureFile{
 		{name: "drydock/values.yaml", text: "synthetic"},
 		{name: "other/values.yaml", text: "synthetic"},
@@ -672,6 +686,7 @@ func TestPrepareRefusesConfigRootWhenGitDirIsNotNamedDotGit(t *testing.T) {
 }
 
 func TestSelectPathsRefusesDrydockConfigDirectories(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name  string
 		paths []string
