@@ -715,9 +715,20 @@ func TestWorkspaceContinuation(t *testing.T) {
 		s := e.session(testTokenA)
 		prep := decodeStructured[prepareInvokeOutput](t, e.call(s, "prepare_invoke", cont(nil)))
 		e.kube.drop(run)
-		assertFailure(t, e.call(s, "prepare_invoke", cont(nil)), "workspace_gone")
-		assertFailure(t, e.call(s, "invoke_agent", cont(map[string]any{"message_id": prep.MessageID, "return_immediately": true, "message": "and the tests?"})), "workspace_gone")
-		assertFailure(t, e.call(s, "invoke_agent", cont(nil)), "workspace_gone")
+		for _, res := range []*mcp.CallToolResult{
+			e.call(s, "prepare_invoke", cont(nil)),
+			e.call(s, "invoke_agent", cont(map[string]any{"message_id": prep.MessageID, "return_immediately": true, "message": "and the tests?"})),
+			e.call(s, "invoke_agent", cont(nil)),
+		} {
+			assertFailure(t, res, "workspace_gone")
+			for _, advice := range []string{
+				"nothing was sent",
+				"results stay readable with list_tasks and get_task",
+				"start a new run with prepare_invoke and a workspace",
+			} {
+				assert.Contains(t, toolText(res), advice)
+			}
+		}
 		e.ctrl.reads.mu.Lock()
 		assert.NotContains(t, e.ctrl.reads.toolNames, "invoke_agent", "the synchronous path stops before the controller's invoke_agent")
 		e.ctrl.reads.mu.Unlock()
