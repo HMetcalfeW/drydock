@@ -36,15 +36,21 @@ fetch_verified \
 # Namespaces permitted to host Gateway resources reconciled by the agentgateway deployer.
 # Setting rbac.gatewayNamespaces narrows write RBAC from cluster-wide to these namespaces (upstream's
 # read ClusterRole remains cluster-wide). They must exist before helm install creates RoleBindings
-# (fresh `make up` runs gateway before profile). Applying metadata.name only preserves any PSA
-# labels enforced by the cluster.
+# (fresh `make up` runs gateway before profile). kagent is applied by name only, which leaves its Pod
+# Security labels as the cluster has them: its worker pods need more than the restricted standard allows.
+# drydock-inference enforces that standard. profile.sh applies the same manifest for it with the same field
+# manager, so both carry the label: an apply without it would remove it.
 gateway_namespaces=(kagent drydock-inference)
 for ns in "${gateway_namespaces[@]}"; do
+  labels=""
+  if [ "$ns" = drydock-inference ]; then
+    labels=$'\n  labels:\n    pod-security.kubernetes.io/enforce: restricted'
+  fi
   "$KUBECTL" apply --server-side -f - <<NAMESPACE
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: $ns
+  name: $ns$labels
 NAMESPACE
 done
 

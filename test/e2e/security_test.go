@@ -459,8 +459,8 @@ func TestKagentInstallsNoExampleAgents(t *testing.T) {
 }
 
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
-// `kagent` itself, reach neither the controller, the gateways, the mock nor the filter, by Service address or by
-// pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
+// `kagent` itself, reach none of the controller, the gateways, the mock, the filter, the database and
+// agentgateway's controller, by Service address or by pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
 // not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
 func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 	failDiag(t)
@@ -482,6 +482,10 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 		{"controller TLS", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8444},
 		{"gateway", nsInference, "svc/inference-gateway", "gateway.networking.k8s.io/gateway-name=inference-gateway", 8080},
 		{"mock", nsInference, "svc/mock-llm", "app.kubernetes.io/name=mock-llm", 8080},
+		// Both admit peers by label, and neither probe pod carries one: kubectl run labels it run=<name> alone.
+		{"database", nsKagent, "svc/kagent-postgresql", databaseSelector, 5432},
+		{"agentgateway controller", nsAgentgateway, "svc/agentgateway",
+			"app.kubernetes.io/name=agentgateway,app.kubernetes.io/instance=agentgateway", 9978},
 	}
 	if kubectl(t, "-n", nsKagent, "get", "svc/orchestration-filter", "--ignore-not-found", "-o", "name") != "" {
 		targets = append(targets, []struct {
@@ -1934,4 +1938,133 @@ func TestPerRequestFilterCreatesOnlyThinAgents(t *testing.T) {
 	}
 	assert.Equal(t, before, runAgentNames(t), "no Agent was created")
 	assertKagentUnchanged(t)
+}
+
+// --- The cluster-wide admission policies ---
+
+// clusterPolicyRequest is kubectlAs that also counts, for TestMain, a response naming one of the two cluster-wide
+// policies. The API server counts each of these refusals once: a server-side dry run evaluates admission once, and
+// so does a proxy connection. A persisted update can be evaluated twice, so the refused updates here are dry runs.
+func clusterPolicyRequest(t testing.TB, user, manifest string, args ...string) cmdResult {
+	t.Helper()
+	res := kubectlAs(t, user, manifest, args...)
+	for _, policy := range []string{ownerNamesPolicy, gcProxyPolicy} {
+		if strings.Contains(res.stderr, refusalBy(policy)) {
+			observedRefusals.Add(1)
+		}
+	}
+	return res
+}
+
+// refusalBy is how the API server names a policy in a refusal.
+func refusalBy(policy string) string { return "ValidatingAdmissionPolicy '" + policy + "'" }
+
+// ownedConfigMap is a ConfigMap whose one owner, if ownerName is set, is a ConfigMap of that name.
+func ownedConfigMap(t testing.TB, namespace, name, ownerName, ownerUID string) string {
+	t.Helper()
+	meta := map[string]any{"name": name, "namespace": namespace}
+	if ownerName != "" {
+		meta["ownerReferences"] = []any{map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap", "name": ownerName, "uid": ownerUID,
+		}}
+	}
+	return string(mustJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta}))
+}
+
+// TestOwnerReferenceNamesAdmission checks that a create or an update whose owner name is not a valid object name
+// is refused, and that an object with a real owner, or with none, is admitted.
+func TestOwnerReferenceNamesAdmission(t *testing.T) {
+	failDiag(t)
+	const (
+		message = "ownerReferences[].name must be a valid object name (no '/', '%', '.', '..')"
+		noUID   = "00000000-0000-0000-0000-000000000000"
+		owner   = "drydock.e2e.owner"
+		unowned = "unowned"
+	)
+	namespace := "drydock-e2e-owners-" + randHex(t, 4)
+	t.Cleanup(func() {
+		run(t, 2*time.Minute, "kubectl", "delete", "--ignore-not-found", "--wait=false", "namespace/"+namespace)
+	})
+	kubectl(t, "create", "namespace", namespace)
+
+	create := func(t *testing.T, manifest string) {
+		t.Helper()
+		res := clusterPolicyRequest(t, "", manifest, "create", "-f", "-")
+		require.Zero(t, res.code, res.combined())
+	}
+	create(t, ownedConfigMap(t, namespace, owner, "", ""))
+	uid := jsonValue(t, namespace, "configmap/"+owner, "{.metadata.uid}")
+	require.NotEmpty(t, uid)
+
+	t.Run("an object with a real owner whose name has dots is admitted", func(t *testing.T) {
+		create(t, ownedConfigMap(t, namespace, "owned", owner, uid))
+	})
+	t.Run("an object with no owner is admitted", func(t *testing.T) {
+		create(t, ownedConfigMap(t, namespace, unowned, "", ""))
+	})
+
+	refused := func(t *testing.T, res cmdResult) {
+		t.Helper()
+		assert.NotZero(t, res.code, res.combined())
+		assert.Contains(t, res.stderr, refusalBy(ownerNamesPolicy))
+		assert.Contains(t, res.stderr, message)
+	}
+	for _, name := range []string{"a/b", "a%2Fb", ".", ".."} {
+		t.Run("a create with the owner name "+strconv.Quote(name)+" is refused", func(t *testing.T) {
+			refused(t, clusterPolicyRequest(t, "", ownedConfigMap(t, namespace, "refused", name, noUID),
+				"create", "--dry-run=server", "-f", "-"))
+		})
+	}
+	t.Run("an update that adds such an owner is refused", func(t *testing.T) {
+		patch := `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"a/b","uid":"` +
+			noUID + `"}]}}`
+		refused(t, clusterPolicyRequest(t, "", "", "-n", namespace, "patch", "--dry-run=server", "--type=merge",
+			"configmap/"+unowned, "-p", patch))
+	})
+}
+
+// TestGarbageCollectorProxyAdmission checks that the garbage collector's ServiceAccount and
+// kube-controller-manager are refused the pods, services and nodes proxy subresources, and that the policy
+// refuses nobody else. The names asked for do not exist: admission answers before the lookup.
+func TestGarbageCollectorProxyAdmission(t *testing.T) {
+	failDiag(t)
+	const (
+		collector = "system:serviceaccount:kube-system:generic-garbage-collector"
+		manager   = "system:kube-controller-manager"
+		message   = "the garbage collector does not use proxy subresources"
+		absent    = "drydock-e2e-absent"
+	)
+	// past is the API server's answer to a request that admission let through. For a Service it is about endpoints.
+	for _, tc := range []struct{ resource, path, past string }{
+		{"services", "/api/v1/namespaces/default/services/" + absent + "/proxy/",
+			`no endpoints available for service "` + absent + `"`},
+		{"pods", "/api/v1/namespaces/default/pods/" + absent + "/proxy/", `"` + absent + `" not found`},
+		{"nodes", "/api/v1/nodes/" + absent + "/proxy/", `"` + absent + `" not found`},
+	} {
+		t.Run(tc.resource, func(t *testing.T) {
+			get := func(t *testing.T, user string, flags ...string) cmdResult {
+				t.Helper()
+				return clusterPolicyRequest(t, user, "", append([]string{"get", "--raw", tc.path}, flags...)...)
+			}
+			t.Run("the garbage collector is refused", func(t *testing.T) {
+				res := get(t, collector)
+				assert.NotZero(t, res.code, res.combined())
+				assert.Contains(t, res.stderr, refusalBy(gcProxyPolicy))
+				assert.Contains(t, res.stderr, message)
+			})
+			t.Run("kube-controller-manager is refused", func(t *testing.T) {
+				// Its own role may grant no proxy, and then RBAC answers before admission does. RBAC lets this group
+				// through, so the policy, which matches on the user name alone, has to refuse.
+				res := get(t, manager, "--as-group=system:masters")
+				assert.NotZero(t, res.code, res.combined())
+				assert.Contains(t, res.stderr, refusalBy(gcProxyPolicy))
+				assert.Contains(t, res.stderr, message)
+			})
+			t.Run("the cluster admin is not refused by the policy", func(t *testing.T) {
+				res := get(t, "")
+				assert.NotContains(t, res.stderr, refusalBy(gcProxyPolicy))
+				assert.Contains(t, res.stderr, tc.past)
+			})
+		})
+	}
 }

@@ -22,7 +22,7 @@ func TestPrivateOrchestrationGateway(t *testing.T) {
 	assert.Empty(t, gatewayHardeningViolations(t, params, "orchestration"))
 	spec, ok := params["spec"].(object)
 	require.True(t, ok)
-	assert.Len(t, spec, 5, "orchestration AgentgatewayParameters spec holds only image, service, deployment, logging and rawConfig")
+	assert.Len(t, spec, 6, "orchestration AgentgatewayParameters spec holds only image, resources, service, deployment, logging and rawConfig")
 	assert.Equal(t, "json", at2(params, "spec", "logging", "format"))
 	logs := at2(params, "spec", "rawConfig", "frontendPolicies", "accessLog")
 	assert.Equal(t, object{

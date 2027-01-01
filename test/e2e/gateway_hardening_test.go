@@ -5,9 +5,11 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,11 +49,17 @@ type e2ePodSecurityContext struct {
 	SeccompProfile *e2eSeccompProfile `json:"seccompProfile"`
 }
 
+type e2eResources struct {
+	Limits   map[string]string `json:"limits"`
+	Requests map[string]string `json:"requests"`
+}
+
 type e2eContainer struct {
 	Name            string              `json:"name"`
 	Image           string              `json:"image"`
 	ImagePullPolicy string              `json:"imagePullPolicy"`
 	SecurityContext *e2eSecurityContext `json:"securityContext"`
+	Resources       e2eResources        `json:"resources"`
 }
 
 type e2ePodCondition struct {
@@ -332,7 +340,6 @@ func TestAgentgatewayHardening(t *testing.T) {
 		for _, pod := range pods {
 			assertPSARestrictedPod(t, pod, wantProxyImage, "IfNotPresent")
 		}
-		assertPSADryRunClean(t, nsInference, pods)
 	})
 
 	t.Run("orchestration proxy image and PSA restricted", func(t *testing.T) {
@@ -350,4 +357,193 @@ func TestAgentgatewayHardening(t *testing.T) {
 		}
 		assertPSADryRunClean(t, nsKagent, pods)
 	})
+}
+
+// requireOrchestrationGateway skips a test where the orchestration gateway is not deployed, which CI may not.
+func requireOrchestrationGateway(t *testing.T) {
+	t.Helper()
+	name := strings.TrimSpace(kubectl(t, "-n", nsKagent, "get", "gateway.gateway.networking.k8s.io/orchestration",
+		"--ignore-not-found", "-o", "name"))
+	if name != "" {
+		return
+	}
+	require.False(t, os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES") != "",
+		"orchestration gateway must be deployed in CI or when DRYDOCK_E2E_ORCHESTRATION_VALUES is set")
+	t.Skip("orchestration gateway is not deployed")
+}
+
+// mebibytes reads a memory or storage quantity as the API server writes it: a whole number of Mi or Gi.
+func mebibytes(quantity string) (int, error) {
+	for suffix, factor := range map[string]int{"Mi": 1, "Gi": 1024} {
+		if number, ok := strings.CutSuffix(quantity, suffix); ok {
+			n, err := strconv.Atoi(number)
+			if err != nil {
+				return 0, fmt.Errorf("quantity %q: %w", quantity, err)
+			}
+			return n * factor, nil
+		}
+	}
+	return 0, fmt.Errorf("quantity %q is not in Mi or Gi", quantity)
+}
+
+func assertMebibytes(t testing.TB, want int, quantity, what string) {
+	t.Helper()
+	got, err := mebibytes(quantity)
+	if assert.NoError(t, err, what) {
+		assert.Equal(t, want, got, "%s in MiB", what)
+	}
+}
+
+// TestGatewayProxyLimits checks that each live gateway proxy container has the memory and ephemeral-storage
+// limits of the release's values and the chart's fixed requests, so the fields take effect at run time. It
+// looks for the limits on the running container before it reads the release's values.
+func TestGatewayProxyLimits(t *testing.T) {
+	failDiag(t)
+
+	for _, gw := range []struct{ key, namespace, name string }{
+		{"inference", nsInference, "inference-gateway"},
+		{"orchestration", nsKagent, "orchestration"},
+	} {
+		t.Run(gw.name, func(t *testing.T) {
+			if gw.key == "orchestration" {
+				requireOrchestrationGateway(t)
+			}
+			pods := runningPods(t, gw.namespace, "gateway.networking.k8s.io/gateway-name="+gw.name)
+			for _, pod := range pods {
+				require.Len(t, pod.Spec.Containers, 1, "pod %s expected one container", pod.Metadata.Name)
+				limits := pod.Spec.Containers[0].Resources.Limits
+				require.NotEmpty(t, limits["memory"], "pod %s: the container has no memory limit", pod.Metadata.Name)
+				require.NotEmpty(t, limits["ephemeral-storage"], "pod %s: the container has no ephemeral-storage limit",
+					pod.Metadata.Name)
+			}
+
+			var values struct {
+				Gateways map[string]struct {
+					MemoryLimitMiB           int `json:"memoryLimitMiB"`
+					EphemeralStorageLimitMiB int `json:"ephemeralStorageLimitMiB"`
+				} `json:"gateways"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &values))
+			want, ok := values.Gateways[gw.key]
+			require.True(t, ok, "the release's values must set gateways.%s", gw.key)
+
+			for _, pod := range pods {
+				got := pod.Spec.Containers[0].Resources
+				where := "pod " + pod.Metadata.Name
+				assertMebibytes(t, want.MemoryLimitMiB, got.Limits["memory"], where+" memory limit")
+				assertMebibytes(t, want.EphemeralStorageLimitMiB, got.Limits["ephemeral-storage"], where+" ephemeral-storage limit")
+				assert.Equal(t, "100m", got.Requests["cpu"], "%s cpu request", where)
+				assertMebibytes(t, 128, got.Requests["memory"], where+" memory request")
+				assertMebibytes(t, 64, got.Requests["ephemeral-storage"], where+" ephemeral-storage request")
+			}
+		})
+	}
+}
+
+// recreatablePod turns a live pod into a manifest the API server can be asked to create again, under name.
+func recreatablePod(pod map[string]any, name string) (map[string]any, error) {
+	meta, metaOK := pod["metadata"].(map[string]any)
+	spec, specOK := pod["spec"].(map[string]any)
+	if !metaOK || !specOK {
+		return nil, fmt.Errorf("a pod without metadata or spec: %v", pod["metadata"])
+	}
+	spec = maps.Clone(spec)
+	// The node is the scheduler's choice, and ephemeral containers cannot be set at creation.
+	delete(spec, "nodeName")
+	delete(spec, "ephemeralContainers")
+	kept := map[string]any{"name": name, "namespace": meta["namespace"]}
+	for _, key := range []string{"labels", "annotations"} {
+		if v, ok := meta[key]; ok {
+			kept[key] = v
+		}
+	}
+	return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": kept, "spec": spec}, nil
+}
+
+// TestInferenceNamespaceEnforcesRestricted checks that the namespace drydock-inference enforces the restricted
+// Pod Security Standard: it carries the label, a privileged pod is refused there, and every pod it holds would
+// still be admitted. Every request is a server-side dry run, so nothing is created.
+func TestInferenceNamespaceEnforcesRestricted(t *testing.T) {
+	failDiag(t)
+	dryRun := func(t *testing.T, pod map[string]any) cmdResult {
+		t.Helper()
+		return runIn(t, time.Minute, cmdEnv(t), string(mustJSON(t, pod)), "kubectl", "create", "--dry-run=server", "-f", "-")
+	}
+
+	t.Run("the namespace carries the enforce label", func(t *testing.T) {
+		assert.Equal(t, "restricted", jsonValue(t, nsInference, "namespace/"+nsInference,
+			`{.metadata.labels.pod-security\.kubernetes\.io/enforce}`))
+	})
+	t.Run("a privileged pod is refused", func(t *testing.T) {
+		res := dryRun(t, map[string]any{
+			"apiVersion": "v1", "kind": "Pod",
+			"metadata": map[string]any{"name": "drydock-e2e-privileged", "namespace": nsInference},
+			"spec": map[string]any{"containers": []any{map[string]any{
+				"name": "probe", "image": "registry.invalid/drydock-e2e:none",
+				"securityContext": map[string]any{"privileged": true},
+			}}},
+		})
+		assert.NotZero(t, res.code, res.combined())
+		assert.Contains(t, res.stderr, "violates PodSecurity")
+		assert.Contains(t, res.stderr, "privileged")
+	})
+	t.Run("every pod in the namespace would be admitted again", func(t *testing.T) {
+		var list struct {
+			Items []map[string]any `json:"items"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsInference, "get", "pods", "-o", "json")), &list))
+		require.NotEmpty(t, list.Items)
+		for _, live := range list.Items {
+			pod, err := recreatablePod(live, "drydock-e2e-recreate")
+			require.NoError(t, err)
+			res := dryRun(t, pod)
+			original := live["metadata"].(map[string]any)["name"]
+			assert.Zero(t, res.code, "pod %s: %s", original, res.combined())
+			assert.NotContains(t, res.stderr, "PodSecurity", "pod %s", original)
+		}
+	})
+}
+
+func TestMebibytes(t *testing.T) {
+	for _, tc := range []struct {
+		quantity string
+		want     int
+		wantErr  bool
+	}{
+		{"128Mi", 128, false},
+		{"1Gi", 1024, false},
+		{"16Gi", 16384, false},
+		{"", 0, true},
+		{"100m", 0, true},
+		{"1.5Gi", 0, true},
+		{"1G", 0, true},
+	} {
+		t.Run(tc.quantity, func(t *testing.T) {
+			got, err := mebibytes(tc.quantity)
+			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRecreatablePod(t *testing.T) {
+	live := map[string]any{
+		"metadata": map[string]any{
+			"name": "a", "namespace": "n", "uid": "u", "resourceVersion": "1",
+			"ownerReferences": []any{}, "labels": map[string]any{"k": "v"},
+		},
+		"spec":   map[string]any{"nodeName": "w", "ephemeralContainers": []any{}, "containers": []any{}},
+		"status": map[string]any{"phase": "Running"},
+	}
+	got, err := recreatablePod(live, "b")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "b", "namespace": "n", "labels": map[string]any{"k": "v"}},
+		"spec":     map[string]any{"containers": []any{}},
+	}, got)
+	assert.Contains(t, live["spec"], "nodeName", "the input is not changed")
+
+	_, err = recreatablePod(map[string]any{}, "b")
+	assert.Error(t, err)
 }
