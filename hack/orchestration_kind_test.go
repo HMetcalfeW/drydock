@@ -887,6 +887,7 @@ func TestOrchestrationKindShardArgument(t *testing.T) {
 	}{
 		{"no action", nil},
 		{"unknown action", []string{"down"}},
+		{"unknown action with a shard", []string{"down", "main"}},
 		{"no shard", []string{"test"}},
 		{"empty shard", []string{"test", ""}},
 		{"unknown shard", []string{"test", "both"}},

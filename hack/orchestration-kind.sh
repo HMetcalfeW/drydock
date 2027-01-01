@@ -649,18 +649,14 @@ test_fixture() {
 
 cd "$ROOT" || exit 1
 ci_only
+readonly USAGE="usage: orchestration-kind.sh up|test main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool"
+# The one list of shards, so up and test cannot accept different ones.
+case "${2:-}" in
+  main | sweep | cluster | profiles | failures | runs | tasks | build | limits | pool) ;;
+  *) die "$USAGE" ;;
+esac
 case "${1:-}" in
-  up)
-    case "${2:-}" in
-      main | sweep | cluster | profiles | failures | runs | tasks | build | limits | pool) up "$2" ;;
-      *) die "usage: orchestration-kind.sh up main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool" ;;
-    esac
-    ;;
-  test)
-    case "${2:-}" in
-      main | sweep | cluster | profiles | failures | runs | tasks | build | limits | pool) test_fixture "$2" ;;
-      *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool" ;;
-    esac
-    ;;
-  *) die "usage: orchestration-kind.sh up|test main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool" ;;
+  up) up "$2" ;;
+  test) test_fixture "$2" ;;
+  *) die "$USAGE" ;;
 esac
