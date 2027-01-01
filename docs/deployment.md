@@ -235,8 +235,8 @@ The schema requires the harness, one model and the prompt. The description and t
   rebuilt the filter.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `build`, `review`, `triage`, `security-review`,
-  `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
-  `docs-check`, `finding-check` and `threat-model` are taken).
+  `security-verify`, `security-audit`, `security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`,
+  `test-gaps`, `docs-check`, `finding-check` and `threat-model` are taken).
   A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
 The agent is installed once Helm applies it. With the orchestration gateway on, it is callable through the
@@ -501,7 +501,7 @@ are fixed, 100m of CPU, 128 MiB of memory and 64 MiB of ephemeral storage, and t
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds thirteen persona files. Each is a values file that adds one agent, and states its
+`charts/drydock/personas/` holds fourteen persona files. Each is a values file that adds one agent, and states its
 model and its level:
 
 | Personas | Model | Level | Installs under |
@@ -510,7 +510,7 @@ model and its level:
 | `triage` | one of the three Claude models | none | every selection |
 | `security-audit`, `general-deep` | `deepseek-v4-pro` | `xhigh` | a selection that names `openrouter`, with a deployment file that declares the model |
 | `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
-| `general-fast`, `docs-check` | `deepseek-v4-1-flash` | `xhigh` | the same |
+| `security-audit-flash`, `general-fast`, `docs-check` | `deepseek-v4-1-flash` | `xhigh` | the same |
 | `test-gaps` | `glm-5-3-flash` | none | a selection that names `openrouter`, with a deployment file that declares the model |
 | `build` | `claude-sonnet-5-5` | none | every selection, with [`build.enabled` and `build.image`](#build-agents) set |
 
