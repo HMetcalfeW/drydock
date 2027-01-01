@@ -246,16 +246,19 @@ lint-chart = hack/lint-chart.sh
 lint-secrets = gitleaks dir --config .gitleaks-dir.toml --redact --no-banner . && if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then echo "gitleaks git: scanning commit history"; gitleaks git --config .gitleaks.toml --redact --verbose --no-banner .; else echo "gitleaks git: no commits yet, skipping history scan"; fi
 
 # Each command of a part is printed before it runs, unexpanded, as make prints a recipe line, so a failure shows
-# which one it was. It is a bash DEBUG trap, which a part alone and RUN_PARTS_PY put before the part's commands.
+# which one it was. It is a bash DEBUG trap, which a part alone and `make lint` put before the part's commands.
 ECHO_EACH = trap "echo \"+ \$$BASH_COMMAND\"" DEBUG
 
+# A part alone runs under RUN_PARTS_PY too, streamed (after `--`). bash with a DEBUG trap stays the parent of what
+# it runs, and make passes a TERM sent to it alone only to its own child, which must therefore stop the rest.
 $(LINT_PARTS): lint-prereqs
-	@$(ECHO_EACH); $($@)
+	@$(RUN_PARTS) "make $@" 1 "$(SHELL)" -- $@ "$(SHELL)" -c "$$DRYDOCK_ECHO_EACH; "'$($@)'
 
 lint: lint-prereqs ## Run every static check, including the secrets scan, LINT_JOBS (4) parts at once; each of lint-{pins,go,shell,tofu,cloud,chart,secrets} runs alone too
 	@$(RUN_PARTS) "make lint" "$$LINT_JOBS" "$(SHELL)" $(foreach p,$(LINT_PARTS),$p '$($p)')
 
-# `lint`, `test` and `test-unit` run commands side by side with the program below. make cannot do it here:
+# `lint`, `test` and `test-unit` run commands side by side with the program below, and each part of `lint` alone
+# runs under it too. make cannot do it here:
 # .NOTPARALLEL holds, no recipe starts a sub-make, and make 3.81 has no --output-sync. Its arguments:
 #   LABEL JOBS SHELL [NAME COMMAND]... [-- NAME ARGV...]
 # Each COMMAND runs in SHELL after ECHO_EACH, at most JOBS at once, and its output is printed whole when it ends.
@@ -329,8 +332,8 @@ if stop:
 if failed:
     sys.exit("%s: failed: %s" % (label, " ".join(failed)))
 endef
-lint test test-unit: export DRYDOCK_RUN_PARTS_PY = $(value RUN_PARTS_PY)
-lint test test-unit: export DRYDOCK_ECHO_EACH = $(ECHO_EACH)
+lint $(LINT_PARTS) test test-unit: export DRYDOCK_RUN_PARTS_PY = $(value RUN_PARTS_PY)
+lint $(LINT_PARTS) test test-unit: export DRYDOCK_ECHO_EACH = $(ECHO_EACH)
 RUN_PARTS = /usr/bin/python3 -I -B -c "$$DRYDOCK_RUN_PARTS_PY"
 
 # The race detector runs on every package but ./hack, whose tests mostly exec shell scripts (it only slows them

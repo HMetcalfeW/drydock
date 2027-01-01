@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,7 +148,8 @@ func TestLintRunsTheSameCommands(t *testing.T) {
 		t.Parallel()
 		s := newPartStubs(t)
 		for _, p := range lintParts {
-			res := s.make(t, p.name)
+			// As for lint, a caller's environment does not replace the program that runs a part alone.
+			res := s.makeWithEnv(t, []string{"DRYDOCK_RUN_PARTS_PY=raise SystemExit(0)", "DRYDOCK_ECHO_EACH=exit 0"}, p.name)
 			require.Equal(t, 0, res.code, "%s: %s", p.name, res.stderr)
 		}
 		assert.Equal(t, s.lintCommands(t), s.log(t))
@@ -207,7 +209,7 @@ func TestLintFailsWhenAPartIsKilledByASignal(t *testing.T) {
 	assert.Contains(t, res.stderr, "make lint: failed: lint-go\n")
 }
 
-// F3: the output of a part names the command that failed, as make's own echo of a recipe line does.
+// The output of a part names the command that failed, as make's own echo of a recipe line does.
 func TestLintPrintsEachCommandBeforeItRuns(t *testing.T) {
 	t.Parallel()
 	const format, initialize = "+ tofu fmt -check -recursive infra/kind\n", "+ tofu -chdir=infra/kind init"
@@ -549,7 +551,7 @@ func TestLintKillsAPartThatIgnoresTERM(t *testing.T) {
 	s.signalled(t, "lint", nil, syscall.SIGTERM, false, "golangci-lint")
 }
 
-// F2: a stopped run shows what its parts had written and names those it stopped.
+// A stopped run shows what its parts had written and names those it stopped.
 func TestStopPrintsWhatThePartsWrote(t *testing.T) {
 	t.Parallel()
 	t.Run("make lint: the parts it stops", func(t *testing.T) {
@@ -595,6 +597,65 @@ func TestLintStopsItsPartsOnASignal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A part run alone is run by the program that runs make lint, so a signal that reaches make alone still stops what
+// the part started. Its output is not held: it is in the file while the part still runs.
+func TestLintStopsAPartRunAlone(t *testing.T) {
+	t.Parallel()
+	stop := func(t *testing.T, target, tool string, sig syscall.Signal, group bool) {
+		t.Helper()
+		s := newPartStubs(t)
+		s.hook(t, tool, "stay "+tool)
+		out, err := os.Create(filepath.Join(s.ctl, "stdout"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = out.Close() })
+		m := s.start(t, target, nil, out)
+		pids := s.stayed(t, tool)
+		printed, err := os.ReadFile(out.Name())
+		require.NoError(t, err)
+		quoted := regexp.QuoteMeta(tool)
+		assert.Regexp(t, `(?m)^\+ .*`+quoted+`.*\nout `+quoted, string(printed), "the command, then its output")
+		to := m.cmd.Process.Pid
+		if group {
+			to = -to
+		}
+		require.NoError(t, syscall.Kill(to, sig))
+		m.failsAndLeavesNothing(t, pids)
+	}
+	for _, p := range lintParts {
+		t.Run(p.name+": TERM to make", func(t *testing.T) {
+			t.Parallel()
+			stop(t, p.name, p.tool, syscall.SIGTERM, false)
+		})
+	}
+	for _, tc := range signalCases {
+		if !tc.group {
+			continue
+		}
+		t.Run("lint-cloud: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			stop(t, "lint-cloud", "aws.sh", tc.sig, tc.group)
+		})
+	}
+}
+
+// The shell of a part dies on TERM at once. What it started has the grace too, not only the shell.
+func TestLintStopsWaitForAChildThatOutlivesItsShell(t *testing.T) {
+	t.Parallel()
+	s := newPartStubs(t)
+	// The child is ready once its trap is set. On TERM it cleans up for a while and then says so.
+	s.hook(t, "aws.sh", `(trap 'sleep 2; : >"$D/cleaned"; exit' TERM; waitfor aws.sh.child; : >"$D/ready"; waitfor never) &
+echo $! >"$D/child.tmp"; mv "$D/child.tmp" "$D/aws.sh.child"; wait`)
+	m := s.start(t, "lint-cloud", nil, nil)
+	require.Eventually(t, exists(filepath.Join(s.ctl, "ready")), firstRun, 10*time.Millisecond, "the child is ready")
+	data, err := os.ReadFile(filepath.Join(s.ctl, "aws.sh.child"))
+	require.NoError(t, err)
+	child, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	require.NoError(t, syscall.Kill(m.cmd.Process.Pid, syscall.SIGTERM))
+	m.failsAndLeavesNothing(t, []int{child})
+	assert.FileExists(t, filepath.Join(s.ctl, "cleaned"), "the child finished its clean-up")
 }
 
 // testStubs is newPartStubs for make test and test-unit: hack/aws.sh is a stub, the Python test is a small one
