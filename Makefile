@@ -238,7 +238,7 @@ fmt: lint-prereqs ## Rewrite Go files with the formatters from .golangci.yml (ma
 # The parts of `make lint`, each a target that runs alone too. `lint` runs the same commands, at most LINT_JOBS
 # at once.
 lint-pins = hack/check-versions.sh && hack/tools.sh --check-binaries
-lint-go = go mod tidy -diff && golangci-lint run
+lint-go = go mod tidy -diff && hack/golangci-lint.sh run
 lint-shell = shellcheck $$(find $(SHELL_DIRS) -name "*.sh" | sort) && go tool shfmt -d -i 2 -ci $(SHELL_DIRS) && go tool actionlint
 lint-tofu = tofu fmt -check -recursive $(TF_DIR) && tofu -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly && tofu -chdir=$(TF_DIR) validate && tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
 lint-cloud = hack/aws.sh lint

@@ -24,7 +24,7 @@ import (
 // start of the log line of its last command.
 var lintParts = []struct{ name, tool, last string }{
 	{"lint-pins", "check-versions.sh", "tools.sh --check-binaries"},
-	{"lint-go", "golangci-lint", "golangci-lint run"},
+	{"lint-go", "golangci-lint.sh", "golangci-lint.sh run"},
 	{"lint-shell", "shellcheck", "go tool actionlint"},
 	{"lint-tofu", "tflint", "tflint "},
 	{"lint-cloud", "aws.sh", "aws.sh lint"},
@@ -55,7 +55,7 @@ func newPartStubs(t *testing.T) partStubs {
 	for _, name := range []string{"go", "golangci-lint", "shellcheck", "tofu", "tflint", "helm", "gitleaks", "git"} {
 		s.tool(t, filepath.Join(".bin", name), "")
 	}
-	for _, name := range []string{"check-versions.sh", "tools.sh", "aws.sh", "lint-chart.sh"} {
+	for _, name := range []string{"check-versions.sh", "tools.sh", "golangci-lint.sh", "aws.sh", "lint-chart.sh"} {
 		s.tool(t, filepath.Join("hack", name), "")
 	}
 	return s
@@ -112,7 +112,7 @@ func (s partStubs) lintCommands(t *testing.T) []string {
 		"check-versions.sh",
 		"tools.sh --check-binaries",
 		"go mod tidy -diff",
-		"golangci-lint run",
+		"golangci-lint.sh run",
 		"shellcheck " + strings.Join(scripts, " "),
 		"go tool shfmt -d -i 2 -ci hack profiles images",
 		"go tool actionlint",
@@ -248,12 +248,12 @@ func TestLintPrintsEachPartWhole(t *testing.T) {
 	t.Parallel()
 	s := newPartStubs(t)
 	// Both parts have printed before either prints again, so streamed output would interleave.
-	s.hook(t, "golangci-lint", `: >"$D/go.1"; waitfor aws.1; echo go-second >&2`)
+	s.hook(t, "golangci-lint.sh", `: >"$D/go.1"; waitfor aws.1; echo go-second >&2`)
 	s.hook(t, "aws.sh", `: >"$D/aws.1"; waitfor go.1; echo aws-second`)
 	res := s.make(t, "lint")
 	require.Equal(t, 0, res.code, res.stdout+res.stderr)
 	assert.Contains(t, res.stdout, "== lint-go: ok\n+ go mod tidy -diff\nout go mod tidy -diff\n"+
-		"+ golangci-lint run\nout golangci-lint run\ngo-second\n")
+		"+ hack/golangci-lint.sh run\nout golangci-lint.sh run\ngo-second\n")
 	assert.Contains(t, res.stdout, "== lint-cloud: ok\n+ hack/aws.sh lint\nout aws.sh lint\naws-second\n")
 }
 
@@ -264,9 +264,9 @@ func TestHeldPartsAreNamedWhenTheyStart(t *testing.T) {
 		target      string
 		stay, named []string
 	}{
-		{"lint", []string{"check-versions.sh", "golangci-lint", "shellcheck", "tflint"}, []string{"lint-pins", "lint-go", "lint-shell", "lint-tofu"}},
+		{"lint", []string{"check-versions.sh", "golangci-lint.sh", "shellcheck", "tflint"}, []string{"lint-pins", "lint-go", "lint-shell", "lint-tofu"}},
 		{"test-unit", []string{"aws.sh", "race"}, []string{"non-go-tests"}},
-		{"lint-go", []string{"golangci-lint"}, nil},
+		{"lint-go", []string{"golangci-lint.sh"}, nil},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			t.Parallel()
@@ -499,7 +499,7 @@ var signalCases = []struct {
 // The parts write to files, so once all have started the first that ends is the first write to the broken stdout.
 func TestLintStopsItsPartsWhenStdoutIsBroken(t *testing.T) {
 	t.Parallel()
-	tools := []string{"golangci-lint", "shellcheck", "tflint"}
+	tools := []string{"golangci-lint.sh", "shellcheck", "tflint"}
 	for _, tc := range []struct {
 		name   string
 		signal bool
@@ -609,8 +609,8 @@ func TestLintKillsAPartThatIgnoresTERM(t *testing.T) {
 	const grace = "deadline = time.monotonic() + 30\n"
 	require.Contains(t, string(data), grace)
 	writeFile(t, makefile, strings.Replace(string(data), grace, "deadline = time.monotonic() + 1\n", 1), 0o600)
-	s.hook(t, "golangci-lint", `trap "" TERM; stay golangci-lint`)
-	s.signalled(t, "lint", nil, syscall.SIGTERM, false, "golangci-lint")
+	s.hook(t, "golangci-lint.sh", `trap "" TERM; stay golangci-lint.sh`)
+	s.signalled(t, "lint", nil, syscall.SIGTERM, false, "golangci-lint.sh")
 }
 
 // A stopped run shows what its parts had written and names those it stopped.
@@ -619,11 +619,11 @@ func TestStopPrintsWhatThePartsWrote(t *testing.T) {
 	t.Run("make lint: the parts it stops", func(t *testing.T) {
 		t.Parallel()
 		s := newPartStubs(t)
-		s.hook(t, "golangci-lint", "stay golangci-lint")
+		s.hook(t, "golangci-lint.sh", "stay golangci-lint.sh")
 		s.hook(t, "shellcheck", "stay shellcheck")
-		m := s.signalled(t, "lint", []string{"LINT_JOBS=7"}, syscall.SIGTERM, false, "golangci-lint", "shellcheck")
+		m := s.signalled(t, "lint", []string{"LINT_JOBS=7"}, syscall.SIGTERM, false, "golangci-lint.sh", "shellcheck")
 		out := m.stdout.String()
-		assert.Contains(t, out, "== lint-go: stopped\n+ go mod tidy -diff\nout go mod tidy -diff\n+ golangci-lint run\nout golangci-lint run\n")
+		assert.Contains(t, out, "== lint-go: stopped\n+ go mod tidy -diff\nout go mod tidy -diff\n+ hack/golangci-lint.sh run\nout golangci-lint.sh run\n")
 		assert.Contains(t, out, "== lint-shell: stopped\n+ shellcheck ")
 		_, named, found := strings.Cut(m.stderr.String(), "make lint: stopped while running: ")
 		require.True(t, found, m.stderr.String())
@@ -649,7 +649,7 @@ func TestLintStopsItsPartsOnASignal(t *testing.T) {
 			t.Parallel()
 			s := newPartStubs(t)
 			// The four parts that the default runs at once; the other three never start.
-			tools := []string{"check-versions.sh", "golangci-lint", "shellcheck", "tflint"}
+			tools := []string{"check-versions.sh", "golangci-lint.sh", "shellcheck", "tflint"}
 			for _, tool := range tools {
 				s.hook(t, tool, "stay "+tool)
 			}
