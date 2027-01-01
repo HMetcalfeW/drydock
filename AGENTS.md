@@ -101,20 +101,21 @@ the next green nightly comments on it and closes it. The nightly also scans the 
 `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
 `install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
 into the same issue. The same job then runs `make scan-platform` (`hack/image-scan.sh --platform`), also when the
-published scan failed, over the upstream images of the platform: the image lines of `install/oci-digests.txt`, two
-of kagent's harness images, the agentgateway, metrics-server, registry and PostgreSQL pins of
-`install/versions.env`, and the images that the `substrate` chart pins by digest itself (today its own agentgateway
-build, RustFS and the AWS CLI). For the last, the pinned `helm` renders that chart by its digest of
-`install/oci-digests.txt` with `install/kagent-export/values/substrate.yaml`; an image line without a digest there
-must name a Substrate image of that record at its tag. The harness images are golang-adk, which agent sandboxes
-run, and claude-harness, which the images of the opt-in subscription mode and of the build agent are built on; each
-is read from the last `FROM` line of `images/snapshot-store/Dockerfile` and
-`images/claude-subscription/Dockerfile`, which `hack/check-images.sh` holds to the kagent chart. The images that
-only build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are left out. It only
-reports: the job summary gets the counts of Critical and High findings for each image and platform and no finding
-fails the run. It fails when a scan did not complete, when the summary cannot be written, when the list is
-malformed or has no image, when one of those two Dockerfiles does not give its one digest-pinned harness reference,
-when the chart cannot be rendered, or when it pins no image by digest or names another image without one. After
+published scan failed, over the upstream images of the platform: the image lines of `install/oci-digests.txt`, the
+agentgateway, metrics-server, registry and PostgreSQL pins of `install/versions.env`, and the images that the
+charts of the install pin by digest. Those charts are `kagent`, `substrate`, `substrate-atelet` and
+`substrate-podcert`, the ones `hack/install-kagent.sh` installs and checks. Today `kagent` pins its harness images
+(claude-harness, codex-harness and golang-adk) and `substrate` its own agentgateway build, RustFS and the AWS CLI.
+The pinned `helm` renders each chart by its digest of `install/oci-digests.txt` with
+`install/kagent-export/values/<chart>.yaml`. A line that holds `@sha256:` must be
+`key: repository[:tag]@sha256:<64 lowercase hex>`, quoted or not, and its image is added whatever the key is. An
+`image`, `workerImage` or `guestImage` line without a digest must name a kagent or Substrate image of that record
+at its tag; an empty `workerImage` or `guestImage` is skipped. The images that only build or create something (the
+kind node, BuildKit, the SBOM scanner, the Go builder) are left out. It only reports: the job summary gets the
+counts of Critical and High findings for each image and platform and no finding fails the run. It fails when a scan
+did not complete, when the summary cannot be written, when the list is malformed or has no image, when a chart
+lacks its values file or its line in the record or cannot be rendered, when a line of a chart breaks the rules
+above, when a chart renders no image, or when `kagent` or `substrate` pins none by digest. After
 `make drift`, `static` runs `make vulncheck` on the nightly (`go tool govulncheck ./...`, a `tool` directive of
 `go.mod`), which fails when the Go code reaches a vulnerability that the Go vulnerability database lists (needs
 network). Pull requests, pushes and manual runs run neither the two scans nor this check.

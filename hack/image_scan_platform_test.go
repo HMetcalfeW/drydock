@@ -17,13 +17,47 @@ const (
 	platformHead = "| Platform image | Platform | Critical | High |\n|---|---|---|---|\n"
 	digestsFile  = "install/oci-digests.txt"
 	versionsFile = "install/versions.env"
-	// substrateChartRef is the chart that --platform renders, and substrateValues the values it renders it with.
-	substrateChartRef = "ghcr.io/kagent-dev/substrate/helm/substrate"
-	substrateValues   = "install/kagent-export/values/substrate.yaml"
 )
 
-// The images that the fake substrate chart pins itself, in its order, with synthetic digests.
+// The charts that --platform renders, which are those hack/install-kagent.sh installs and checks.
+var platformChartNames = []string{"kagent", "substrate", "substrate-atelet", "substrate-podcert"}
+
+func chartRef(name string) string {
+	path := "substrate"
+	if name == "kagent" {
+		path = "kagent"
+	}
+	return "ghcr.io/kagent-dev/" + path + "/helm/" + name
+}
+
+func chartValues(name string) string { return "install/kagent-export/values/" + name + ".yaml" }
+
+// recordedChart is the digest install/oci-digests.txt records for the chart.
+func recordedChart(t *testing.T, name string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(chartRef(name)) + `:[0-9.]+ (sha256:[a-f0-9]{64})$`).
+		FindStringSubmatch(readRepoFile(t, "install", "oci-digests.txt"))
+	require.Len(t, m, 2, name)
+	return m[1]
+}
+
+// recordedImage is the "repository:tag" install/oci-digests.txt records for a kagent or Substrate image.
+func recordedImage(t *testing.T, name string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^(ghcr\.io/kagent-dev/(?:kagent|substrate)/` + regexp.QuoteMeta(name) + `:[v0-9.]+) `).
+		FindStringSubmatch(readRepoFile(t, "install", "oci-digests.txt"))
+	require.Len(t, m, 2, name)
+	return m[1]
+}
+
+// The images that the fake charts pin, in their order, with synthetic digests: the harness images of the fake
+// kagent chart and the three of the fake substrate chart.
 var (
+	harnessPinned = []string{
+		"ghcr.io/kagent-dev/kagent/claude-harness@sha256:" + strings.Repeat("1", 64),
+		"ghcr.io/kagent-dev/kagent/codex-harness@sha256:" + strings.Repeat("2", 64),
+		"ghcr.io/kagent-dev/kagent/golang-adk@sha256:" + strings.Repeat("3", 64),
+	}
 	chartGateway = "cr.agentgateway.dev/agentgateway:v0.0.0-alpha.9dcde506@sha256:" + strings.Repeat("b", 64)
 	chartRustfs  = "rustfs/rustfs:1.0.3@sha256:" + strings.Repeat("c", 64)
 	chartAWSCLI  = "amazon/aws-cli:2.38.5@sha256:" + strings.Repeat("d", 64)
@@ -34,34 +68,38 @@ var (
 	}
 )
 
-// substrateChart is what the fake helm prints: every Substrate image of the record by its tag, then the three
-// that the chart pins by digest, the gateway twice as the real chart has it.
-func substrateChart(t *testing.T) string {
+// fakeCharts is what the fake helm prints for each chart, in the shapes of the real renders: the harness images of
+// kagent's controller config, its empty guestImage and quoted images, the Substrate images by tag, and the three
+// that the substrate chart pins by digest, the gateway twice.
+func fakeCharts(t *testing.T) map[string]string {
 	t.Helper()
-	tagged := regexp.MustCompile(`(?m)^ghcr\.io/kagent-dev/substrate/[a-z-]+:v[0-9.]+`).
-		FindAllString(readRepoFile(t, "install", "oci-digests.txt"), -1)
-	require.NotEmpty(t, tagged)
-	var out strings.Builder
-	out.WriteString("---\nkind: Deployment\n# the image's roots\n")
-	for _, image := range tagged {
-		out.WriteString("        image: " + image + "\n        imagePullPolicy: IfNotPresent\n")
+	image := func(name string) string { return "        image: " + recordedImage(t, name) + "\n" }
+	var substrate strings.Builder
+	substrate.WriteString("---\nkind: Deployment\n# the image's roots\n")
+	for _, name := range []string{"ate-idp-server", "ateapi", "atecontroller", "kubernetes-secrets", "objectstore-plugin"} {
+		substrate.WriteString(image(name) + "        imagePullPolicy: IfNotPresent\n")
 	}
-	out.WriteString("      - image: " + chartGateway + "\n")
-	for _, image := range []string{chartGateway, chartRustfs, chartAWSCLI} {
-		out.WriteString("        image: " + image + "\n")
+	substrate.WriteString("      - image: " + chartGateway + "\n")
+	for _, pinned := range []string{chartGateway, chartRustfs, chartAWSCLI} {
+		substrate.WriteString("        image: " + pinned + "\n")
 	}
-	return out.String()
-}
-
-// The Dockerfiles whose last stage names a harness image that --platform scans.
-var harnessDockerfiles = []struct{ image, repository string }{
-	{"snapshot-store", "ghcr.io/kagent-dev/kagent/golang-adk"},
-	{"claude-subscription", "ghcr.io/kagent-dev/kagent/claude-harness"},
+	return map[string]string{
+		"kagent": "---\nkind: ConfigMap\ndata:\n    harnessImages:\n" +
+			"      claude: " + harnessPinned[0] + "\n" +
+			"      codex: " + harnessPinned[1] + "\n" +
+			"      kagent: " + harnessPinned[2] + "\n" +
+			"      guestImage: \"\"\n" +
+			"          image: \"" + recordedImage(t, "controller") + "\"\n" +
+			"  workerImage: \"" + recordedImage(t, "ateworker-gvisor") + "\"\n",
+		"substrate":         substrate.String(),
+		"substrate-atelet":  "---\nkind: DaemonSet\n" + image("objectstore-plugin") + image("atelet"),
+		"substrate-podcert": "---\nkind: Deployment\n" + image("podcertcontroller"),
+	}
 }
 
 // platformImages is what --platform scans, read from the tracked files apart from the script: the lines of
-// oci-digests.txt that are no chart, the two harness images of the Dockerfiles, the five pins of versions.env and
-// the three images that the fake substrate chart pins, each by digest.
+// oci-digests.txt that are no chart, the five pins of versions.env and the images that the fake charts pin, each
+// by digest.
 func platformImages(t *testing.T) []string {
 	t.Helper()
 	var out []string
@@ -82,12 +120,6 @@ func platformImages(t *testing.T) []string {
 	}
 	require.NotEmpty(t, out)
 	require.Positive(t, charts, "the record holds chart lines to leave out")
-	for _, harness := range harnessDockerfiles {
-		m := regexp.MustCompile(`(?m)^FROM `+regexp.QuoteMeta(harness.repository)+`@(sha256:[a-f0-9]{64})$`).
-			FindAllStringSubmatch(readRepoFile(t, "images", harness.image, "Dockerfile"), -1)
-		require.Len(t, m, 1, harness.image)
-		out = append(out, harness.repository+"@"+m[0][1])
-	}
 	versions := readRepoFile(t, "install", "versions.env")
 	for _, pin := range []struct{ key, repository string }{
 		{"AGENTGATEWAY_CONTROLLER_DIGEST", "cr.agentgateway.dev/controller"},
@@ -100,7 +132,7 @@ func platformImages(t *testing.T) []string {
 		require.Len(t, m, 2, pin.key)
 		out = append(out, pin.repository+"@"+m[1])
 	}
-	return append(out, chartPinned...)
+	return append(append(out, harnessPinned...), chartPinned...)
 }
 
 // platformScans is "registry:REF PLATFORM" of every call of Grype, in order.
@@ -170,20 +202,26 @@ func TestImageScanPlatform(t *testing.T) {
 		}
 		return res, string(data)
 	}
-	// clean answers every scan with no finding and renders the fake substrate chart.
+	renders := fakeCharts(t)
+	// clean answers every scan with no finding and renders the fake charts. The fixture holds no Dockerfile.
 	clean := func(t *testing.T) *fixture {
 		t.Helper()
 		f := scanFixture(t)
-		for _, harness := range harnessDockerfiles {
-			rel := filepath.Join("images", harness.image, "Dockerfile")
-			f.write(t, rel, readRepoFile(t, rel))
+		for _, name := range platformChartNames {
+			f.write(t, chartValues(name), readRepoFile(t, chartValues(name)))
+			answer(t, f, "chart-"+name+".yaml", renders[name])
 		}
-		f.write(t, substrateValues, readRepoFile(t, substrateValues))
-		f.trusted(t, "helm", `cat "$REC/substrate.yaml"
-[ ! -f "$REC/helm-exit" ] || exit "$(cat "$REC/helm-exit")"`)
-		answer(t, f, "substrate.yaml", substrateChart(t))
+		f.trusted(t, "helm", helmFindsFolders+`cat "$REC/chart-$2.yaml"
+[ ! -f "$REC/helm-exit-$2" ] || exit "$(cat "$REC/helm-exit-$2")"`)
 		answer(t, f, "out.json", grypeReport())
 		return f
+	}
+	// rendered says whether helm was asked for the chart.
+	rendered := func(t *testing.T, f *fixture, name string) bool {
+		t.Helper()
+		return slices.ContainsFunc(f.callsTo(t, "helm"), func(call string) bool {
+			return strings.HasPrefix(call, "helm\ttemplate\t"+name+"\t")
+		})
 	}
 
 	t.Run("scans exactly the tracked images, charts left out, on both platforms", func(t *testing.T) {
@@ -321,167 +359,200 @@ func TestImageScanPlatform(t *testing.T) {
 		}
 	})
 
+	once := func(t *testing.T, f *fixture, image string) {
+		t.Helper()
+		scans := platformScans(t, f)
+		for _, want := range wantScans([]string{image}) {
+			count := 0
+			for _, scan := range scans {
+				if scan == want {
+					count++
+				}
+			}
+			assert.Equal(t, 1, count, want)
+		}
+	}
+
 	t.Run("an image listed twice is scanned once", func(t *testing.T) {
 		t.Parallel()
 		f := clean(t)
-		harness := images[slices.IndexFunc(images, func(s string) bool { return strings.HasPrefix(s, harnessDockerfiles[0].repository+"@") })]
-		_, digest, _ := strings.Cut(harness, "@")
+		_, digest, _ := strings.Cut(harnessPinned[2], "@")
 		record := readRepoFile(t, "install", "oci-digests.txt")
 		first := record[strings.Index(record, "\nghcr.io/kagent-dev/kagent/controller:")+1:]
 		first, _, _ = strings.Cut(first, "\n")
 		require.NotEmpty(t, first)
-		f.write(t, digestsFile, record+first+"\n"+harnessDockerfiles[0].repository+":1.1.1 "+digest+"\n")
+		again := strings.Replace(first, ":", ":again-", 1)
+		f.write(t, digestsFile, record+again+"\nghcr.io/kagent-dev/kagent/golang-adk:1.1.1 "+digest+"\n")
+		answer(t, f, "chart-substrate-atelet.yaml", renders["substrate-atelet"]+"        image: "+harnessPinned[1]+"\n")
 		res, _ := run(t, f)
 		require.Equal(t, 0, res.code, res.stderr)
-		scans := platformScans(t, f)
-		assert.ElementsMatch(t, wantScans(images), scans)
+		assert.ElementsMatch(t, wantScans(images), platformScans(t, f))
 	})
 
-	// A Dockerfile that does not give its one harness reference: exit 2, and nothing is scanned.
-	for _, harness := range harnessDockerfiles {
-		rel := filepath.Join("images", harness.image, "Dockerfile")
-		dockerfile := readRepoFile(t, rel)
-		from := regexp.MustCompile(`(?m)^FROM ` + regexp.QuoteMeta(harness.repository) + `@.*$`)
-		require.Len(t, from.FindAllString(dockerfile, -1), 1)
-		good := from.FindString(dockerfile)
-		pinned := "FROM " + harness.repository + "@sha256:"
-		other := pinned + strings.Repeat("d", 64)
-		notPinned := "a FROM line names " + harness.repository + " other than as "
-		notLast := "the last FROM line is not " + harness.repository + "@sha256:"
-		for _, bad := range []struct{ name, content, want string }{
-			{"no reference", from.ReplaceAllLiteralString(dockerfile, "FROM scratch"), notLast},
-			{"only a comment with the reference", from.ReplaceAllLiteralString(dockerfile, "# "+good+"\nFROM scratch"), notLast},
-			{"a later stage on another image", dockerfile + "\nFROM scratch\n", notLast},
-			{"two different references", other + " \n" + dockerfile, "names two references of " + harness.repository},
-			{"a tag without a digest", from.ReplaceAllLiteralString(dockerfile, "FROM "+harness.repository+":1.1.1"), notPinned},
-			{"a tag beside the digest", from.ReplaceAllLiteralString(dockerfile, strings.Replace(good, "@", ":1.1.1@", 1)), notPinned},
-			{"an earlier stage by tag", "FROM " + harness.repository + ":1.1.1 AS build\n" + dockerfile, notPinned},
-			{"no tag and no digest", from.ReplaceAllLiteralString(dockerfile, "FROM "+harness.repository), notPinned},
-			{"a short digest", from.ReplaceAllLiteralString(dockerfile, pinned+strings.Repeat("a", 63)), notPinned},
-			{"a long digest", from.ReplaceAllLiteralString(dockerfile, pinned+strings.Repeat("a", 65)), notPinned},
-			{"an upper case digest", from.ReplaceAllLiteralString(dockerfile, pinned+strings.Repeat("A", 64)), notPinned},
-			{"something after the digest", from.ReplaceAllLiteralString(dockerfile, good+" x"), notPinned},
-			{"another owner", from.ReplaceAllLiteralString(dockerfile, strings.Replace(good, "kagent-dev", "someone", 1)), notLast},
-			{"another repository", from.ReplaceAllLiteralString(dockerfile, strings.Replace(good, "@", "-other@", 1)), notLast},
-		} {
-			t.Run(harness.image+" with "+bad.name+" exits 2 and scans nothing", func(t *testing.T) {
-				t.Parallel()
-				f := clean(t)
-				f.write(t, rel, bad.content)
-				res, summary := run(t, f)
-				assert.Equal(t, 2, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
-				assert.Contains(t, res.stderr, rel+": ")
-				assert.Contains(t, res.stderr, bad.want)
-				assert.Empty(t, res.stdout)
-				assert.Empty(t, summary)
-				assert.Empty(t, f.callsTo(t, "grype"))
-			})
+	t.Run("the codex harness image and the three of the substrate chart are scanned once each", func(t *testing.T) {
+		t.Parallel()
+		f := clean(t)
+		res, _ := run(t, f)
+		require.Equal(t, 0, res.code, res.stderr)
+		for _, image := range append([]string{harnessPinned[1]}, chartPinned...) {
+			once(t, f, image)
 		}
-		t.Run("a missing "+harness.image+" Dockerfile exits 2 and scans nothing", func(t *testing.T) {
-			t.Parallel()
-			f := clean(t)
-			require.NoError(t, os.Remove(filepath.Join(f.root, rel)))
-			res, _ := run(t, f)
-			assert.Equal(t, 2, res.code, res.stderr)
-			assert.Contains(t, res.stderr, rel+" is missing")
-			assert.Empty(t, f.callsTo(t, "grype"))
-		})
-	}
+	})
 
-	chartDigest := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(substrateChartRef) + `:[0-9.]+ (sha256:[a-f0-9]{64})$`).
-		FindStringSubmatch(readRepoFile(t, "install", "oci-digests.txt"))
-	require.Len(t, chartDigest, 2)
-
-	t.Run("helm renders the recorded chart by digest alone, with the install's values", func(t *testing.T) {
+	t.Run("helm renders each recorded chart by digest alone, with the install's values", func(t *testing.T) {
 		t.Parallel()
 		f := clean(t)
 		res, _ := run(t, f, "HELM_CACHE_HOME=/nowhere/cache", "HELM_REGISTRY_CONFIG=/nowhere/config")
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, []string{strings.Join([]string{
-			"helm", "template", "substrate", "oci://" + substrateChartRef + "@" + chartDigest[1],
-			"-f", filepath.Join(f.root, substrateValues),
-		}, "\t")}, f.callsTo(t, "helm"))
+		var want []string
+		for _, name := range platformChartNames {
+			want = append(want, strings.Join([]string{
+				"helm", "template", name, "oci://" + chartRef(name) + "@" + recordedChart(t, name),
+				"-f", filepath.Join(f.root, chartValues(name)),
+			}, "\t"))
+		}
+		assert.Equal(t, want, f.callsTo(t, "helm"))
 		envs := f.childEnvs(t, "helm")
-		require.Len(t, envs, 1)
-		assert.Contains(t, envs[0]["HOME"], "drydock-home.")
-		assert.NotContains(t, envs[0], "HELM_CACHE_HOME")
-		assert.NotContains(t, envs[0], "HELM_REGISTRY_CONFIG")
-	})
-
-	t.Run("the three images of the chart are scanned once each", func(t *testing.T) {
-		t.Parallel()
-		f := clean(t)
-		res, _ := run(t, f)
-		require.Equal(t, 0, res.code, res.stderr)
-		scans := platformScans(t, f)
-		for _, image := range wantScans(chartPinned) {
-			count := 0
-			for _, scan := range scans {
-				if scan == image {
-					count++
-				}
-			}
-			assert.Equal(t, 1, count, image)
+		require.Len(t, envs, len(platformChartNames))
+		for _, env := range envs {
+			assert.Contains(t, env["HOME"], "drydock-home.")
+			assert.NotContains(t, env, "HELM_CACHE_HOME")
+			assert.NotContains(t, env, "HELM_REGISTRY_CONFIG")
 		}
 	})
 
-	t.Run("a single name is on docker.io's library", func(t *testing.T) {
+	t.Run("a folder named like a chart in the working directory is not taken for it", func(t *testing.T) {
 		t.Parallel()
 		f := clean(t)
-		answer(t, f, "substrate.yaml", "        image: busybox:1@sha256:"+strings.Repeat("e", 64)+"\n")
-		res, _ := run(t, f)
+		dir := t.TempDir()
+		for _, name := range platformChartNames {
+			plantChart(t, dir, "oci://"+chartRef(name)+"@"+recordedChart(t, name))
+		}
+		res := scanIn(t, f, dir, args)
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, "| docker.io/library/busybox@sha256:"+strings.Repeat("e", 64)+" | linux/amd64 |")
+		assert.Equal(t, wantScans(images), platformScans(t, f))
+		f.assertHelmRanFromRoot(t, len(platformChartNames))
 	})
 
-	// A chart that is not what it was, or that could not be rendered: nothing is scanned.
-	recorded := regexp.MustCompile(`(?m)^ghcr\.io/kagent-dev/substrate/ateapi:v[0-9.]+`).FindString(readRepoFile(t, "install", "oci-digests.txt"))
-	require.NotEmpty(t, recorded)
-	const unrecorded = "has an image without a digest that install/oci-digests.txt does not record"
-	const badRef = "has an image that is not repository[:tag]@sha256:<64 lowercase hex>"
-	const noPin = "pins no image by digest"
-	line := func(image string) string { return "        image: " + image + "\n" }
-	whole := substrateChart(t)
-	with := func(image string) string { return whole + line(image) }
-	lastLine := strconv.Itoa(strings.Count(whole, "\n") + 1)
-	for _, tc := range []struct {
-		name, chart, exit, want string
-		code                    int
-	}{
-		{name: "an undigested foreign image", chart: with("docker.io/library/alpine:3"), want: unrecorded, code: 2},
-		{name: "an undigested image of another owner", chart: with("rustfs/rustfs:1.0.3"), want: unrecorded, code: 2},
-		{name: "an unknown substrate image", chart: with("ghcr.io/kagent-dev/substrate/other:v1.1.0"), want: unrecorded, code: 2},
-		{name: "a substrate image at another tag", chart: with(recorded + "9"), want: unrecorded, code: 2},
-		{name: "a substrate image with no tag", chart: with("ghcr.io/kagent-dev/substrate/ateapi"), want: unrecorded, code: 2},
-		{name: "an undigested kagent image", chart: with("ghcr.io/kagent-dev/kagent/controller:1.1.1"), want: unrecorded, code: 2},
-		{name: "a quoted image", chart: with(`"` + chartRustfs + `"`), want: badRef, code: 2},
-		{name: "a short digest", chart: with("rustfs/rustfs@sha256:" + strings.Repeat("a", 63)), want: badRef, code: 2},
-		{name: "a long digest", chart: with("rustfs/rustfs@sha256:" + strings.Repeat("a", 65)), want: badRef, code: 2},
-		{name: "an upper case digest", chart: with("rustfs/rustfs@sha256:" + strings.Repeat("A", 64)), want: badRef, code: 2},
-		{name: "another digest algorithm", chart: with("rustfs/rustfs@sha512:" + strings.Repeat("a", 64)), want: badRef, code: 2},
-		{name: "something after the digest", chart: with(chartRustfs + " x"), want: badRef, code: 2},
-		{name: "an empty image", chart: with(""), want: unrecorded, code: 2},
-		{name: "no image by digest", chart: line(recorded), want: noPin, code: 2},
-		{name: "no image at all", chart: "kind: List\n", want: noPin, code: 2},
-		{name: "an empty render", chart: "", want: noPin, code: 2},
-		{name: "a failing helm", chart: "", exit: "1", want: "helm template of the substrate chart failed", code: 1},
-		{name: "a helm that fails after a whole render", chart: whole, exit: "3", want: "helm template of the substrate chart failed", code: 1},
-	} {
-		t.Run("a chart with "+tc.name+" scans nothing", func(t *testing.T) {
+	for i, name := range platformChartNames {
+		t.Run("an image that "+name+" pins under any key is added", func(t *testing.T) {
 			t.Parallel()
 			f := clean(t)
-			answer(t, f, "substrate.yaml", tc.chart)
+			digest := "@sha256:" + strings.Repeat(strconv.Itoa(4+i), 64)
+			answer(t, f, "chart-"+name+".yaml",
+				renders[name]+"    toolImage: example.com/tools/"+name+":1"+digest+"\n")
+			res, _ := run(t, f)
+			require.Equal(t, 0, res.code, res.stderr)
+			once(t, f, "example.com/tools/"+name+digest)
+			assert.Len(t, platformScans(t, f), 2*len(images)+2)
+		})
+	}
+
+	t.Run("the forms of a line that pins an image, and empty worker and guest images", func(t *testing.T) {
+		t.Parallel()
+		f := clean(t)
+		digest := func(c string) string { return "@sha256:" + strings.Repeat(c, 64) }
+		answer(t, f, "chart-substrate-atelet.yaml", renders["substrate-atelet"]+
+			"        image: \"example.com/double"+digest("4")+"\"\n"+
+			"      - image: 'example.com:1"+digest("5")+"'  \n"+
+			"      - some.other_key-2: example.com/list:v1"+digest("6")+"\n"+
+			"        image: busybox:1"+digest("e")+"\n"+
+			"      guestImage:\n      workerImage: ''\n      - guestImage: \"\"\n")
+		res, _ := run(t, f)
+		require.Equal(t, 0, res.code, res.stderr)
+		for _, image := range []string{
+			"docker.io/library/example.com" + digest("5"), "example.com/double" + digest("4"),
+			"example.com/list" + digest("6"), "docker.io/library/busybox" + digest("e"),
+		} {
+			once(t, f, image)
+		}
+		assert.Len(t, platformScans(t, f), 2*len(images)+8)
+	})
+
+	// A chart that is not what this script reads, or that could not be rendered: nothing is scanned.
+	const unrecorded = "has an image without a digest that install/oci-digests.txt does not record"
+	const badRef = "has an image that is not key: repository[:tag]@sha256:<64 lowercase hex>"
+	const noPin = "pins no image by digest"
+	const noImage = "renders no image"
+	type chartCase struct {
+		name, chart, render, exit, want string
+		code                            int
+		line                            bool
+	}
+	var chartCases []chartCase
+	// appended is one bad line after a chart that is otherwise good: the message names the chart and that line.
+	appended := func(name, chart, line, want string) {
+		chartCases = append(chartCases, chartCase{
+			name: chart + " with " + name, chart: chart, render: renders[chart] + "        " + line + "\n",
+			want: want, code: 2, line: true,
+		})
+	}
+	for key, chart := range map[string]string{"image": "substrate-podcert", "workerImage": "kagent", "guestImage": "substrate-atelet"} {
+		appended("an unrecorded "+key, chart, key+": ghcr.io/kagent-dev/substrate/other:v1.1.0", unrecorded)
+	}
+	hex := strings.Repeat("a", 64)
+	recorded := recordedImage(t, "ateapi")
+	for _, bad := range []struct{ name, line, want string }{
+		{"a foreign image by tag", "image: docker.io/library/alpine:3", unrecorded},
+		{"a quoted foreign image by tag", `image: "docker.io/library/alpine:3"`, unrecorded},
+		{"a list item with a foreign image", "- image: alpine:3", unrecorded},
+		{"a recorded image at another tag", "image: " + recorded + "9", unrecorded},
+		{"a recorded image with no tag", "image: ghcr.io/kagent-dev/substrate/ateapi", unrecorded},
+		{"a recorded image with a quote on one side", `image: "` + recorded, unrecorded},
+		{"an empty image", "image:", unrecorded},
+		{"an empty quoted image", `image: ""`, unrecorded},
+		{"a short digest", "image: rustfs/rustfs@sha256:" + hex[1:], badRef},
+		{"a long digest", "image: rustfs/rustfs@sha256:" + hex + "a", badRef},
+		{"an upper case digest", "image: rustfs/rustfs@sha256:" + strings.ToUpper(hex), badRef},
+		{"another digest algorithm", "image: rustfs/rustfs@sha512:" + hex, badRef},
+		{"something after the digest", "image: " + chartRustfs + " x", badRef},
+		{"a comment after the digest", "image: " + chartRustfs + " # x", badRef},
+		{"quotes that do not match", `image: "` + chartRustfs + "'", badRef},
+		{"two pairs of quotes", `image: ""` + chartRustfs + `""`, badRef},
+		{"a pinned image with no key", "- busybox@sha256:" + hex, badRef},
+		{"a pinned image with a tag and no key", "- busybox:1@sha256:" + hex, badRef},
+		{"a pinned image in an argument", "- --image=rustfs/rustfs@sha256:" + hex, badRef},
+		{"a pinned image in a flow list", `args: ["rustfs/rustfs@sha256:` + hex + `"]`, badRef},
+		{"a pinned image in a comment", "# rustfs/rustfs@sha256:" + hex, badRef},
+	} {
+		appended(bad.name, "substrate", bad.line, bad.want)
+	}
+	noImages := func(name, chart, render string) {
+		chartCases = append(chartCases, chartCase{name: chart + " with " + name, chart: chart, render: render, want: noImage, code: 2})
+	}
+	for _, chart := range platformChartNames {
+		noImages("no image at all", chart, "kind: List\n")
+	}
+	noImages("an empty render", "substrate-atelet", "")
+	noImages("only an empty guestImage", "kagent", "      guestImage: \"\"\n")
+	const last = "substrate-podcert"
+	failed := "helm template of the " + last + " chart failed"
+	chartCases = append(chartCases,
+		chartCase{name: last + " and a failing helm", chart: last, render: "", exit: "1", want: failed, code: 1},
+		chartCase{name: last + " and a helm that fails after a whole render", chart: last, render: renders[last],
+			exit: "3", want: failed, code: 1})
+	for _, chart := range []string{"kagent", "substrate"} {
+		chartCases = append(chartCases, chartCase{
+			name: chart + " with no image by digest", chart: chart, render: "        image: " + recorded + "\n",
+			want: noPin, code: 2,
+		})
+	}
+	for _, tc := range chartCases {
+		t.Run(tc.name+" scans nothing", func(t *testing.T) {
+			t.Parallel()
+			f := clean(t)
+			answer(t, f, "chart-"+tc.chart+".yaml", tc.render)
 			if tc.exit != "" {
-				answer(t, f, "helm-exit", tc.exit)
+				answer(t, f, "helm-exit-"+tc.chart, tc.exit)
 			}
 			res, summary := run(t, f)
 			assert.Equal(t, tc.code, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
 			assert.Contains(t, res.stderr, tc.want)
-			if tc.want == unrecorded || tc.want == badRef {
-				assert.Contains(t, res.stderr, substrateChartRef+": line "+lastLine+" ")
+			if tc.line {
+				assert.Contains(t, res.stderr, chartRef(tc.chart)+": line "+strconv.Itoa(strings.Count(tc.render, "\n"))+" ")
 			}
-			if tc.want == noPin {
-				assert.Contains(t, res.stderr, substrateChartRef)
+			if tc.want == noPin || tc.want == noImage {
+				assert.Contains(t, res.stderr, chartRef(tc.chart)+" ")
 			}
 			assert.Empty(t, res.stdout)
 			assert.Empty(t, summary)
@@ -489,33 +560,39 @@ func TestImageScanPlatform(t *testing.T) {
 		})
 	}
 
-	for _, tc := range []struct {
-		name, want string
-		change     func(t *testing.T, f *fixture)
-	}{
-		{"a record without the chart", "has 0 lines for " + substrateChartRef, func(t *testing.T, f *fixture) {
-			t.Helper()
-			record := readRepoFile(t, "install", "oci-digests.txt")
-			f.write(t, digestsFile, regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(substrateChartRef)+`:.*\n`).ReplaceAllString(record, ""))
-		}},
-		{"versions without SUBSTRATE_VERSION", "has 0 lines for " + substrateChartRef + ":", func(t *testing.T, f *fixture) {
+	type brokenCase struct {
+		name, chart, want string
+		change            func(t *testing.T, f *fixture)
+	}
+	var broken []brokenCase
+	for _, name := range []string{"kagent", "substrate-podcert"} {
+		broken = append(broken,
+			brokenCase{"a record without " + name, name, "has 0 lines for " + chartRef(name) + ":", func(t *testing.T, f *fixture) {
+				t.Helper()
+				record := readRepoFile(t, "install", "oci-digests.txt")
+				f.write(t, digestsFile, regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(chartRef(name))+`:.*\n`).ReplaceAllString(record, ""))
+			}},
+			brokenCase{"no values file of " + name, name, chartValues(name) + " is missing", func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.root, chartValues(name))))
+			}})
+	}
+	for key, name := range map[string]string{"KAGENT_VERSION": "kagent", "SUBSTRATE_VERSION": "substrate"} {
+		broken = append(broken, brokenCase{"versions without " + key, name, "has 0 lines for " + chartRef(name) + ":", func(t *testing.T, f *fixture) {
 			t.Helper()
 			versions := readRepoFile(t, "install", "versions.env")
-			f.write(t, versionsFile, regexp.MustCompile(`(?m)^SUBSTRATE_VERSION=.*\n`).ReplaceAllString(versions, ""))
-		}},
-		{"no values file", substrateValues + " is missing", func(t *testing.T, f *fixture) {
-			t.Helper()
-			require.NoError(t, os.Remove(filepath.Join(f.root, substrateValues)))
-		}},
-	} {
-		t.Run(tc.name+" exits 2 and renders nothing", func(t *testing.T) {
+			f.write(t, versionsFile, regexp.MustCompile(`(?m)^`+key+`=.*\n`).ReplaceAllString(versions, ""))
+		}})
+	}
+	for _, tc := range broken {
+		t.Run(tc.name+" exits 2 and does not render that chart", func(t *testing.T) {
 			t.Parallel()
 			f := clean(t)
 			tc.change(t, f)
-			res, _ := run(t, f, "SUBSTRATE_VERSION=1.1.0")
+			res, _ := run(t, f, "KAGENT_VERSION=1.1.1", "SUBSTRATE_VERSION=1.1.0")
 			assert.Equal(t, 2, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
 			assert.Contains(t, res.stderr, tc.want)
-			assert.Empty(t, f.callsTo(t, "helm"))
+			assert.False(t, rendered(t, f, tc.chart))
 			assert.Empty(t, f.callsTo(t, "grype"))
 		})
 	}
@@ -620,7 +697,7 @@ func TestImageScanPlatform(t *testing.T) {
 	caller := []string{
 		"AGENTGATEWAY_CONTROLLER_DIGEST=" + other, "AGENTGATEWAY_PROXY_DIGEST=" + other, "METRICS_SERVER_IMAGE_DIGEST=" + other,
 		"REGISTRY_IMAGE=registry:9@" + other, "POSTGRES_IMAGE=postgres:9@" + other, "DIGESTS=/nowhere", "ROOT=/nowhere",
-		"refs=" + other, "SUBSTRATE_VERSION=9.9.9",
+		"refs=" + other, "SUBSTRATE_VERSION=9.9.9", "KAGENT_VERSION=9.9.9",
 	}
 
 	t.Run("no value of the caller's environment changes the list", func(t *testing.T) {

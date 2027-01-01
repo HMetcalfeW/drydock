@@ -6,23 +6,24 @@
 #
 # Usage: hack/image-scan.sh IMAGE REF    scan REF; the acceptances that count are those of IMAGE
 #        hack/image-scan.sh --published  scan every image of install/published-images.txt
-#        hack/image-scan.sh --platform   report on every upstream image that the platform runs (renders one chart)
+#        hack/image-scan.sh --platform   report on every upstream image that the platform runs (renders four charts)
 #
 # IMAGE is a name such as snapshot-store. REF is that image pinned by digest on localhost:5000 (read over HTTP) or
 # ghcr.io. The only variable of the caller it keeps is GITHUB_STEP_SUMMARY (see clean_env in lib.sh), so Grype
 # sees no Docker login and no setting of its own from the shell. The vulnerability database (over 4 GB) is
 # downloaded once a run into a scratch directory under TMPDIR, which needs 8 GB free.
 #
-# The platform images are the image lines (not the chart lines) of install/oci-digests.txt, two of kagent's harness
-# images, the images that install/versions.env pins for agentgateway, metrics-server, the registry and PostgreSQL,
-# and the images that the substrate chart pins by digest itself (today its own agentgateway build, RustFS and the
-# AWS CLI), each by digest and listed once. The harness images are golang-adk, which agent sandboxes run, and
-# claude-harness, which the images of the opt-in subscription mode and of the build agent are built on. Each is the
-# reference of the last FROM line of images/snapshot-store/Dockerfile and images/claude-subscription/Dockerfile,
-# which hack/check-images.sh holds to the kagent chart. The images that only build or create something (the kind
-# node, BuildKit, the SBOM scanner, the Go builder) are not among them. For the chart, helm renders it by the
-# digest that install/oci-digests.txt records, with the values of install/kagent-export/values/substrate.yaml. An
-# image line of it without a digest must name a Substrate image of that record at its tag.
+# The platform images are the image lines (not the chart lines) of install/oci-digests.txt, the images that
+# install/versions.env pins for agentgateway, metrics-server, the registry and PostgreSQL, and the images that the
+# charts of the install pin by digest, each by digest and listed once. The charts are those hack/install-kagent.sh
+# installs and checks: kagent, substrate, substrate-atelet and substrate-podcert. Today kagent pins its harness
+# images (claude-harness, codex-harness and golang-adk) and substrate its own agentgateway build, RustFS and the
+# AWS CLI. helm renders each chart by the digest that install/oci-digests.txt records, with the values of
+# install/kagent-export/values/<chart>.yaml. A line that holds @sha256: must be "key: repository[:tag]@sha256:<64
+# lowercase hex>", with one pair of quotes or none around the reference, and that image is added whatever the key
+# is. An image, workerImage or guestImage line without a digest must name a kagent or Substrate image of that
+# record at its tag; an empty workerImage or guestImage is skipped. The images that only build or create something
+# (the kind node, BuildKit, the SBOM scanner, the Go builder) are not among them.
 # --platform prints a table with one line per image and platform that counts the Critical and High findings, and
 # appends the same table to the file GITHUB_STEP_SUMMARY names when that is set. A finding fails nothing, and the
 # accepted file is not read.
@@ -34,8 +35,9 @@
 # complete, too little room or an unverified tool, with --platform a chart that could not be rendered or a
 # GITHUB_STEP_SUMMARY that cannot be written, and without --platform an unaccepted finding, an expired acceptance or
 # a published list with no image; 2 a usage error, or a reference, a name or a file that breaks the rules above
-# (with --platform, a list that is malformed or has no image, a Dockerfile that does not give its one harness
-# reference, or a chart that pins no image by digest or names another without one).
+# (with --platform, a list that is malformed or has no image, a missing values file or record of a chart, a chart
+# line that breaks the rules above, a chart that renders no image, or a kagent or substrate chart that pins none by
+# digest).
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -89,48 +91,36 @@ add_ref() {
   refs+=("$1")
 }
 
-# add_harness IMAGE REPOSITORY: adds the image that the last stage of images/IMAGE/Dockerfile is built on, a
-# digest of ghcr.io/kagent-dev/kagent/REPOSITORY, read as hack/check-images.sh reads it. Every FROM line that
-# names that repository must give the same reference.
-add_harness() {
-  local rel="images/$1/Dockerfile" repository="ghcr.io/kagent-dev/kagent/$2" line last="" ref=""
-  local names="ghcr\\.io/kagent-dev/kagent/$2([@:[:space:]]|\$)"
-  local pinned="^FROM[[:space:]]+(ghcr\\.io/kagent-dev/kagent/$2@sha256:[a-f0-9]{64})[[:space:]]*\$"
-  local from='^FROM[[:space:]]'
-  [ -f "$ROOT/$rel" ] || refuse "$rel is missing"
-  while IFS= read -r line || [ -n "$line" ]; do
-    [[ "$line" =~ $from ]] || continue
-    last="$line"
-    [[ "$line" =~ $names ]] || continue
-    [[ "$line" =~ $pinned ]] ||
-      refuse "$rel: a FROM line names $repository other than as $repository@sha256:<64 lowercase hex>"
-    [ -z "$ref" ] || [ "$ref" = "${BASH_REMATCH[1]}" ] || refuse "$rel: names two references of $repository"
-    ref="${BASH_REMATCH[1]}"
-  done <"$ROOT/$rel"
-  [[ "$last" =~ $pinned ]] ||
-    refuse "$rel: the last FROM line is not $repository@sha256:<64 lowercase hex>"
-  add_ref "${BASH_REMATCH[1]}"
-}
-
-# add_substrate: adds the images that the substrate chart pins by digest itself, read from the chart as helm
-# renders it. Its images without a digest must be the ones that install/oci-digests.txt records, added already.
-add_substrate() {
-  local chart=ghcr.io/kagent-dev/substrate/helm/substrate values=install/kagent-export/values/substrate.yaml
-  local image_re='^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*(.*[^[:space:]])?[[:space:]]*$'
+# add_chart NAME: adds the images that the chart NAME of the install pins by digest, read from the chart as helm
+# renders it. An image it names by tag must be one that install/oci-digests.txt records at that tag, added already.
+add_chart() {
+  local name="$1" path=kagent-dev/substrate version="${SUBSTRATE_VERSION:-}"
+  [ "$name" != kagent ] || path=kagent-dev/kagent version="${KAGENT_VERSION:-}"
+  local chart="ghcr.io/$path/helm/$name" values="install/kagent-export/values/$name.yaml"
+  local key_re='^[[:space:]]*(-[[:space:]]+)?([A-Za-z0-9_.-]+):([[:space:]]+(.*[^[:space:]])?)?[[:space:]]*$'
+  local quoted_re="^(\"(.*)\"|'(.*)')\$"
   local pinned_re='^([a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)*)(:[A-Za-z0-9._-]+)?@(sha256:[a-f0-9]{64})$'
-  local tagged_re='^ghcr\.io/kagent-dev/substrate/[a-z0-9._-]+:[A-Za-z0-9._-]+$'
-  local helm digest line ref repository n=0 found=0
+  local tagged_re='^ghcr\.io/kagent-dev/(kagent|substrate)/[a-z0-9._-]+:[A-Za-z0-9._-]+$'
+  local bad="has an image that is not key: repository[:tag]@sha256:<64 lowercase hex>"
+  local helm digest line key value repository n=0 named=0 pinned=0
   [ -f "$ROOT/$values" ] || refuse "$values is missing"
-  digest="$(oci_digest "$chart:${SUBSTRATE_VERSION:-}")" || exit 2
+  digest="$(oci_digest "$chart:$version")" || exit 2
   helm="$(trusted_tool helm)"
-  # A file, not a pipe: the status of a failed helm is seen, so what it printed is never taken for the list.
-  "$helm" template substrate "oci://$chart@$digest" -f "$ROOT/$values" >"$SCRATCH_HOME/substrate.yaml" ||
-    die "helm template of the substrate chart failed"
+  # From /, because helm takes a folder in the working directory with the chart's name before the registry.
+  # To a file, not a pipe: the status of a failed helm is seen, so what it printed is never taken for the list.
+  (cd / && "$helm" template "$name" "oci://$chart@$digest" -f "$ROOT/$values") >"$SCRATCH_HOME/$name.yaml" ||
+    die "helm template of the $name chart failed"
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
-    [[ "$line" =~ $image_re ]] || continue
-    ref="${BASH_REMATCH[2]}"
-    if [[ "$ref" =~ $pinned_re ]]; then
+    key="" value=""
+    if [[ "$line" =~ $key_re ]]; then
+      key="${BASH_REMATCH[2]}" value="${BASH_REMATCH[4]}"
+      if [[ "$value" =~ $quoted_re ]]; then
+        value="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+      fi
+    fi
+    if [[ "$line" == *@sha256:* ]]; then
+      [[ "$value" =~ $pinned_re ]] || refuse "$chart: line $n $bad: ${line//[^ -~]/?}"
       repository="${BASH_REMATCH[1]}"
       # A name with no registry host is on docker.io.
       case "$repository" in
@@ -138,17 +128,22 @@ add_substrate() {
         *) repository="docker.io/library/$repository" ;;
       esac
       add_ref "$repository@${BASH_REMATCH[4]}"
-      found=1
+      named=1 pinned=1
       continue
     fi
-    case "$ref" in
-      *@*) refuse "$chart: line $n has an image that is not repository[:tag]@sha256:<64 lowercase hex>: ${ref//[^ -~]/?}" ;;
-    esac
-    if ! [[ "$ref" =~ $tagged_re ]] || ! (oci_digest "$ref") >/dev/null 2>&1; then
-      refuse "$chart: line $n has an image without a digest that $DIGESTS does not record: ${ref//[^ -~]/?}"
+    case "$key" in image | workerImage | guestImage) ;; *) continue ;; esac
+    # A chart leaves a worker or guest image empty when it has none.
+    [ -n "$value" ] || [ "$key" = image ] || continue
+    [[ "$value" != *@* ]] || refuse "$chart: line $n $bad: ${line//[^ -~]/?}"
+    if ! [[ "$value" =~ $tagged_re ]] || ! (oci_digest "$value") >/dev/null 2>&1; then
+      refuse "$chart: line $n has an image without a digest that $DIGESTS does not record: ${value//[^ -~]/?}"
     fi
-  done <"$SCRATCH_HOME/substrate.yaml"
-  [ "$found" = 1 ] || refuse "$chart pins no image by digest: the chart is not what this script reads"
+    named=1
+  done <"$SCRATCH_HOME/$name.yaml"
+  [ "$named" = 1 ] || refuse "$chart renders no image: the chart is not what this script reads"
+  case "$name" in
+    kagent | substrate) [ "$pinned" = 1 ] || refuse "$chart pins no image by digest: the chart is not what this script reads" ;;
+  esac
 }
 
 images=()
@@ -170,15 +165,15 @@ if [ "$mode" = platform ]; then
   done <"$ROOT/$DIGESTS"
   # The pins below are never an empty list, so a record with no image is refused by itself.
   [ "${#refs[@]}" -gt 0 ] || refuse "$DIGESTS lists no image"
-  add_harness snapshot-store golang-adk
-  add_harness claude-subscription claude-harness
   add_pin AGENTGATEWAY_CONTROLLER_DIGEST "" cr.agentgateway.dev/controller
   add_pin AGENTGATEWAY_PROXY_DIGEST "" cr.agentgateway.dev/agentgateway
   add_pin METRICS_SERVER_IMAGE_DIGEST "" registry.k8s.io/metrics-server/metrics-server
   add_pin REGISTRY_IMAGE registry docker.io/library/registry
   add_pin POSTGRES_IMAGE postgres docker.io/library/postgres
-  # Last, because it needs the network: a file that breaks a rule is refused without it.
-  add_substrate
+  # Last, because they need the network: a list or a pin that breaks a rule is refused without it.
+  for chart in kagent substrate substrate-atelet substrate-podcert; do
+    add_chart "$chart"
+  done
 elif [ "$mode" = one ]; then
   image_re='^[a-z][a-z0-9-]{1,40}$'
   ref_re='^(localhost:5000|ghcr\.io)/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$'
