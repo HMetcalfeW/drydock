@@ -123,7 +123,7 @@ installs the same fixture and runs the tests the script lists for it, each of wh
 
 | Shard | Its tests |
 | --- | --- |
-| `sweep` | `TestPerRequestSweepRemovesAFailedAgent`, which waits out a four-minute grace (only this shard sets `orchestration.runStartMinutes`, to 3), with `TestHostileRepository` beside it |
+| `sweep` | `TestPerRequestSweepRemovesAFailedAgent`, which waits out a three-minute grace (only this shard sets `orchestration.runStartMinutes`, to 2), with `TestHostileRepository` beside it |
 | `cluster` | `TestCrashedRunEndsFailed` and `TestSandboxNetworkFromInside`, one at a time, then the uninstall test |
 | `profiles` | the inference profiles, deployment files, self-hosted models and reasoning effort |
 | `failures` | refused model calls, a dead backend, failed invocations and inference resilience |
