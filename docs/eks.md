@@ -143,7 +143,8 @@ Read both before you make them. Two things matter:
 The module and the leftover scan refuse the cluster name `drydock` and every name that starts with `drydock-`, with
 or without the [Bedrock setup](aws-bootstrap.md) of drydock. Such a cluster's roles would be named `drydock-*`. That
 setup's `DrydockProvisioner` policy covers every role of that name, so its holder could change who may assume them,
-the operator role included.
+the operator role included. If you already made a cluster with such a name, destroy it and scan for
+leftovers from the checkout that made it, before you update.
 
 ### The provisioner (`DrydockEksProvisioner`)
 
