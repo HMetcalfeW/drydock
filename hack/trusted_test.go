@@ -158,6 +158,79 @@ func TestToolsBinariesModes(t *testing.T) {
 		assert.Contains(t, res.stderr, "verified the binaries of all assets on every platform")
 	})
 
+	appendChecksums := func(extra string) func(*testing.T, *toolsFixture) {
+		return func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			tf.write(t, "install/checksums.txt", readFileString(t, filepath.Join(tf.root, "install", "checksums.txt"))+extra)
+		}
+	}
+	// failHashing puts a sha256sum in front of the system one that fails for a file matching pattern.
+	failHashing := func(pattern string) func(*testing.T, *toolsFixture) {
+		return func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			tf.stub(t, "sha256sum", `case "$1" in `+pattern+`) exit 1 ;; esac
+exec /usr/bin/shasum -a 256 "$@"`)
+		}
+	}
+	oddByte := func(*toolsFixture) string {
+		return "install/checksums.txt holds a byte other than printable ASCII, tab, LF and CR"
+	}
+	refused := []struct {
+		name    string
+		arrange func(t *testing.T, tf *toolsFixture)
+		want    func(tf *toolsFixture) string
+		// offline: it stops before the first download.
+		offline bool
+	}{
+		{name: "an asset with no checksum", arrange: func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			path := filepath.Join(tf.root, "install", "checksums.txt")
+			line := "  " + expectedAsset(tf.pins, "jq", "linux-amd64") + "\n"
+			lines := strings.SplitAfter(readFileString(t, path), "\n")
+			kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.HasSuffix(l, line) })
+			require.Len(t, kept, len(lines)-1)
+			tf.write(t, "install/checksums.txt", strings.Join(kept, ""))
+		}, want: func(tf *toolsFixture) string {
+			return "no checksum for " + expectedAsset(tf.pins, "jq", "linux-amd64") + " in install/checksums.txt"
+		}},
+		{name: "a letter outside ASCII in checksums.txt", arrange: appendChecksums("# \u00e9\n"), want: oddByte, offline: true},
+		{name: "a NUL in checksums.txt", arrange: appendChecksums("# \x00\n"), want: oddByte, offline: true},
+		{name: "an asset that cannot be downloaded", arrange: func(t *testing.T, tf *toolsFixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "jq", "linux-amd64")))))
+		}, want: func(tf *toolsFixture) string {
+			return "download failed: " + expectedURL(tf.pins, "jq", "linux-amd64")
+		}},
+		{name: "a bare binary that cannot be hashed", arrange: failHashing("*/.cache/kubectl-*"), want: func(tf *toolsFixture) string {
+			return "could not hash " + expectedAsset(tf.pins, "kubectl", "darwin-arm64")
+		}},
+		{name: "an extracted binary that cannot be hashed", arrange: failHashing("*/.cache/extract.*"), want: func(tf *toolsFixture) string {
+			return "could not hash " + expectedMember(tf.pins, "helm", "darwin-arm64") + " from " + expectedAsset(tf.pins, "helm", "darwin-arm64")
+		}},
+	}
+	for _, tc := range refused {
+		t.Run("update refuses "+tc.name, func(t *testing.T) {
+			tf := newToolsFixture(t)
+			path := filepath.Join(tf.root, "install", "binaries.sha256")
+			before := readFileString(t, path)
+			tc.arrange(t, tf)
+
+			res := tf.run(t, "tools.sh", []string{"--update-binaries"})
+
+			assert.NotEqual(t, 0, res.code)
+			assert.Contains(t, res.stderr, tc.want(tf))
+			assert.Equal(t, before, readFileString(t, path), "the file is unchanged")
+			for _, pattern := range []string{"binaries.*", "extract.*"} {
+				left, err := filepath.Glob(filepath.Join(tf.root, ".cache", pattern))
+				require.NoError(t, err)
+				assert.Empty(t, left, "nothing is left behind")
+			}
+			if tc.offline {
+				assert.Empty(t, tf.urls(t), "nothing is downloaded")
+			}
+		})
+	}
+
 	writeBinaries := func(t *testing.T, tf *toolsFixture, edit func(lines []string) []string) {
 		t.Helper()
 		res := tf.run(t, "tools.sh", []string{"--update-binaries"})
