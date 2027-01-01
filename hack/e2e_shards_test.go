@@ -26,7 +26,7 @@ func shardTestName(t *testing.T, variable string) string {
 
 // listShards are the shards that list their tests, in the order main's -skip pattern names them. Shard main
 // runs every test that no list names.
-var listShards = []string{"sweep", "cluster", "profiles", "failures", "runs", "tasks", "build"}
+var listShards = []string{"sweep", "cluster", "profiles", "failures", "runs", "tasks", "build", "limits", "pool"}
 
 // pinnedShardTests is written out, so a test that the script drops or moves fails here.
 var pinnedShardTests = map[string][]string{
@@ -61,6 +61,8 @@ var pinnedShardTests = map[string][]string{
 		"TestReviewAgentsHaveNoShellBesideBuild", "TestOnlyBuildAgentsUseTheBuildHarness",
 		"TestBuildAgentRunsThroughGateway", "TestBuildAgentAdmission", "TestCrashedBuildRunEndsFailed",
 	},
+	"limits": {"TestBuildShellLimits"},
+	"pool":   {"TestBuildFilesAndMemory", "TestBuildFullWorkerPool"},
 }
 
 // shardTests returns the tests orchestration-kind.sh lists for shard (SHARD_TESTS).
@@ -145,11 +147,13 @@ func callsParallel(fn *ast.FuncDecl) bool {
 }
 
 // TestShardTestsParallel: each test of shard cluster changes the whole cluster, so go test must finish one
-// before the other starts: neither calls t.Parallel. Those of shard build share its two workers and end by
-// killing one, so none does either. The two of shard sweep do, and run side by side.
+// before the other starts: neither calls t.Parallel. Those of shards build, limits and pool run sandboxes on
+// their cluster's workers, and build's end by killing one, so none does either. The two of shard sweep do, and
+// run side by side.
 func TestShardTestsParallel(t *testing.T) {
 	t.Parallel()
-	for shard, parallel := range map[string]bool{"sweep": true, "cluster": false, "build": false} {
+	parallelByShard := map[string]bool{"sweep": true, "cluster": false, "build": false, "limits": false, "pool": false}
+	for shard, parallel := range parallelByShard {
 		for _, name := range shardTests(t, shard) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()

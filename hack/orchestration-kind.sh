@@ -7,10 +7,11 @@
 #                                          make e2e through the gateway, without the other shards' tests
 #   hack/orchestration-kind.sh test SHARD  installs the same fixture, then runs make e2e with SHARD's tests alone,
 #                                          each of which must run and pass. SHARD is sweep, cluster, profiles,
-#                                          failures, runs, tasks or build; cluster then runs UNINSTALL_TEST
-#                                          alone, and build first builds the build agent's image
-#                                          (hack/build-image.sh) and hands its test the reference by digest
-# CI runs the eight shards side by side, each on its own runner and cluster. The test lists are below.
+#                                          failures, runs, tasks, build, limits or pool; cluster then runs
+#                                          UNINSTALL_TEST alone, and build, limits and pool first build the build
+#                                          agent's image (hack/build-image.sh) and hand their tests the reference
+#                                          by digest
+# CI runs the ten shards side by side, each on its own runner and cluster. The test lists are below.
 # While make up runs, up builds the mock, filter and snapshot store images, untagged, and compiles the two
 # test binaries, so the later steps find their layers in the BuildKit cache and their packages in the Go
 # build cache. Those steps still build and check everything. A failed warm-up fails nothing: once make up is
@@ -60,7 +61,7 @@ readonly WARM_LIMIT=300
 # The e2e tests of each shard but main. Shard main skips every name in these lists, so a test that no list
 # names, a new one included, runs in main.
 # sweep: both call t.Parallel and run side by side. The first waits out the grace of the filter's sweep, which is
-# four minutes here: only this shard's fixture sets orchestration.runStartMinutes, to 3.
+# three minutes here: only this shard's fixture sets orchestration.runStartMinutes, to 2.
 readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository)
 # cluster: each changes the whole cluster, so neither calls t.Parallel. The first kills the worker that runs every
 # sandbox; the second turns the sandbox shell on, and ends the run if it cannot turn it off again.
@@ -71,10 +72,14 @@ readonly PROFILES_TESTS=(TestOpenRouterProfileThroughMock TestBedrockProfileThro
 readonly FAILURES_TESTS=(TestRefusedModelCalls TestDeadBackendFailsTask TestProfileSwapRestores TestOrchestratorFailedInvocationKeepsReference TestOrchestratorLabelsRefusedModelCall TestInferenceResilience)
 readonly RUNS_TESTS=(TestPerRequestResendAfterRecreate TestPerRequestEffortThroughGateway TestPerRequestTaskOutlivesItsAgent TestPerRequestRunThroughGateway TestRunSessionsListedOnlyToTheirCaller TestPerRequestBranchRefThroughGateway TestPerRequestAgentCannotBeNamed TestPerRequestAgentsAreMCPOnly TestPerRequestSessionAfterAgentDeleted TestPerRequestAgentFinalizerRemoval TestPerRequestRefusals TestPerRequestEffortAdmission)
 readonly TASKS_TESTS=(TestCancelTaskThroughGateway TestOrchestratorGateway TestListRunsThroughGateway TestParallelRunsOverlap TestOutputSchemaThroughGateway TestTaskRedeliveryRunsTheModelOnce TestReviewLostAckRecoveryDispatchesOnce TestPersonasThroughGateway)
-# build: the release's build agent, with build switched on for this shard alone, on the image the shard built.
-# It runs that image in sandboxes, fills the worker pool and, last of all, kills the worker. Each test skips
-# itself unless DRYDOCK_E2E_BUILD_IMAGE is set, which only this shard does. None calls t.Parallel.
+# build, limits and pool: the release's build agent, with build switched on for these shards alone, on the image
+# each one built. They run that image in sandboxes. Each test skips itself unless DRYDOCK_E2E_BUILD_IMAGE is set,
+# which only these shards do. None calls t.Parallel. Shard build kills the worker, last of all.
 readonly BUILD_TESTS=(TestBuildHarnessProof TestBuildSandboxHoldsNoCredential TestBuildAgentEgress TestReviewAgentsHaveNoShellBesideBuild TestOnlyBuildAgentsUseTheBuildHarness TestBuildAgentRunsThroughGateway TestBuildAgentAdmission TestCrashedBuildRunEndsFailed)
+# limits and pool hold what takes longest to observe, so that no shard waits for all of it: the shell's limits;
+# then the worker's memory and, after it, a full worker pool.
+readonly LIMITS_TESTS=(TestBuildShellLimits)
+readonly POOL_TESTS=(TestBuildFilesAndMemory TestBuildFullWorkerPool)
 # UNINSTALL_TEST removes the release. It skips itself unless DRYDOCK_E2E_UNINSTALL=true, which only shard
 # cluster sets, in a run of its own.
 readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
@@ -284,7 +289,15 @@ require_owned_cluster() {
     die "the generated kubeconfig must identify the local CI kind cluster"
 }
 
-# install_fixture SHARD IMAGE: IMAGE is the build agent's image by digest for shard build, else empty.
+# builds_agent SHARD: whether SHARD builds the build agent's image and installs the fixture with build agents on.
+builds_agent() {
+  case "$1" in
+    build | limits | pool) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# install_fixture SHARD IMAGE: IMAGE is the build agent's image by digest where builds_agent SHARD, else empty.
 install_fixture() {
   local shard="$1" image="$2"
   local personas=(-f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml
@@ -304,7 +317,7 @@ install_fixture() {
   overlay="$scratch/orchestration.yaml"
   {
     printf 'orchestration:\n  enabled: true\n  hostname: localhost\n  tlsSecretRef: drydock-e2e-orchestration-tls\n'
-    [ "$shard" != sweep ] || printf '  runStartMinutes: 3\n'
+    [ "$shard" != sweep ] || printf '  runStartMinutes: 2\n'
     printf '  publicPort: %s\n  filterImage: %s\n  snapshotImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE" "$STORE_IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
@@ -312,7 +325,7 @@ install_fixture() {
     # Shard build applies this Agent by hand, beside the release's build agent, which needs no entry.
     [ "$shard" != build ] || printf '    - %s\n' e2e-build-warm
     # The smallest patch limit the chart takes, so that a small change is over it.
-    [ "$shard" != build ] || printf 'build:\n  enabled: true\n  image: %s\n  maxPatchKiB: 4\n' "$image"
+    ! builds_agent "$shard" || printf 'build:\n  enabled: true\n  image: %s\n  maxPatchKiB: 4\n' "$image"
   } >"$overlay"
   # A private repository list takes exactly one caller, and this fixture admits three, so the synthetic entry
   # and that caller go in a file of their own, which TestPrivateRepository applies for its duration. The
@@ -326,7 +339,7 @@ install_fixture() {
   # security-review and security-audit-max are admitted above but not installed here: no check in this fixture
   # calls them. security-review's model is claude-opus-5-6, which the mock profile serves, the same as
   # security-verify's. security-audit-max needs an OpenRouter model, so the OpenRouter e2e run installs it.
-  [ "$shard" != build ] || personas+=(-f charts/drydock/personas/build.yaml)
+  ! builds_agent "$shard" || personas+=(-f charts/drydock/personas/build.yaml)
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     "${personas[@]}" --server-side=true --force-conflicts
 }
@@ -526,7 +539,8 @@ passed() {
 shard_tests() {
   case "$1" in
     main) printf '%s\n' "${SWEEP_TESTS[@]}" "${CLUSTER_TESTS[@]}" "${PROFILES_TESTS[@]}" \
-      "${FAILURES_TESTS[@]}" "${RUNS_TESTS[@]}" "${TASKS_TESTS[@]}" "${BUILD_TESTS[@]}" ;;
+      "${FAILURES_TESTS[@]}" "${RUNS_TESTS[@]}" "${TASKS_TESTS[@]}" "${BUILD_TESTS[@]}" \
+      "${LIMITS_TESTS[@]}" "${POOL_TESTS[@]}" ;;
     sweep) printf '%s\n' "${SWEEP_TESTS[@]}" ;;
     cluster) printf '%s\n' "${CLUSTER_TESTS[@]}" ;;
     profiles) printf '%s\n' "${PROFILES_TESTS[@]}" ;;
@@ -534,6 +548,8 @@ shard_tests() {
     runs) printf '%s\n' "${RUNS_TESTS[@]}" ;;
     tasks) printf '%s\n' "${TASKS_TESTS[@]}" ;;
     build) printf '%s\n' "${BUILD_TESTS[@]}" ;;
+    limits) printf '%s\n' "${LIMITS_TESTS[@]}" ;;
+    pool) printf '%s\n' "${POOL_TESTS[@]}" ;;
   esac
 }
 
@@ -598,7 +614,7 @@ test_fixture() {
     jq -e '.version == 2 and .info.status == "deployed"' >/dev/null ||
     die "the orchestration fixture requires the freshly deployed drydock release"
 
-  [ "$shard" != build ] || build_image="$(build_agent_image)"
+  ! builds_agent "$shard" || build_image="$(build_agent_image)"
   install_fixture "$shard" "$build_image"
   wait_for_gateway
   kubectl -n "$NS" wait --for=condition=Ready agent/review --timeout=10m ||
@@ -636,15 +652,15 @@ ci_only
 case "${1:-}" in
   up)
     case "${2:-}" in
-      main | sweep | cluster | profiles | failures | runs | tasks | build) up "$2" ;;
-      *) die "usage: orchestration-kind.sh up main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
+      main | sweep | cluster | profiles | failures | runs | tasks | build | limits | pool) up "$2" ;;
+      *) die "usage: orchestration-kind.sh up main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool" ;;
     esac
     ;;
   test)
     case "${2:-}" in
-      main | sweep | cluster | profiles | failures | runs | tasks | build) test_fixture "$2" ;;
-      *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
+      main | sweep | cluster | profiles | failures | runs | tasks | build | limits | pool) test_fixture "$2" ;;
+      *) die "usage: orchestration-kind.sh test main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool" ;;
     esac
     ;;
-  *) die "usage: orchestration-kind.sh up|test main|sweep|cluster|profiles|failures|runs|tasks|build" ;;
+  *) die "usage: orchestration-kind.sh up|test main|sweep|cluster|profiles|failures|runs|tasks|build|limits|pool" ;;
 esac

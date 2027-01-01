@@ -100,7 +100,12 @@ func findStepByID(t *testing.T, job ciJob, id string) ciStep {
 	return ciStep{}
 }
 
-const latestPinsStepName = "Latest upstream pins"
+const (
+	latestPinsStepName   = "Latest upstream pins"
+	vulncheckStepName    = "Go vulnerability check"
+	publishedScanName    = "Scan the published images"
+	platformScanStepName = "Scan the platform images"
+)
 
 // The two halves of make test as CI runs them. go test's limit is below the jobs' 15 minutes by enough for the
 // steps before it, so a hung test fails and prints its goroutines; at the job's own limit GitHub would cancel it.
@@ -162,6 +167,65 @@ const (
 	ciCheckName = "lint, unit tests, build, image, drift"
 	ciCacheSHA  = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
 )
+
+// TestCIWorkflowVulncheckStep: the Go vulnerability check is the nightly's alone, as the pin check is.
+func TestCIWorkflowVulncheckStep(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	static := wf.Jobs["static"]
+	step := findStepByName(t, static, vulncheckStepName)
+
+	t.Run("runs the make target and nothing else", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "make vulncheck", strings.TrimSpace(step.Run))
+		assert.Empty(t, step.Uses)
+		assert.Empty(t, step.Env, "the check needs no token and no other environment")
+		assert.Empty(t, step.With)
+		assert.Nil(t, step.ContinueOnError, "a finding fails the nightly")
+	})
+
+	t.Run("runs on the nightly only", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "github.event_name == 'schedule'", step.If)
+		for _, event := range []string{"push", "pull_request", "workflow_dispatch"} {
+			assert.NotContains(t, step.If, event, "a %s run must not depend on what upstream published", event)
+		}
+	})
+
+	t.Run("a hung database download fails the step before the job is cancelled", func(t *testing.T) {
+		t.Parallel()
+		limit, ok := step.TimeoutMins.(float64)
+		require.True(t, ok, "the step needs a numeric timeout-minutes")
+		jobLimit, ok := static.TimeoutMins.(float64)
+		require.True(t, ok, "the job needs a numeric timeout-minutes")
+		assert.InDelta(t, 5, limit, 0)
+		assert.Less(t, limit, jobLimit)
+	})
+
+	t.Run("comes after the drift step and directly before the pin check", func(t *testing.T) {
+		t.Parallel()
+		at := map[string]int{}
+		for i, s := range static.Steps {
+			at[s.Name] = i
+		}
+		require.Contains(t, at, "Drift")
+		assert.Greater(t, at[vulncheckStepName], at["Drift"])
+		assert.Equal(t, at[latestPinsStepName]-1, at[vulncheckStepName])
+	})
+
+	t.Run("runs once in the workflow", func(t *testing.T) {
+		t.Parallel()
+		var found []string
+		for id, job := range wf.Jobs {
+			for _, s := range job.Steps {
+				if strings.Contains(s.Run, "vulncheck") {
+					found = append(found, id+" / "+s.Name)
+				}
+			}
+		}
+		assert.Equal(t, []string{"static / " + vulncheckStepName}, found)
+	})
+}
 
 // TestCIWorkflowCheckResult covers the job that reports the required check. GitHub counts a skipped required job
 // as passing, so it must always run and fail unless every job it needs succeeded.
@@ -262,7 +326,8 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 	wf := loadCIWorkflow(t)
 	for command, want := range map[string]string{
 		"make lint": "static", "make build": "static", "make image": "static", "make drift": "static",
-		"make check-latest-pins": "static", ciUnitTests: "unit", ciHackTests: "hack", "make scan-published": "image-scan",
+		"make check-latest-pins": "static", "make vulncheck": "static", ciUnitTests: "unit", ciHackTests: "hack",
+		"make scan-published": "image-scan", "make scan-platform": "image-scan",
 	} {
 		var jobs []string
 		for id, job := range wf.Jobs {
@@ -375,7 +440,9 @@ func TestCIWorkflowCaches(t *testing.T) {
 				if strings.HasPrefix(s.Uses, "actions/cache/save@") {
 					saving = s.Name
 				}
-				if s.Run != "" && s.Name != latestPinsStepName { // which fills no cache, and may fail the nightly
+				// The two nightly checks may come after: the pin check fills no cache, and no run but the nightly
+				// compiles govulncheck, so a saved cache has no use for it.
+				if s.Run != "" && s.Name != latestPinsStepName && s.Name != vulncheckStepName {
 					assert.Empty(t, saving, "job %s: step %q comes after a save, whose key is never written again", id, s.Name)
 				}
 			}
@@ -447,9 +514,9 @@ func TestCIWorkflowStructure(t *testing.T) {
 		assert.Nil(t, job.ContinueOnError, id)
 		for _, s := range job.Steps {
 			assert.Nil(t, s.ContinueOnError, "%s step %q", id, s.Name)
-			// The only conditional steps are the cache saves (TestCIWorkflowCaches) and the upstream pin check
-			// (TestCIWorkflowLatestPinsStep).
-			if s.Name != latestPinsStepName && !strings.HasPrefix(s.Uses, "actions/cache/save@") {
+			// The only conditional steps are the cache saves (TestCIWorkflowCaches), the Go vulnerability check
+			// (TestCIWorkflowVulncheckStep) and the upstream pin check (TestCIWorkflowLatestPinsStep).
+			if s.Name != latestPinsStepName && s.Name != vulncheckStepName && !strings.HasPrefix(s.Uses, "actions/cache/save@") {
 				assert.Empty(t, s.If, "%s step %q must run unconditionally", id, s.Name)
 			}
 		}
@@ -485,9 +552,9 @@ func TestCIWorkflowE2EShards(t *testing.T) {
 	wf := loadCIWorkflow(t)
 	e2e := wf.Jobs["e2e"]
 
-	t.Run("eight shards, each running to the end whatever the others do", func(t *testing.T) {
+	t.Run("ten shards, each running to the end whatever the others do", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"main", "sweep", "cluster", "profiles", "failures", "runs", "tasks", "build"}, ciShards(t, wf))
+		assert.Equal(t, []string{"main", "sweep", "cluster", "profiles", "failures", "runs", "tasks", "build", "limits", "pool"}, ciShards(t, wf))
 		require.NotNil(t, e2e.Strategy.FailFast, "fail-fast defaults to true")
 		assert.False(t, *e2e.Strategy.FailFast)
 		assert.Nil(t, e2e.ContinueOnError)
@@ -1286,6 +1353,18 @@ func TestCIWorkflowNightlyReportScript(t *testing.T) {
 			},
 		},
 		{
+			name: "both failed scans are named", result: "failure",
+			apiJSON: `{"jobs":[{"name":"scan the images","conclusion":"failure","steps":[` +
+				`{"name":"Scan the published images","conclusion":"failure"},{"name":"Scan the platform images","conclusion":"failure"}]}]}`,
+			wantCreate: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				body := argAfter(f.withSub(t, "issue create")[0], "--body")
+				assert.Contains(t, body, "- scan the images / "+publishedScanName)
+				assert.Contains(t, body, "- scan the images / "+platformScanStepName)
+			},
+		},
+		{
 			name: "failure comments on the exact-title issue only", result: "failure", listJSON: issuesExactJSON,
 			apiJSON:     `{"jobs":[{"name":"check","conclusion":"failure","steps":[{"name":"Test","conclusion":"failure"}]}]}`,
 			wantComment: 1,
@@ -1471,8 +1550,9 @@ func TestCIWorkflowNightlyReportResultOfFourJobs(t *testing.T) {
 	}
 }
 
-// TestCIWorkflowImageScanJob: the published images are scanned by the nightly alone, in a job of its own that no
-// pull request waits for, and a hung scan fails instead of being cancelled, which the nightly report leaves alone.
+// TestCIWorkflowImageScanJob: the published and the platform images are scanned by the nightly alone, in a job
+// of its own that no other job waits for. The platform scan reports even when the published scan failed, and
+// neither failure is swallowed.
 func TestCIWorkflowImageScanJob(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
@@ -1480,7 +1560,16 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 	require.True(t, ok, "image-scan job must exist")
 
 	assert.Equal(t, "github.event_name == 'schedule'", job.If, "only the nightly scans")
-	assert.InDelta(t, 30, job.TimeoutMins, 0)
+	assert.InDelta(t, 75, job.TimeoutMins, 0)
+	jobLimit, ok := job.TimeoutMins.(float64)
+	require.True(t, ok, "the job needs a number as its limit")
+	var scanLimits float64
+	for _, name := range []string{publishedScanName, platformScanStepName} {
+		limit, ok := findStepByName(t, job, name).TimeoutMins.(float64)
+		require.True(t, ok, "step %q needs a timeout of its own", name)
+		scanLimits += limit
+	}
+	assert.Greater(t, jobLimit, scanLimits, "both scans can run to their limits, with time left for setup")
 	assert.Nil(t, job.Needs, "it runs beside the other jobs")
 	assert.Nil(t, job.Permissions, "it inherits the read-only default")
 	assert.Nil(t, job.ContinueOnError)
@@ -1490,18 +1579,36 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 			assert.NotContains(t, needs, "image-scan", "job %s must not wait for the scan", id)
 		}
 	}
-	assert.Equal(t, []string{"make tools", "make scan-published"}, ciRunLines(job))
+	assert.Equal(t, []string{"make tools", "make scan-published", "make scan-platform"}, ciRunLines(job))
 	assert.Equal(t, false, findStepByName(t, job, "Check out").With["persist-credentials"])
-	for _, s := range job.Steps {
-		assert.Empty(t, s.If, "step %q", s.Name)
-		assert.Nil(t, s.ContinueOnError, "step %q", s.Name)
+	at := map[string]int{}
+	for i, s := range job.Steps {
+		at[s.Name] = i
+		if s.Name != platformScanStepName {
+			assert.Empty(t, s.If, "step %q", s.Name)
+		}
+		assert.Nil(t, s.ContinueOnError, "step %q: the job ends red when a step fails", s.Name)
 		assert.Empty(t, s.Env, "step %q: the scan takes no token", s.Name)
 	}
-	scan := findStepByName(t, job, "Scan the published images")
-	assert.Equal(t, "make scan-published", strings.TrimSpace(scan.Run))
-	limit, ok := scan.TimeoutMins.(float64)
-	require.True(t, ok, "the scan step needs a timeout of its own")
-	assert.InDelta(t, 25, limit, 0, "under the job's limit, so that a hung scan fails")
+	for _, tc := range []struct {
+		step, run, condition string
+		limit                float64
+	}{
+		{step: publishedScanName, run: "make scan-published", limit: 25},
+		{step: platformScanStepName, run: "make scan-platform", condition: "${{ !cancelled() }}", limit: 40},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			t.Parallel()
+			scan := findStepByName(t, job, tc.step)
+			assert.Equal(t, tc.run, strings.TrimSpace(scan.Run))
+			assert.Equal(t, tc.condition, scan.If)
+			limit, ok := scan.TimeoutMins.(float64)
+			require.True(t, ok, "the scan step needs a timeout of its own")
+			assert.InDelta(t, tc.limit, limit, 0, "under the job's limit, so that a hung scan fails")
+		})
+	}
+	require.Contains(t, at, publishedScanName)
+	assert.Equal(t, at[publishedScanName]+1, at[platformScanStepName], "the platform scan comes after the published one")
 }
 
 // TestCIWorkflowNightlyReportKeepsItsStrictMode proves the harness notices a script that loses `set -e` or
