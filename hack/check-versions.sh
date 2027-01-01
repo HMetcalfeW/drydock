@@ -54,14 +54,16 @@ check_dockerfiles() {
 }
 
 check_opentofu() {
-  local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1"
+  local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1" content=""
   [ -f "$file" ] || {
     fail "$rel is missing"
     return 0
   }
-  grep -Fq "~> $OPENTOFU_VERSION" "$file" ||
+  # The whole file, read once: read returns 1 at the end of a file that holds no NUL.
+  IFS= read -r -d '' content <"$file" || true
+  [[ "$content" == *"~> $OPENTOFU_VERSION"* ]] ||
     fail "$rel lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
-  grep -Fq "\"$provider_ver\"" "$file" ||
+  [[ "$content" == *"\"$provider_ver\""* ]] ||
     fail "$rel lacks $label provider version $provider_ver"
 }
 
@@ -99,8 +101,8 @@ check_postgres_image() {
 # KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
 # Kubernetes version the kind node image runs: the tag vX.Y.Z of KIND_NODE_IMAGE.
 check_kubernetes_version() {
-  local tag
-  tag="$(printf '%s\n' "${KIND_NODE_IMAGE:-}" | sed -n 's/^[^@]*:v\([0-9][0-9.]*\)\(@.*\)\{0,1\}$/\1/p')"
+  local tag="" re='^[^@]*:v([0-9][0-9.]*)(@.*)?$'
+  [[ ! "${KIND_NODE_IMAGE:-}" =~ $re ]] || tag="${BASH_REMATCH[1]}"
   [ -n "$tag" ] || {
     fail "KIND_NODE_IMAGE '${KIND_NODE_IMAGE:-<unset>}' has no tag vX.Y.Z, so KUBERNETES_VERSION cannot be checked"
     return 0
@@ -190,21 +192,27 @@ oci_references() {
 # nothing else.
 check_oci_digests() {
   local file="$ROOT/install/oci-digests.txt" fix="run hack/drift.sh --update-digests" refs ref digest lines
-  local re='^sha256:[0123456789abcdef]{64}$'
+  local re='^sha256:[0123456789abcdef]{64}$' recorded i
   [ -f "$file" ] || {
     fail "install/oci-digests.txt is missing; $fix"
     return 0
   }
   refs="$(oci_references)"
+  # The record is read once: recorded holds the reference of each of its lines, for the count below.
+  recorded=()
   while read -r ref digest || [ -n "$ref" ]; do
     case "$ref" in '' | '#'*) continue ;; esac
-    grep -Fxq -- "$ref" <<<"$refs" ||
+    recorded+=("$ref")
+    [[ $'\n'"$refs"$'\n' == *$'\n'"$ref"$'\n'* ]] ||
       fail "install/oci-digests.txt records $ref, which no pinned version uses; $fix"
     [[ "$digest" =~ $re ]] ||
       fail "install/oci-digests.txt has a malformed digest for $ref: '$digest'; $fix"
   done <"$file"
   for ref in $refs; do
-    lines="$(awk -v ref="$ref" '$1 == ref { n++ } END { print n + 0 }' "$file")"
+    lines=0
+    for ((i = 0; i < ${#recorded[@]}; i++)); do
+      [ "${recorded[i]}" != "$ref" ] || lines=$((lines + 1))
+    done
     [ "$lines" -eq 1 ] || fail "install/oci-digests.txt has $lines lines for $ref, need 1; $fix"
   done
 }

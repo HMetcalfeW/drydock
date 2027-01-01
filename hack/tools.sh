@@ -107,12 +107,43 @@ resolve() {
   esac
 }
 
-checksum_for() {
-  local asset="$1" want
+# A line of install/checksums.txt or install/binaries.sha256 that holds data: it is not blank and its first
+# field does not start with #. Fields are separated by spaces and tabs; the groups are the first and second.
+DATA_LINE='^[[:blank:]]*([^#[:blank:]][^[:blank:]]*)([[:blank:]]+([^[:blank:]]+))?'
+
+# The two files are read and searched with builtins only, so that --check-binaries reads each once and
+# starts no process for any of its rows. LC_ALL=C: a stray byte must not make a line stop being data.
+
+# Reads install/checksums.txt: SUM_SHA[i] and SUM_ASSET[i] are the two fields of its i-th data line.
+load_checksums() {
+  local line LC_ALL=C
   [ -f "$CHECKSUMS" ] || die "missing $CHECKSUMS"
-  want="$(awk -v a="$asset" '$1 !~ /^#/ && $2 == a { print $1 }' "$CHECKSUMS")"
-  [ -n "$want" ] || die "no checksum for $asset in install/checksums.txt"
-  printf '%s\n' "$want"
+  SUM_SHA=()
+  SUM_ASSET=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $DATA_LINE ]] || continue
+    SUM_SHA+=("${BASH_REMATCH[1]}")
+    SUM_ASSET+=("${BASH_REMATCH[3]}")
+  done <"$CHECKSUMS"
+}
+
+# Sets WANT to the sha256 the loaded checksums.txt pins for ASSET (one line per entry, should it have
+# several, which no digest equals), and dies when it has none.
+require_checksum() {
+  local asset="$1" i
+  WANT=""
+  for ((i = 0; i < ${#SUM_ASSET[@]}; i++)); do
+    [ "${SUM_ASSET[i]}" = "$asset" ] || continue
+    [ -z "$WANT" ] || WANT+=$'\n'
+    WANT+="${SUM_SHA[i]}"
+  done
+  [ -n "$WANT" ] || die "no checksum for $asset in install/checksums.txt"
+}
+
+checksum_for() {
+  load_checksums
+  require_checksum "$1"
+  printf '%s\n' "$WANT"
 }
 
 # Downloads ASSET into .cache/ unless a regular file with the pinned digest is already there.
@@ -129,9 +160,37 @@ fetch_cached() {
   fetch_verified "$url" "$dest" "$want"
 }
 
+# Reads install/binaries.sha256: BIN_LINE[i] is its i-th data line as written, BIN_KEY[i] its second field.
+load_binaries() {
+  local line LC_ALL=C
+  BIN_LINE=()
+  BIN_KEY=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $DATA_LINE ]] || continue
+    BIN_LINE+=("$line")
+    BIN_KEY+=("${BASH_REMATCH[3]}")
+  done <"$BINARIES"
+}
+
+# Sets FOUND to the loaded lines of binaries.sha256 for KEY (platform/tool), empty when there is none, and
+# FOUND_COUNT to how many there are.
+find_binary() {
+  local key="$1" i
+  FOUND=""
+  FOUND_COUNT=0
+  for ((i = 0; i < ${#BIN_KEY[@]}; i++)); do
+    [ "${BIN_KEY[i]}" = "$key" ] || continue
+    [ -z "$FOUND" ] || FOUND+=$'\n'
+    FOUND+="${BIN_LINE[i]}"
+    FOUND_COUNT=$((FOUND_COUNT + 1))
+  done
+}
+
 # The line of install/binaries.sha256 for TOOL on PLAT, empty when it has none.
 binary_line() {
-  awk -v k="$2/$1" '$1 !~ /^#/ && $2 == k' "$BINARIES"
+  load_binaries
+  find_binary "$2/$1"
+  printf '%s\n' "$FOUND"
 }
 
 # True when LINE of install/binaries.sha256 was made from the asset with the sha256 ASSET_SHA.
@@ -302,30 +361,31 @@ update_binaries() {
 # Fails when install/binaries.sha256 lacks a platform/tool, repeats or adds one, or was made from an
 # asset other than the one install/checksums.txt pins now. A bare binary's digest is its asset's.
 check_binaries() {
-  local plat tool line want failures=0 count
+  local plat tool failures=0 count
   [ -f "$BINARIES" ] || die "missing $BINARIES; run hack/tools.sh --update-binaries"
+  load_checksums
+  load_binaries
   for plat in $PLATFORMS; do
     for tool in $TOOLS; do
       resolve "$tool" "$plat"
-      want="$(checksum_for "$ASSET")"
-      count="$(awk -v k="$plat/$tool" '$1 !~ /^#/ && $2 == k' "$BINARIES" | wc -l | tr -d ' ')"
-      if [ "$count" != 1 ]; then
-        log "install/binaries.sha256 has $count entries for $plat/$tool, want 1"
+      require_checksum "$ASSET"
+      find_binary "$plat/$tool"
+      if [ "$FOUND_COUNT" != 1 ]; then
+        log "install/binaries.sha256 has $FOUND_COUNT entries for $plat/$tool, want 1"
         failures=$((failures + 1))
         continue
       fi
-      line="$(binary_line "$tool" "$plat")"
-      if ! made_from "$line" "$want"; then
+      if ! made_from "$FOUND" "$WANT"; then
         log "$(stale_line "$plat/$tool")"
         failures=$((failures + 1))
       fi
-      if [ -z "$MEMBER" ] && [ "${line%% *}" != "$want" ]; then
+      if [ -z "$MEMBER" ] && [ "${FOUND%% *}" != "$WANT" ]; then
         log "install/binaries.sha256: $plat/$tool is a bare binary, so its digest is its asset's"
         failures=$((failures + 1))
       fi
     done
   done
-  count="$(awk '$1 !~ /^#/ && NF' "$BINARIES" | wc -l | tr -d ' ')"
+  count="${#BIN_LINE[@]}"
   [ "$count" = 36 ] || {
     log "install/binaries.sha256 has $count entries, want 36"
     failures=$((failures + 1))
