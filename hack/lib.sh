@@ -412,6 +412,11 @@ eks_tfvars() {
     refuse_bedrock "$file must hold exactly one line region = \"<a region>\"; see docs/eks.md"
   { [ "$clusters" -le 1 ] && [[ "$cluster" =~ $cluster_re ]]; } ||
     refuse_bedrock "$file must hold at most one line cluster_name = \"<3 to 25 lowercase letters, digits and hyphens, a letter first>\"; see docs/eks.md"
+  case "$cluster" in
+    drydock | drydock-*)
+      refuse_bedrock "$file: cluster_name must not be drydock or start with drydock-, because the Bedrock provisioner policy covers every role named drydock-*; see docs/eks.md"
+      ;;
+  esac
   EKS_ACCOUNT="$account"
   EKS_REGION="$region"
   EKS_CLUSTER="$cluster"

@@ -140,9 +140,10 @@ Read both before you make them. Two things matter:
 - Do not give your sign-in role a name that starts with the cluster name and a hyphen: the policy would let it
   change itself. If it is not named `drydock-provisioner`, add its ARN to the last statement.
 
-Do not choose a cluster name that starts with `drydock-` if the account also has the [Bedrock setup](aws-bootstrap.md)
-of drydock. Its `DrydockProvisioner` policy covers every role named `drydock-*`, so its holder could change who may
-assume the cluster's roles, the operator role included.
+The module and the leftover scan refuse the cluster name `drydock` and every name that starts with `drydock-`, with
+or without the [Bedrock setup](aws-bootstrap.md) of drydock. Such a cluster's roles would be named `drydock-*`. That
+setup's `DrydockProvisioner` policy covers every role of that name, so its holder could change who may assume them,
+the operator role included.
 
 ### The provisioner (`DrydockEksProvisioner`)
 
