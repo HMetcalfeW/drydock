@@ -86,7 +86,7 @@ build_custom() {
   [ ! -d "$DEST" ] || die "refusing directory destination: $DEST"
   [ ! -L "$DEST" ] || rm -f -- "$DEST"
   [ ! -d "$STAMP_FILE" ] || die "refusing directory destination: $STAMP_FILE"
-  [ ! -L "$STAMP_FILE" ] || rm -f -- "$STAMP_FILE"
+  rm -f -- "$STAMP_FILE"
   mv -f -- "$BUILD_TMP/custom-gcl" "$DEST"
   mv -f -- "$BUILD_TMP/stamp" "$STAMP_FILE"
   cleanup

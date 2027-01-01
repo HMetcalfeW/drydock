@@ -535,6 +535,46 @@ chmod 0755 "$dest/custom-gcl"
 		assert.Contains(t, string(targetBytes), "planted", "symlink target was not overwritten")
 	})
 
+	t.Run("interrupted installation invalidates old stamp before replacing binary", func(t *testing.T) {
+		t.Parallel()
+		realMV, err := exec.LookPath("mv")
+		require.NoError(t, err)
+		f := newGolangciFixture(t)
+		require.Equal(t, 0, f.run(t, "golangci-lint.sh", []string{"run"}).code)
+
+		origConfig, err := os.ReadFile(filepath.Join(f.root, ".custom-gcl.yml"))
+		require.NoError(t, err)
+		f.write(t, ".custom-gcl.yml", string(origConfig)+"# trigger rebuild\n")
+		f.writeGCLBuilderStub(t, "v2")
+
+		// Fail the stamp move after the binary move succeeds while the marker exists.
+		failMarker := filepath.Join(f.rec, "fail-stamp-mv")
+		writeFile(t, failMarker, "1\n", 0o600)
+		f.stub(t, "mv", `if [ -e '`+failMarker+`' ]; then
+  case "$*" in
+    *.custom-gcl.stamp*)
+      echo "simulated stamp move failure" >&2
+      exit 1
+      ;;
+  esac
+fi
+exec '`+realMV+`' "$@"`)
+
+		res := f.run(t, "golangci-lint.sh", []string{"run"})
+		require.NotEqual(t, 0, res.code, "interrupted stamp move must fail")
+		assert.Contains(t, res.stderr, "simulated stamp move failure")
+		assert.NoFileExists(t, filepath.Join(f.root, ".bin", ".custom-gcl.stamp"), "old stamp must be removed before binary replacement")
+
+		// Reverting inputs and restoring mv must rebuild rather than accepting the v2 binary under v1's inputs.
+		require.NoError(t, os.Remove(failMarker))
+		f.write(t, ".custom-gcl.yml", string(origConfig))
+		f.writeGCLBuilderStub(t, "v1")
+		res2 := f.run(t, "golangci-lint.sh", []string{"run"})
+		require.Equal(t, 0, res2.code, res2.stderr)
+		assert.Equal(t, "custom-gcl-v1:run\n", res2.stdout)
+		assert.Len(t, f.callsTo(t, "golangci-lint"), 3, "missing stamp must force rebuild")
+	})
+
 	t.Run("failed build preserves previous working binary and cleans temp dir", func(t *testing.T) {
 		t.Parallel()
 		f := newGolangciFixture(t)
