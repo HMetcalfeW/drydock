@@ -12,7 +12,7 @@ mock_provider "aws" {
 # A name other than the default, so that what follows the cluster's name is seen to follow it.
 run "the_addons" {
   variables {
-    cluster_name = "drydock-test"
+    cluster_name = "other-eks"
   }
 
   override_resource {
