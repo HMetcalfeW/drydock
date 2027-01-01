@@ -137,8 +137,10 @@ off again; if it cannot show that the shell is off, it ends the whole test run. 
 `TestHostileRepository` reads the public repository
 [drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once both
 tests of `cluster` passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it
-skips unless `DRYDOCK_E2E_UNINSTALL=true`. A test that no shard lists runs in `main`. A pull request that changes
-only `docs/`, a `README.md` in any folder, `AGENTS.md` or `LICENSE` skips job `e2e`.
+skips unless `DRYDOCK_E2E_UNINSTALL=true`. A test that no shard lists runs in `main`. A pull request skips job
+`e2e` when every file it changes is one of these: a file under `docs/` or `infra/aws/`, a `README.md` in any
+folder, `AGENTS.md`, `LICENSE`, or another Markdown or `_test.go` file that is not under `test/`,
+`charts/drydock/`, a folder of `images/` or a `testdata/` folder.
 
 ## Run tests locally
 

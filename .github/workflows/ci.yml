@@ -348,18 +348,22 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          re='^(docs/.*|(.*/)?README\.md|AGENTS\.md|LICENSE)$'
+          # No shard uses a file of unused_re, or of inert_re (Markdown and Go unit tests) outside read_re,
+          # where a shard reads by directory. Any other file runs the shards.
+          unused_re='^(docs/.*|(.*/)?README\.md|AGENTS\.md|LICENSE|infra/aws/.*)$'
+          inert_re='(\.md|_test\.go)$'
+          read_re='^(test|charts/drydock|images/[^/]+)/|(^|/)testdata/'
           seen=0
-          docs_only=true
+          skip_all=true
           while IFS= read -r -d '' file; do
             seen=$((seen + 1))
-            if [[ ! "$file" =~ $re ]]; then
-              docs_only=false
+            if [[ ! "$file" =~ $unused_re ]] && { [[ ! "$file" =~ $inert_re ]] || [[ "$file" =~ $read_re ]]; }; then
+              skip_all=false
               break
             fi
           done < "$diff_file"
-          if [ "$seen" -gt 0 ] && [ "$docs_only" = "true" ]; then
-            echo "docs-only pull request; skipping kind e2e"
+          if [ "$seen" -gt 0 ] && [ "$skip_all" = "true" ]; then
+            echo "no changed file is used by the cluster tests; skipping kind e2e"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
