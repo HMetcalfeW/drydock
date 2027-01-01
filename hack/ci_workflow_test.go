@@ -931,10 +931,14 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 		{"test/README.md", "true"},
 		{"charts/x/README.md", "true"},
 		{"charts/drydock/README.md", "true"},
-		// Helm renders every file of the chart's templates, whatever its name.
+		// Helm reads the chart's folders, so a file in one counts whatever its name.
 		{"charts/drydock/templates/README.md", "false"},
 		{"charts/drydock/templates/security/README.md", "false"},
-		{"charts/drydock/templatesx/README.md", "true"},
+		{"charts/drydock/templatesx/README.md", "false"},
+		{"charts/drydock/charts/README.md", "false"},
+		{"charts/drydock/charts/x/templates/README.md", "false"},
+		{"charts/drydock/personas/README.md", "false"},
+		{"charts/drydockx/a/README.md", "true"},
 		{"x/charts/drydock/templates/README.md", "true"},
 		{"docs2/x.yaml", "false"},
 		{"adocs/x.yaml", "false"},
@@ -1230,7 +1234,7 @@ func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
 			"hack", "profiles", "examples", "images", "Makefile", "Dockerfile", ".dockerignore", "go.mod", "go.sum") {
 			var used bool
 			switch {
-			case strings.HasPrefix(f, "charts/drydock/templates/"): // Helm renders every file there.
+			case strings.HasPrefix(f, "charts/drydock/") && path.Dir(f) != "charts/drydock": // Helm reads these folders.
 				used = true
 			case filepath.Base(f) == "README.md": // Documentation anywhere else.
 			case strings.HasSuffix(f, ".md"):

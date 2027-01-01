@@ -142,8 +142,8 @@ tests of `cluster` passed, `TestControllerPolicySurvivesChartUninstall` runs. It
 skips unless `DRYDOCK_E2E_UNINSTALL=true`. A test that no shard lists runs in `main`. A pull request skips job
 `e2e` when every file it changes is one of these: a file under `docs/` or `infra/aws/`, a `README.md` in any
 folder, `AGENTS.md`, `LICENSE`, or another Markdown or `_test.go` file that is not under `test/`,
-`charts/drydock/`, a folder of `images/` or a `testdata/` folder. A file under `charts/drydock/templates/` never
-skips it, whatever its name, because Helm renders every file there.
+`charts/drydock/`, a folder of `images/` or a `testdata/` folder. A file in a subfolder of `charts/drydock/` never
+skips it, whatever its name, because Helm reads the chart's folders.
 
 ## Run tests locally
 
