@@ -793,6 +793,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `orchestration.maxCalls` (integer, 4 to 400; 48 by default) | the filter's `DRYDOCK_MAX_CALLS` |
   | none | `orchestration.filter.memoryLimitMiB`, `.memoryRequestMiB`, `.cpuRequestMillicores`, `.replicas` ([ranges](deployment.md#calls-at-once-memory-and-replicas)) | the resources, `GOMEMLIMIT` and replicas of the filter's Deployment |
   | none | `orchestration.dns.timeoutSeconds` (integer, 1 to 3; 1 by default), `.attempts` (integer, 2 to 5; 3 by default) | the resolver options `timeout` and `attempts` of the filter's pod |
+  | none | `gateways.inference.memoryLimitMiB`, `gateways.orchestration.memoryLimitMiB` (integer, 128 to 16384; 1024 by default), `gateways.inference.ephemeralStorageLimitMiB`, `gateways.orchestration.ephemeralStorageLimitMiB` (integer, 64 to 4096; 256 by default) | `spec.resources` of the `AgentgatewayParameters` `inference-gateway` and `orchestration` |
   | none | every key of `agents`, and `orchestration.allowedAgents` (optional; adds names that `agents` does not declare) | the agents that callers can reach: the HTTPRoute and the filter's `DRYDOCK_ALLOWED_AGENTS` |
   | none | `agents.<n>`, while `orchestration.enabled` is on | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
   | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and the filter's `DRYDOCK_WORKSPACE_AGENTS` |

@@ -2042,9 +2042,9 @@ func TestGarbageCollectorProxyAdmission(t *testing.T) {
 		{"nodes", "/api/v1/nodes/" + absent + "/proxy/", `"` + absent + `" not found`},
 	} {
 		t.Run(tc.resource, func(t *testing.T) {
-			get := func(t *testing.T, user string) cmdResult {
+			get := func(t *testing.T, user string, flags ...string) cmdResult {
 				t.Helper()
-				return clusterPolicyRequest(t, user, "", "get", "--raw", tc.path)
+				return clusterPolicyRequest(t, user, "", append([]string{"get", "--raw", tc.path}, flags...)...)
 			}
 			t.Run("the garbage collector is refused", func(t *testing.T) {
 				res := get(t, collector)
@@ -2053,16 +2053,12 @@ func TestGarbageCollectorProxyAdmission(t *testing.T) {
 				assert.Contains(t, res.stderr, message)
 			})
 			t.Run("kube-controller-manager is refused", func(t *testing.T) {
-				res := get(t, manager)
+				// Its own role may grant no proxy, and then RBAC answers before admission does. RBAC lets this group
+				// through, so the policy, which matches on the user name alone, has to refuse.
+				res := get(t, manager, "--as-group=system:masters")
 				assert.NotZero(t, res.code, res.combined())
-				// Its own role may grant no proxy at all, and then RBAC answers before admission does.
-				if strings.Contains(res.stderr, refusalBy(gcProxyPolicy)) {
-					t.Log("refused by the admission policy")
-					assert.Contains(t, res.stderr, message)
-					return
-				}
-				t.Log("refused by RBAC")
-				assert.Contains(t, res.stderr, `User "`+manager+`" cannot get resource`)
+				assert.Contains(t, res.stderr, refusalBy(gcProxyPolicy))
+				assert.Contains(t, res.stderr, message)
 			})
 			t.Run("the cluster admin is not refused by the policy", func(t *testing.T) {
 				res := get(t, "")

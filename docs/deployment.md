@@ -456,8 +456,10 @@ with an unknown outcome. To make room, raise `memoryLimitMiB` or lower `maxCalls
 node keeps at most five log files of 10 MiB for each container, which fits in every default here. The mock has
 its own key, `mock.ephemeralStorageLimitMiB` (64 by default, 16 to 1024). The snapshot store has none: its limit
 is the size of its volume and 64 MiB more. If your nodes keep more logs than that (the kubelet's
-`containerLogMaxSize` times `containerLogMaxFiles`), raise the limits of the filter and the mock to match, and
-leave the store on nodes with the default.
+`containerLogMaxSize` times `containerLogMaxFiles`), raise the limits of the filter, the mock and the two gateway
+proxies (`gateways.inference.ephemeralStorageLimitMiB` and `gateways.orchestration.ephemeralStorageLimitMiB`, see
+[Limits of the gateway proxies](#limits-of-the-gateway-proxies)) to match, and leave the store on nodes with the
+default.
 
 Two things are fixed. The chart sets `GOMEMLIMIT` to three quarters of the memory limit, so that Go frees
 memory before the pod reaches the limit. The pod has no CPU limit, because a pod that is held back answers
@@ -631,6 +633,14 @@ kubectl delete validatingadmissionpolicybinding drydock-garbage-collector-no-pro
 On the local kind cluster, run `.bin/kubectl --kubeconfig .kube/config --context kind-drydock` in place of
 `kubectl`. The next `make profile` puts a deleted binding back. See
 [the threat model](threat-model.md#admission-rules-and-gateway-limits).
+
+### The gateway proxies have limits
+
+The proxy pods of both gateways get their first memory limit (1024 MiB) and disk limit (256 MiB). The pod
+template changes, so your next apply replaces the proxy pods. To raise the limits, set
+`gateways.<gateway>.memoryLimitMiB` and `gateways.<gateway>.ephemeralStorageLimitMiB` in your deployment file,
+where `<gateway>` is `inference` or `orchestration`
+([Limits of the gateway proxies](#limits-of-the-gateway-proxies)).
 
 ### Every declared agent is now callable
 
