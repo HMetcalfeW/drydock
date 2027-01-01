@@ -539,6 +539,28 @@ func TestLintStopsItsPartsWhenStdoutIsBroken(t *testing.T) {
 	}
 }
 
+// The first line that says a part started is then the first write, and the part is already running.
+func TestLintStopsAPartWhenStdoutIsBrokenFromTheStart(t *testing.T) {
+	t.Parallel()
+	s := newPartStubs(t)
+	// The stub has run once, so a part that was left would record itself at once.
+	require.Equal(t, 0, s.make(t, "lint-pins").code)
+	s.hook(t, "check-versions.sh", "stay check-versions.sh")
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, read.Close())
+	m := s.start(t, "lint", []string{"LINT_JOBS=1"}, write)
+	require.NoError(t, write.Close())
+	m.failsAndLeavesNothing(t, nil)
+	assert.Contains(t, m.stderr.String(), "BrokenPipeError")
+	left := func() bool {
+		data, err := os.ReadFile(filepath.Join(s.ctl, "check-versions.sh.pid"))
+		pid, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
+		return err == nil && convErr == nil && syscall.Kill(pid, 0) == nil
+	}
+	assert.Never(t, left, 3*time.Second, 50*time.Millisecond, "the part is left running")
+}
+
 func TestLintRefusesAClosedStdout(t *testing.T) {
 	t.Parallel()
 	s := newPartStubs(t)
