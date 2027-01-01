@@ -10,6 +10,8 @@ CONFIG="$ROOT/.custom-gcl.yml"
 DEST="$ROOT/.bin/custom-gcl"
 STAMP_FILE="$ROOT/.bin/.custom-gcl.stamp"
 BUILD_TMP=""
+GO_VERSION_ACTUAL=""
+GO_ENV_STAMP=""
 
 cleanup() {
   if [ -n "${BUILD_TMP:-}" ]; then
@@ -25,18 +27,28 @@ on_signal() {
   kill "-$sig" "$$"
 }
 
-compute_stamp() {
-  local config_sha gcl_sha go_env=""
-  config_sha="$(sha256_of "$CONFIG")"
-  gcl_sha="$(sha256_of "$GCL_BIN")"
+read_go_env() {
+  local raw="" ver="" os="" arch=""
+  GO_VERSION_ACTUAL=""
+  GO_ENV_STAMP=""
   if command -v go >/dev/null 2>&1; then
-    if go_env="$(go env GOVERSION GOOS GOARCH 2>/dev/null)"; then
-      go_env="$(printf '%s' "$go_env" | tr '\n' ' ')"
-    else
-      go_env=""
+    if raw="$(CDPATH="" cd "$ROOT" && go env GOVERSION GOOS GOARCH 2>/dev/null)"; then
+      {
+        IFS= read -r ver || true
+        IFS= read -r os || true
+        IFS= read -r arch || true
+      } <<<"$raw"
+      GO_VERSION_ACTUAL="$ver"
+      GO_ENV_STAMP="$ver $os $arch"
     fi
   fi
-  printf 'config=%s\ngolangci-lint=%s\ngo=%s\n' "$config_sha" "$gcl_sha" "$go_env"
+}
+
+compute_stamp() {
+  local config_sha gcl_sha
+  config_sha="$(sha256_of "$CONFIG")"
+  gcl_sha="$(sha256_of "$GCL_BIN")"
+  printf 'config=%s\ngolangci-lint=%s\ngo=%s\n' "$config_sha" "$gcl_sha" "$GO_ENV_STAMP"
 }
 
 cached_ok() {
@@ -48,15 +60,22 @@ cached_ok() {
 }
 
 build_custom() {
-  local want="$1"
+  local want="$1" go_version="${2:-}"
   [ ! -d "$DEST" ] || die "refusing directory destination: $DEST"
   [ ! -d "$STAMP_FILE" ] || die "refusing directory destination: $STAMP_FILE"
   trap cleanup EXIT
   trap 'on_signal INT' INT
   trap 'on_signal TERM' TERM
   BUILD_TMP="$(mktemp -d "$ROOT/.bin/.custom-gcl.XXXXXX")"
-  (cd "$ROOT" && "$GCL_BIN" custom --destination "$BUILD_TMP") >&2 ||
-    die "failed to build custom-gcl from .custom-gcl.yml"
+  mkdir -p -- "$BUILD_TMP/cfg"
+  cp -- "$CONFIG" "$BUILD_TMP/cfg/.custom-gcl.yml"
+  if [ -n "$go_version" ]; then
+    (CDPATH="" cd "$BUILD_TMP/cfg" && GOTOOLCHAIN="$go_version" "$GCL_BIN" custom --destination "$BUILD_TMP") >&2 ||
+      die "failed to build custom-gcl from .custom-gcl.yml"
+  else
+    (CDPATH="" cd "$BUILD_TMP/cfg" && "$GCL_BIN" custom --destination "$BUILD_TMP") >&2 ||
+      die "failed to build custom-gcl from .custom-gcl.yml"
+  fi
   [ -f "$BUILD_TMP/custom-gcl" ] && [ ! -L "$BUILD_TMP/custom-gcl" ] &&
     [ -s "$BUILD_TMP/custom-gcl" ] && [ -x "$BUILD_TMP/custom-gcl" ] ||
     die "golangci-lint custom did not produce a valid executable at $BUILD_TMP/custom-gcl"
@@ -76,10 +95,11 @@ main() {
     die "$GCL_BIN is missing or is not an executable file; run make tools"
   [ -f "$CONFIG" ] && [ ! -L "$CONFIG" ] ||
     die "$CONFIG is missing"
+  read_go_env
   local want_stamp
   want_stamp="$(compute_stamp)"
   if ! cached_ok "$want_stamp"; then
-    build_custom "$want_stamp"
+    build_custom "$want_stamp" "$GO_VERSION_ACTUAL"
   fi
   exec "$DEST" "$@"
 }

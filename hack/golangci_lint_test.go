@@ -367,6 +367,109 @@ func TestGolangciLintWrapper(t *testing.T) {
 		assert.Len(t, f.callsTo(t, "golangci-lint"), 2)
 	})
 
+	t.Run("stray .custom-gcl.json and .custom-gcl.yaml in repo root cannot shadow .custom-gcl.yml", func(t *testing.T) {
+		t.Parallel()
+		f := newGolangciFixture(t)
+		f.write(t, ".custom-gcl.json", `{"version":"v0.0.0"}`+"\n")
+		f.write(t, ".custom-gcl.yaml", "version: v0.0.0\n")
+		builder := `#!/bin/sh
+REC='` + f.rec + `'
+. "$REC/rec.sh"
+record "$@"
+ls -A | LC_ALL=C sort >"$REC/cfg-files"
+cp -- ./.custom-gcl.yml "$REC/seen-config.yml"
+dest=""
+shift
+while [ "$#" -gt 0 ]; do
+  case "$1" in --destination) dest="$2"; shift ;; esac
+  shift
+done
+cat >"$dest/custom-gcl" <<'BIN'
+#!/bin/sh
+printf 'custom-gcl-isolated:%s\n' "$*"
+BIN
+chmod 0755 "$dest/custom-gcl"
+`
+		writeFile(t, filepath.Join(f.root, ".bin", "golangci-lint"), builder, 0o700)
+
+		res := f.run(t, "golangci-lint.sh", []string{"run"})
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, "custom-gcl-isolated:run\n", res.stdout)
+
+		filesBytes, err := os.ReadFile(filepath.Join(f.rec, "cfg-files"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{".custom-gcl.yml"}, strings.Fields(string(filesBytes)),
+			"builder working dir must contain only .custom-gcl.yml")
+
+		wantCfg, err := os.ReadFile(filepath.Join(f.root, ".custom-gcl.yml"))
+		require.NoError(t, err)
+		seenCfg, err := os.ReadFile(filepath.Join(f.rec, "seen-config.yml"))
+		require.NoError(t, err)
+		assert.Equal(t, string(wantCfg), string(seenCfg), "builder must read the exact stamped .custom-gcl.yml")
+	})
+
+	t.Run("builder receives GOTOOLCHAIN matching recorded GOVERSION and rebuilds on change", func(t *testing.T) {
+		t.Parallel()
+		f := newGolangciFixture(t)
+		subDir := filepath.Join(f.root, "sub")
+		require.NoError(t, os.MkdirAll(subDir, 0o750))
+		f.stub(t, "go", `if [ "$1" = env ]; then
+  pwd -P >>"$REC/go-cwd.log"
+  printf '%s\n%s\n%s\n' "${TEST_GO_VER:-go1.27.5}" darwin arm64
+  exit 0
+fi
+exit 1`)
+		builder := `#!/bin/sh
+REC='` + f.rec + `'
+. "$REC/rec.sh"
+record "$@"
+printf '%s\n' "${GOTOOLCHAIN-}" >>"$REC/gotoolchain.log"
+dest=""
+shift
+while [ "$#" -gt 0 ]; do
+  case "$1" in --destination) dest="$2"; shift ;; esac
+  shift
+done
+cat >"$dest/custom-gcl" <<'BIN'
+#!/bin/sh
+printf 'custom-gcl-tc:%s\n' "$*"
+BIN
+chmod 0755 "$dest/custom-gcl"
+`
+		writeFile(t, filepath.Join(f.root, ".bin", "golangci-lint"), builder, 0o700)
+
+		runInSub := func(goVer string) result {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "golangci-lint.sh"), "run") //nolint:gosec // fixture script
+			cmd.Dir = subDir
+			cmd.Env = f.env("TEST_GO_VER=" + goVer)
+			f.writeTestEnv(t, cmd.Env)
+			return f.finish(t, "golangci-lint.sh", cmd)
+		}
+
+		res1 := runInSub("go1.27.5")
+		require.Equal(t, 0, res1.code, res1.stderr)
+		stamp1, err := os.ReadFile(filepath.Join(f.root, ".bin", ".custom-gcl.stamp"))
+		require.NoError(t, err)
+		assert.Contains(t, string(stamp1), "go=go1.27.5 darwin arm64\n")
+
+		res2 := runInSub("go1.27.6")
+		require.Equal(t, 0, res2.code, res2.stderr)
+		stamp2, err := os.ReadFile(filepath.Join(f.root, ".bin", ".custom-gcl.stamp"))
+		require.NoError(t, err)
+		assert.Contains(t, string(stamp2), "go=go1.27.6 darwin arm64\n")
+
+		tcBytes, err := os.ReadFile(filepath.Join(f.rec, "gotoolchain.log"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"go1.27.5", "go1.27.6"}, strings.Split(strings.TrimSpace(string(tcBytes)), "\n"))
+
+		cwdBytes, err := os.ReadFile(filepath.Join(f.rec, "go-cwd.log"))
+		require.NoError(t, err)
+		for _, dir := range strings.Split(strings.TrimSpace(string(cwdBytes)), "\n") {
+			assert.Equal(t, f.root, dir, "go env must run in repository root")
+		}
+	})
+
 	t.Run("empty .bin/custom-gcl triggers rebuild", func(t *testing.T) {
 		t.Parallel()
 		f := newGolangciFixture(t)
