@@ -92,7 +92,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image build-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down eks-setup eks-scan lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins scan-published e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down eks-setup eks-scan lint lint-prereqs fmt test test-unit test-hack drift check-latest-pins vulncheck scan-published scan-platform e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -303,8 +303,14 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 check-latest-pins: ## Fail when a watched pin of install/versions.env is behind its latest stable upstream release (needs network; the nightly runs it, and so can you)
 	hack/check-latest-pins.sh
 
+vulncheck: ## Fail when the Go code reaches a known vulnerability (needs network: the Go vulnerability database; the nightly runs it, and so can you)
+	go tool govulncheck ./...
+
 scan-published: ## Fail when a published image has a Critical or High finding that is not accepted, or an acceptance has expired (needs network and 8 GB free; the nightly runs it, and so can you)
 	hack/image-scan.sh --published
+
+scan-platform: ## Report the Critical and High findings of the platform's upstream images; no finding fails it, and it fails when a scan did not complete or the list of images cannot be trusted (needs network and 8 GB free; the nightly runs it, and so can you)
+	hack/image-scan.sh --platform
 
 # DRYDOCK_E2E_RUN and DRYDOCK_E2E_SKIP are go test's -run and -skip patterns, which CI's e2e shards set
 # (hack/orchestration-kind.sh). Unset or empty, every test runs.
