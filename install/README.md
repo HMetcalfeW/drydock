@@ -49,6 +49,7 @@ The controller authentication rules are in [`AGENTS.md`](../AGENTS.md#controller
 | Path | What it is | Who reads it | How it changes |
 |---|---|---|---|
 | `crd-schemas/` | JSON schemas of the custom resources that the chart renders, grouped by API group: `agentgateway.dev`, `api.kagent.dev` and `gateway.networking.k8s.io`. Descriptions and CEL rules are stripped, so they prove the shape only. | `hack/lint-chart.sh` (`make lint`) validates the rendered chart against them. `make drift` regenerates them from the pinned CRDs and compares. | `hack/crd-schemas.sh --update`. Add a new kind to `KINDS` in that script first. |
+| `core-schemas/` | JSON schemas of the core Kubernetes kinds that the chart and the test data render, without their descriptions, from the `yannh/kubernetes-json-schema` commit that `versions.env` pins. `SOURCE` records the version and commit they were made from. | `hack/lint-chart.sh` validates the same renders against them, with no network. `make drift` downloads the originals and compares. | `hack/crd-schemas.sh --update`. Add a new kind to `CORE_KINDS` in that script first. |
 
 ## Checks
 
