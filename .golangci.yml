@@ -15,6 +15,7 @@ linters:
     - gosec # security smells
     - govet # vet with every analyzer except the two disabled below
     - misspell # typos in comments and strings
+    - nilguard # flag pointer uses without a nil check
     - noctx # HTTP requests must carry a context
     - nolintlint # nolint needs a linter name and a reason
     - perfsprint # fmt.Sprintf where strconv or concatenation is cheaper
@@ -26,6 +27,14 @@ linters:
     - unparam # unused params and constant returns
     - usestdlibvars # http.MethodGet over "GET"
   settings:
+    custom:
+      nilguard:
+        type: module
+        description: Flags pointer uses without a nil check
+        original-url: "https://github.com/HMetcalfeW/nilguard"
+        settings:
+          strict: false
+          exclude-tests: true
     gosec:
       config:
         global:

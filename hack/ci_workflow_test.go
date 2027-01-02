@@ -478,6 +478,12 @@ func TestCIWorkflowCaches(t *testing.T) {
 		}
 	})
 
+	t.Run("the golangci-lint cache key includes .custom-gcl.yml", func(t *testing.T) {
+		t.Parallel()
+		restore := findStepByName(t, wf.Jobs["static"], "Restore golangci-lint cache")
+		assert.Equal(t, "drydock-golangci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.golangci.yml', '.custom-gcl.yml', 'go.sum', 'install/versions.env') }}", restore.With["key"])
+	})
+
 	t.Run("the provider plugin directory is set where the workflow's own tofu init runs", func(t *testing.T) {
 		t.Parallel()
 		for id, job := range wf.Jobs {
