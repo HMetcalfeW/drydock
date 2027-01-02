@@ -339,6 +339,7 @@ func TestShippedPersonaLevels(t *testing.T) {
 		"finding-check":        "high",
 		"threat-model":         "high",
 		"build":                "",
+		"security-test":        "",
 	}
 	entries, err := os.ReadDir(personaDir)
 	require.NoError(t, err)
