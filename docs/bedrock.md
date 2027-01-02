@@ -127,10 +127,10 @@ So the chart adds your ID to the catalog as a model with adaptive thinking in tw
   one such ARN both get the tags of the name that sorts last (Opus and Sonnet on one ARN both get Sonnet's).
 
 A model of your own name behind any other ARN is not added. Nor is an ARN under one of those three names that
-names a Claude model outside the three. The gateway still finds an ARN that ends in a model name its catalog has, as
-the ARN of a system inference profile for Claude Opus 5.5 does. On one it does not find, set no level unless the
-model takes a budget. Claude Opus 5.5, for one, does not, so under a name of your own do not give it by the ARN of an
-application inference profile.
+names a Claude model outside the three. The gateway still finds an ARN when the part after its last dot is a name in
+its catalog, as in the ARN of a system inference profile for Claude Opus 5.5. On one it does not find, set no level
+unless the model takes a budget. Claude Opus 5.5, for one, does not, so under a name of your own do not give it by
+the ARN of an application inference profile.
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
