@@ -526,7 +526,7 @@ func TestCheckLatestPinsKeepsItsStatusWhenTheCleanupFails(t *testing.T) {
 	t.Parallel()
 	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
 	f.stub(t, "rm", "exit 1")
-	res := f.run(t, "check-latest-pins.sh", nil)
+	res := f.run(t, "check-latest-pins.sh", nil, "TMPDIR="+t.TempDir())
 	assert.Equal(t, 0, res.code, res.stderr)
 	assert.NotEmpty(t, f.callsTo(t, "rm"), "the cleanup ran")
 }
