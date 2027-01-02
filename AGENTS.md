@@ -56,10 +56,12 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 ## Gates
 
 CI runs jobs `static`, `unit`, `hack` and `e2e` in parallel (the two required checks must be green before
-merge; docs-only pull requests skip `e2e`, and a push to `main` skips a shard only when GitHub's records show
-that its `E2E` step passed on the same tree in the merged pull request's CI run). `static` runs `make tools`,
-`lint`, `build`, `image` and `drift`; `unit` runs `make tools` and `test-unit`; `hack` runs `make tools` and
-`test-hack`. The required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
+merge; a pull request that changes only files the cluster tests do not use, such as documentation, Go unit tests
+or `infra/aws`, skips `e2e` ([`test/README.md`](test/README.md) has the exact set), and a push to `main` skips a
+shard only when GitHub's records show that its `E2E` step passed on the same tree in the merged pull request's CI
+run, so never on the strength of a pull request that skipped it). `static` runs `make tools`, `lint`, `build`,
+`image` and `drift`; `unit` runs `make tools` and `test-unit`; `hack` runs `make tools` and `test-hack`. The
+required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
 they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
 `go.mod` and `go.sum`, and `unit` and `hack` expire its cached test results before they test. Only `main`
 saves caches, except the tool archives, which `static` saves in any run that misses them. In CI `go test`
@@ -87,7 +89,7 @@ local run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources and `install/core-schemas` for the core kinds, with no network), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, `hack/golangci-lint.sh` (custom golangci-lint with nilguard; also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources and `install/core-schemas` for the core kinds, with no network), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
 make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), run beside go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
@@ -455,7 +457,7 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 ## Versions
 
 `install/versions.env` is the only place to bump a version. Several files restate some pins (`go.mod`,
-`infra/kind/versions.tf`, `infra/aws/bedrock/versions.tf` and `infra/aws/eks/versions.tf` for `OPENTOFU_VERSION`
+`.custom-gcl.yml` for `GOLANGCI_LINT_VERSION` and `NILGUARD_VERSION`, `infra/kind/versions.tf`, `infra/aws/bedrock/versions.tf` and `infra/aws/eks/versions.tf` for `OPENTOFU_VERSION`
 and their providers (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`),
 the `kubernetes_version` default in `infra/aws/eks/variables.tf` for the minor of `KUBERNETES_VERSION`, every Dockerfile
 that builds with golang, `install/kagent-config.yaml` and `install/kagent-config-eks.yaml` for

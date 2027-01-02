@@ -8,8 +8,10 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -478,6 +480,12 @@ func TestCIWorkflowCaches(t *testing.T) {
 		}
 	})
 
+	t.Run("the golangci-lint cache key includes .custom-gcl.yml", func(t *testing.T) {
+		t.Parallel()
+		restore := findStepByName(t, wf.Jobs["static"], "Restore golangci-lint cache")
+		assert.Equal(t, "drydock-golangci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.golangci.yml', '.custom-gcl.yml', 'go.sum', 'install/versions.env') }}", restore.With["key"])
+	})
+
 	t.Run("the provider plugin directory is set where the workflow's own tofu init runs", func(t *testing.T) {
 		t.Parallel()
 		for id, job := range wf.Jobs {
@@ -532,7 +540,7 @@ func TestCIWorkflowStructure(t *testing.T) {
 	const skipGuard = "steps.changes.outputs.skip != 'true'"
 	for _, name := range []string{"Set up Go", "Restore tool archives", "Prepare the runner", "Up", "E2E"} {
 		step := findStepByName(t, e2eJob, name)
-		assert.Equal(t, skipGuard, step.If, "e2e step %q must be guarded by docs-only skip", name)
+		assert.Equal(t, skipGuard, step.If, "e2e step %q must be guarded by the skip of step changes", name)
 	}
 
 	e2eGo := findStepByName(t, e2eJob, "Set up Go")
@@ -712,7 +720,7 @@ func makePRMergeCommit(t *testing.T, dir string, mutate func(t *testing.T, dir s
 	ciGitRun(t, dir, "merge", "-q", "--no-ff", "--no-edit", "pr")
 }
 
-func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
+func TestCIWorkflowSkipClassifier(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
 	changesStep := findChangesStep(t, wf.Jobs["e2e"])
@@ -838,7 +846,7 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
 					t.Helper()
 					writeFile(t, filepath.Join(d, "docs", "ok.md"), "hi\n", 0o600)
-					writeFile(t, filepath.Join(d, "hack", "a\ndocs", "x.md"), "nope\n", 0o600)
+					writeFile(t, filepath.Join(d, "notes.md\ndocs", "run.sh"), "nope\n", 0o600)
 				}, false)
 				return dir
 			},
@@ -984,20 +992,76 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		}
 	}
 
-	// A pull request that changes one file.
+	// A pull request that changes one file. Each is on the head's own tree, so a skipped one writes own_tree=true
+	// beside skip=true: the step that records the proof does not run, and a later push finds none.
 	for _, f := range []struct{ path, wantSkip string }{
 		{"test/README.md", "true"},
 		{"charts/x/README.md", "true"},
-		{"docs2/x.md", "false"},
-		{"adocs/x.md", "false"},
-		{"x/docs/y.md", "false"},
+		{"charts/drydock/README.md", "true"},
+		// Helm reads the chart's folders, so a file in one counts whatever its name.
+		{"charts/drydock/templates/README.md", "false"},
+		{"charts/drydock/templates/security/README.md", "false"},
+		{"charts/drydock/templatesx/README.md", "false"},
+		{"charts/drydock/charts/README.md", "false"},
+		{"charts/drydock/charts/x/templates/README.md", "false"},
+		{"charts/drydock/personas/README.md", "false"},
+		{"charts/drydockx/a/README.md", "true"},
+		{"x/charts/drydock/templates/README.md", "true"},
+		{"docs2/x.yaml", "false"},
+		{"adocs/x.yaml", "false"},
+		{"x/docs/y.yaml", "false"},
 		{"README.md.sh", "false"},
-		{"xREADME.md", "false"},
-		{"charts/xREADME.md", "false"},
+		{"test/xREADME.md", "false"},
+		{"charts/drydock/xREADME.md", "false"},
 		{"charts/README.mdx", "false"},
 		{"charts/README.md/run.sh", "false"},
-		{"charts/AGENTS.md", "false"},
+		{"charts/drydock/AGENTS.md", "false"},
 		{"charts/LICENSE", "false"},
+		// Go unit tests, Markdown and the AWS modules, which no shard uses.
+		{"hack/x_test.go", "true"},
+		{"internal/orchestration/x_test.go", "true"},
+		{"charts/x_test.go", "true"},
+		{"cmd/mock-llm/x_test.go", "true"},
+		{"images/images_test.go", "true"},
+		{"latest/x_test.go", "true"},
+		{"xtestdata/a_test.go", "true"},
+		{"hack/notes.md", "true"},
+		{".claude/skills/x/SKILL.md", "true"},
+		{".agents/skills/x/SKILL.md", "true"},
+		{"infra/aws/bedrock/main.tf", "true"},
+		{"infra/aws/eks/eks.tfvars.example", "true"},
+		// What a shard reads, builds or imports, and every testdata folder: the e2e tests read charts/testdata.
+		{"test/e2e/x_test.go", "false"},
+		{"test/gatewayreview/x_test.go", "false"},
+		{"test/e2e/testdata/agents/notes.md", "false"},
+		{"charts/testdata/overlay/x.yaml", "false"},
+		{"charts/testdata/golden/mock.yaml", "false"},
+		{"internal/e2eguard/testdata/mock_pair.json", "false"},
+		{"internal/x/testdata/notes.md", "false"},
+		{"internal/x/testdata/x_test.go", "false"},
+		{"charts/drydock/notes.md", "false"},
+		{"charts/drydock/templates/notes.md", "false"},
+		{"charts/drydock/templates/x_test.go", "false"},
+		{"charts/drydock/templates/x.yaml", "false"},
+		{"images/build-agent/notes.md", "false"},
+		{"images/build-agent/x_test.go", "false"},
+		{"infra/kind/main.tf", "false"},
+		{"infra/x.tf", "false"},
+		{"internal/orchestration/x.go", "false"},
+		{"hack/orchestration-kind.sh", "false"},
+		{".github/workflows/ci.yml", "false"},
+		{"go.mod", "false"},
+		{"install/versions.env", "false"},
+		// Paths that only look like a match.
+		{"hack/x_test.go.sh", "false"},
+		{"hack/x_test.gox", "false"},
+		{"hack/x_testxgo", "false"},
+		{"hack/x.md.sh", "false"},
+		{"hack/xmd", "false"},
+		{"infra/awsx/a.tf", "false"},
+		{"infra/aws.tf", "false"},
+		{"x/infra/aws/a.tf", "false"},
+		{"xtestdata/a", "false"},
 	} {
 		tests = append(tests, struct {
 			name      string
@@ -1013,6 +1077,66 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
 					t.Helper()
 					writeFile(t, filepath.Join(d, filepath.FromSlash(f.path)), "new\n", 0o600)
+				}, false)
+				return dir
+			},
+		})
+	}
+
+	// A pull request that writes, renames or deletes several files. A rename counts as both of its paths.
+	for _, c := range []struct {
+		name, wantSkip     string
+		base, write, remov []string
+		renames            [][2]string
+	}{
+		{
+			name: "every kind no shard uses, together", wantSkip: "true",
+			write: []string{"hack/x_test.go", "hack/notes.md", "infra/aws/bedrock/main.tf", "docs/new.md"},
+		},
+		{name: "a unit test beside kind's module", wantSkip: "false", write: []string{"hack/x_test.go", "infra/kind/main.tf"}},
+		{name: "a unit test beside the code it tests", wantSkip: "false", write: []string{"internal/x/a_test.go", "internal/x/a.go"}},
+		{name: "kind's module listed before a note", wantSkip: "false", write: []string{"infra/kind/main.tf", "zz/notes.md"}},
+		{name: "an AWS module beside an e2e test", wantSkip: "false", write: []string{"infra/aws/a.tf", "test/e2e/x_test.go"}},
+		{name: "a deleted unit test", wantSkip: "true", base: []string{"hack/x_test.go"}, remov: []string{"hack/x_test.go"}},
+		{name: "a deleted e2e test", wantSkip: "false", base: []string{"test/e2e/x_test.go"}, remov: []string{"test/e2e/x_test.go"}},
+		{
+			name: "a unit test renamed", wantSkip: "true", base: []string{"hack/x_test.go"},
+			renames: [][2]string{{"hack/x_test.go", "internal/x_test.go"}},
+		},
+		{
+			name: "an e2e test renamed out of test", wantSkip: "false", base: []string{"test/e2e/x_test.go"},
+			renames: [][2]string{{"test/e2e/x_test.go", "hack/x_test.go"}},
+		},
+		{name: "a script renamed to a unit test", wantSkip: "false", renames: [][2]string{{"hack/foo.sh", "hack/foo_test.go"}}},
+	} {
+		tests = append(tests, struct {
+			name      string
+			eventName string
+			setup     func(t *testing.T) string
+			wantSkip  string
+			noOwnTree bool
+		}{
+			name: c.name, eventName: "pull_request", wantSkip: c.wantSkip,
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				for _, f := range c.base {
+					writeFile(t, filepath.Join(dir, filepath.FromSlash(f)), "base\n", 0o600)
+				}
+				ciGitRun(t, dir, "add", "-A")
+				ciGitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "base files")
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					for _, f := range c.write {
+						writeFile(t, filepath.Join(d, filepath.FromSlash(f)), "new\n", 0o600)
+					}
+					for _, f := range c.remov {
+						ciGitRun(t, d, "rm", "-q", f)
+					}
+					for _, r := range c.renames {
+						require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(d, filepath.FromSlash(r[1]))), 0o700))
+						ciGitRun(t, d, "mv", r[0], r[1])
+					}
 				}, false)
 				return dir
 			},
@@ -1061,12 +1185,177 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 			}
 			assert.Equal(t, want, string(data))
 			if tc.wantSkip == "true" {
-				assert.Contains(t, stdout.String(), "docs-only pull request; skipping kind e2e")
+				assert.Contains(t, stdout.String(), "no changed file is used by the cluster tests; skipping kind e2e")
 			} else {
 				assert.NotContains(t, stdout.String(), "skipping kind e2e")
 			}
 		})
 	}
+}
+
+// ciSkipped runs the step "Check changed files" once for each path, as if that path alone had changed, with git
+// replaced by a shell function, and returns the paths it would skip. The step also writes other outputs, so only
+// its skip lines are read, and it must write exactly one: anything else is a fault, not "not skipped".
+func ciSkipped(t *testing.T, script string, paths []string) []string {
+	t.Helper()
+	const driver = `
+git() { case "$1" in rev-parse) [ "$4" != "HEAD^3" ] ;; diff) printf '%s\0' "$file_under_test"; return "${diff_status:-0}" ;; esac; }
+for file_under_test in "$@"; do
+  : >"$GITHUB_OUTPUT"
+  (eval "$STEP") >/dev/null || exit 1
+  skips=
+  while IFS= read -r line; do
+    [[ "$line" != skip=* ]] || skips+="$line;"
+  done <"$GITHUB_OUTPUT"
+  case "$skips" in
+    'skip=true;') printf '%s\n' "$file_under_test" ;;
+    'skip=false;') ;;
+    *) echo "$file_under_test: want one skip line, true or false, got '$skips'" >&2; exit 1 ;;
+  esac
+done
+`
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", append([]string{"-e", "-c", driver, "_"}, paths...)...) //nolint:gosec // repository workflow script
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "EVENT_NAME=pull_request", "STEP=" + script,
+		"GITHUB_OUTPUT=" + filepath.Join(t.TempDir(), "github_output"), "TMPDIR=" + t.TempDir(),
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, "stderr: %s", stderr.String())
+	return strings.Fields(string(out))
+}
+
+// ciRepoLines runs a command at the repository's root and returns the lines it prints.
+func ciRepoLines(t *testing.T, env []string, name string, args ...string) []string {
+	t.Helper()
+	return strings.Split(strings.TrimSpace(ciRepoOutput(t, env, name, args...)), "\n")
+}
+
+// ciRepoOutput runs a command at the repository's root and returns what it prints.
+func ciRepoOutput(t *testing.T, env []string, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), name, args...) //nolint:gosec // fixed tools and arguments
+	cmd.Dir = repoRoot(t)
+	cmd.Env = append(os.Environ(), env...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, "%s %v: %s", name, args, stderr.String())
+	return string(out)
+}
+
+// ciGoPackage is what `go list -json` says about a package.
+type ciGoPackage struct {
+	ImportPath, Dir                                                string
+	Module                                                         *struct{ Main bool }
+	GoFiles, EmbedFiles, TestGoFiles, XTestGoFiles, InvalidGoFiles []string
+	Error                                                          *struct{ Err string }
+}
+
+// TestCIWorkflowSkipLeavesClusterInputs: no file that job e2e compiles, or reads by its directory, may be skipped.
+func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
+	t.Parallel()
+	script := findChangesStep(t, loadCIWorkflow(t).Jobs["e2e"]).Run
+
+	t.Run("the check itself can see a skipped file", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"docs/a.md", "hack/a_test.go"},
+			ciSkipped(t, script, []string{"docs/a.md", "go.mod", "hack/a_test.go"}))
+	})
+
+	t.Run("a git diff that fails after it printed a name skips nothing", func(t *testing.T) {
+		t.Parallel()
+		paths := []string{"docs/a.md", "hack/a_test.go"}
+		assert.Equal(t, paths, ciSkipped(t, "diff_status=0\n"+script, paths))
+		assert.Empty(t, ciSkipped(t, "diff_status=1\n"+script, paths))
+	})
+
+	t.Run("the Go files of the test binaries and images", func(t *testing.T) {
+		t.Parallel()
+		root, err := filepath.EvalSymlinks(repoRoot(t))
+		require.NoError(t, err)
+		// The runner's platform, so that a file built only there is listed. Job hack has only the modules of
+		// ./hack: GOPROXY=off keeps go list from downloading the others, and -e lets them be missing.
+		env := []string{"GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0", "GOFLAGS=", "GOPROXY=off"}
+		list := func(args ...string) []string {
+			args = append([]string{
+				"list", "-e", "-deps",
+				"-json=ImportPath,Dir,Module,GoFiles,EmbedFiles,TestGoFiles,XTestGoFiles,InvalidGoFiles,Error",
+			}, args...)
+			var out []string
+			for dec := json.NewDecoder(strings.NewReader(ciRepoOutput(t, env, "go", args...))); dec.More(); {
+				var p ciGoPackage
+				require.NoError(t, dec.Decode(&p))
+				// -e hides every error. Only another module's package may fail, and only for lack of its module.
+				if p.Error != nil {
+					require.False(t, strings.HasPrefix(p.ImportPath, "github.com/HMetcalfeW/drydock") ||
+						strings.HasPrefix(p.ImportPath, "."), "package %s: %s", p.ImportPath, p.Error.Err)
+					require.Contains(t, p.Error.Err, "module lookup disabled by GOPROXY=off", "package %s", p.ImportPath)
+					continue
+				}
+				// A test binary's generated main lies in the build cache.
+				if p.Module == nil || !p.Module.Main || strings.HasSuffix(p.ImportPath, ".test") {
+					continue
+				}
+				require.Empty(t, p.InvalidGoFiles, "package %s", p.ImportPath)
+				for _, name := range slices.Concat(p.GoFiles, p.EmbedFiles, p.TestGoFiles, p.XTestGoFiles) {
+					rel, err := filepath.Rel(root, filepath.Join(p.Dir, name))
+					require.NoError(t, err)
+					// -deps lists a dependency's unit tests too, which nothing compiles here.
+					if !strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "test/") {
+						out = append(out, filepath.ToSlash(rel))
+					}
+				}
+			}
+			return out
+		}
+		files := list("-test", "-tags", "e2e", "./test/e2e", "./test/gatewayreview")
+		files = append(files, list("./cmd/mock-llm", "./cmd/orchestration-filter", "./cmd/snapshot-store")...)
+		for _, dir := range []string{
+			"test/e2e", "test/gatewayreview", "cmd/mock-llm", "cmd/orchestration-filter", "cmd/snapshot-store",
+		} {
+			require.True(t, slices.ContainsFunc(files, func(f string) bool { return path.Dir(f) == dir }),
+				"go list found no file of %s", dir)
+		}
+		require.Contains(t, files, "test/e2e/suite_test.go", "the list must hold the e2e tests")
+		require.Contains(t, files, "internal/mockllm/fault.go", "the list must hold their dependencies")
+		assert.Empty(t, ciSkipped(t, script, files))
+	})
+
+	t.Run("the files of the directories the shards read", func(t *testing.T) {
+		t.Parallel()
+		// Where a shard reads by directory, so that Markdown there can be an input.
+		readByDir := regexp.MustCompile(`^(test|charts/drydock|images/[^/]+)/|(^|/)testdata/`)
+		var files []string
+		for _, f := range ciRepoLines(t, nil, "git", "ls-files", "--",
+			"test", "charts/drydock", "charts/testdata", "infra/kind", "install",
+			"hack", "profiles", "examples", "images", "Makefile", "Dockerfile", ".dockerignore", "go.mod", "go.sum") {
+			var used bool
+			switch {
+			case strings.HasPrefix(f, "charts/drydock/") && path.Dir(f) != "charts/drydock": // Helm reads these folders.
+				used = true
+			case filepath.Base(f) == "README.md": // Documentation anywhere else.
+			case strings.HasSuffix(f, ".md"):
+				used = readByDir.MatchString(f)
+			default: // The unit tests of hack and images run in other jobs.
+				used = !strings.HasSuffix(f, "_test.go") || strings.HasPrefix(f, "test/")
+			}
+			if used {
+				files = append(files, f)
+			}
+		}
+		require.Contains(t, files, "charts/testdata/overlay/orchestration.yaml")
+		assert.Empty(t, ciSkipped(t, script, files))
+	})
+
+	t.Run("no symlink gives a file a second name", func(t *testing.T) {
+		t.Parallel()
+		for _, line := range ciRepoLines(t, nil, "git", "ls-files", "--stage") {
+			assert.False(t, strings.HasPrefix(line, "120000 "),
+				"a change to a link's target would be judged by the target's name: %s", line)
+		}
+	})
 }
 
 const (
@@ -1349,7 +1638,7 @@ func TestCIWorkflowPushRepeat(t *testing.T) {
 	}
 	// E2E itself is green in every one of these records, so only the step after it can tell.
 	jobs := map[string]pushRun{
-		"marker skipped, as on another tree or a docs-only pull request": {
+		"marker skipped, as on another tree or a pull request that changes no file the shards use": {
 			edit: func(p *ciProof) { p.marker["conclusion"] = "skipped" },
 		},
 		"marker failed":                  {edit: func(p *ciProof) { p.marker["conclusion"] = "failure" }},

@@ -388,10 +388,10 @@ func (c *sizeCache) get(key string) sizeState {
 func (c *sizeCache) put(key string, state sizeState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state == nil {
+		c.state = map[string]sizeState{}
+	}
 	if c.state[key] == 0 {
-		if c.state == nil {
-			c.state = map[string]sizeState{}
-		}
 		if len(c.order) == maxCachedSizes {
 			delete(c.state, c.order[0])
 			c.order = c.order[1:]
