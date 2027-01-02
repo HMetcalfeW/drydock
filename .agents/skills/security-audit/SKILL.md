@@ -83,9 +83,11 @@ that is still open or that the person wants proved. It is a build agent that run
 person turns it on. The finding and the files it reads go to its model's provider, and its sandbox can reach
 `github.com` by default: for an unreported finding, have the person set the [shorter origin
 list](../../../docs/security-audit.md#leave-it-fewer-origins) first. It is another billed run, so the approval
-check in section 1, step 3, applies again. It takes a public repository only. Pass `security-test` as `agent`.
-Its verdict is its own report: read the test before you run it. `not_reproduced` does not refute by itself. The
-patch can hold a working proof, so keep it as confidential as the finding.
+check in section 1, step 3, applies again. It takes a public repository only. It needs a selection that names
+`anthropic` or `bedrock`: under `openrouter` alone the mock answers, and it cannot be rebound to an OpenRouter
+model. Pass `security-test` as `agent`. Its verdict is its own report: read the test before you run it.
+`not_reproduced` does not refute by itself. The patch can hold a working proof, so keep it as confidential as
+the finding.
 
 ## 3. Before any upstream report
 
