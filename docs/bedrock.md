@@ -111,9 +111,11 @@ agents:
 ```
 
 You can set a level on `claude-sonnet-5-5` and `claude-haiku-5-5` too, whether your ID for it is a model ID, a
-system inference-profile ID or an ARN. The shipped agents set none on either. The gateway looks the whole ID up in
-its catalog, which holds no ARN and not every geography. For an ID the catalog lacks, it sends a level as a token
-budget, which AWS says these models and every Claude model since Opus 4.7 refuse with a 400
+system inference-profile ID or an ARN. The shipped agents set none on either. The gateway looks your ID up in its
+catalog, first whole and then by the part after its last dot, such as `claude-opus-5-6` in
+`us.anthropic.claude-opus-5-6`. It finds neither for the ARN of an application inference profile, or for an ID with
+a suffix that the catalog lacks. For such an ID it sends a level as a token budget, which AWS says these models and
+every Claude model since Opus 4.7 refuse with a 400
 ([thinking configuration by model](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html)).
 So the chart adds your ID to the catalog as a model with adaptive thinking in two cases:
 
@@ -125,9 +127,10 @@ So the chart adds your ID to the catalog as a model with adaptive thinking in tw
   one such ARN both get the tags of the name that sorts last (Opus and Sonnet on one ARN both get Sonnet's).
 
 A model of your own name behind any other ARN is not added. Nor is an ARN under one of those three names that
-names a Claude model outside the three. Set no level on either unless its model takes a budget. Claude Opus 5.5,
-for one, does not: give it by its model ID or system inference-profile ID, which the gateway's catalog has for
-most geographies, and not by an ARN.
+names a Claude model outside the three. The gateway still finds an ARN that ends in a model name its catalog has, as
+the ARN of a system inference profile for Claude Opus 5.5 does. On one it does not find, set no level unless the
+model takes a budget. Claude Opus 5.5, for one, does not, so under a name of your own do not give it by the ARN of an
+application inference profile.
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
@@ -148,7 +151,7 @@ which prints nothing when no level is set. For an agent with a level, read `clau
 
 The gateway's catalog also decides what happens to a Messages client's `thinking: {"type": "disabled"}`. The gateway
 drops it for Claude Opus 5.6, which always thinks, sends `between_tools` instead for Claude Sonnet 5.5, and passes it on
-for Claude Haiku 5.5 and for an ID the catalog does not know.
+for Claude Haiku 5.5 and for an ID that it does not find.
 
 ## Prerequisites
 

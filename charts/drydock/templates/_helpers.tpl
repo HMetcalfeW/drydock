@@ -66,13 +66,14 @@ them, and $untagged, on a bump (AGENTS.md, "Versions"). $untagged lists the name
 id: drop one once it has it. It is empty while the catalog has them all, and then only a bedrock model can need
 an entry.
 
-An entry is keyed by the id the gateway sends upstream: the name itself for anthropic, the provider's
-modelIds value for bedrock. The gateway looks that id up whole, and the catalog holds no ARN and not every
-geography. So a bedrock model gets an entry when its id contains a name in $shipped, under any key (a
-variant), with that name's tags. An ARN that names no Claude model, such as an application inference profile's,
-gets one when its key is in $shipped, with the key's tags. An entry the catalog has already changes nothing. An
-id that names another Claude model gets none, because an older one needs the budget; the exception is a key in
-$untagged, whose id always gets one. No other provider type turns a request into Messages thinking.
+An entry is keyed by the id the gateway sends upstream: the name itself for anthropic, the provider's modelIds
+value for bedrock. The gateway looks that id up whole and then by the part after its last dot. Neither finds an
+application inference profile's ARN, or an id with a suffix the catalog lacks. So a bedrock model gets an entry
+when its id contains a name in $shipped, under any key (a variant), with that name's tags. An ARN that names no
+Claude model, such as an application inference profile's, gets one when its key is in $shipped, with the key's
+tags. An entry the catalog has already changes nothing. An id that names another Claude model gets none, because
+an older one needs the budget; the exception is a key in $untagged, whose id always gets one. No other provider
+type turns a request into Messages thinking.
 */}}
 {{- define "drydock.modelCatalog" -}}
 {{- $untagged := list -}}

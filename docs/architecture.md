@@ -131,11 +131,12 @@ its own. Their names are deployment data, not part of the three Claude IDs.
 
 **The model catalog overlay.** agentgateway turns `reasoning_effort` into adaptive thinking only for an
 upstream model ID that its model catalog tags `adaptive_thinking`. For any other ID it sends
-`thinking: enabled` with a token budget, which Claude Opus 5.6 refuses with a 400. The pinned agentgateway's
-catalog has all three names, so the `anthropic` backend needs nothing added. It looks an ID up whole and holds
-no ARN and not every geography's ID of a Bedrock model. So for a `bedrock` provider the chart renders the
-ConfigMap `inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which
-lays it over the built-in catalog. The entry is under your `modelIds` value, the ID the gateway sends upstream
+`thinking: enabled` with a token budget, which Claude Opus 5.6 refuses with a 400. The pinned agentgateway's catalog
+has all three names, so the `anthropic` backend needs nothing added. The gateway looks an ID up whole and
+then by the part after its last dot. Neither finds the ARN of an application inference profile, or an ID
+with a suffix that the catalog lacks. So for a `bedrock` provider the chart renders the ConfigMap
+`inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which lays it
+over the built-in catalog. The entry is under your `modelIds` value, the ID the gateway sends upstream
 ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When the rules add no ID, as when the mock or
 Anthropic serves every name, the chart renders neither.
 The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). `$untagged` there is for a name

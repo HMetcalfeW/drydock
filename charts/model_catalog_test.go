@@ -9,10 +9,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestModelCatalog pins when the catalog overlay renders and under which upstream id. The pinned gateway's
-// catalog lacks many bedrock ids (every ARN, and some geographies), and without an entry a reasoning effort
-// would reach the model as a token budget, which it refuses. It has the three names that the anthropic provider
-// sends, so those get no entry. TestInvariants checks the same for every render case.
+// TestModelCatalog pins when the catalog overlay renders and under which upstream id. The pinned gateway does
+// not find some bedrock ids in its catalog (the ARN of an application inference profile, and an id with a
+// suffix the catalog lacks), and without an entry a reasoning effort would reach the model as a token budget,
+// which it refuses. The catalog has the three names that the anthropic provider sends, so those get no entry.
+// TestInvariants checks the same for every render case.
 func TestModelCatalog(t *testing.T) {
 	t.Parallel()
 	const opus = "claude-opus-5-6"
@@ -87,8 +88,8 @@ func TestModelCatalog(t *testing.T) {
 		assert.JSONEq(t, string(want), text)
 	})
 
-	// The gateway looks an ID up whole. Its catalog holds no ARN and not every geography, so on bedrock Sonnet
-	// and Haiku can need an entry too.
+	// The gateway looks an ID up whole and then by the part after its last dot. Neither finds the ARN of an
+	// application inference profile, so on bedrock Sonnet and Haiku can need an entry too.
 	const (
 		application = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/"
 		system      = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
