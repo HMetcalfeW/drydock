@@ -106,7 +106,7 @@ the next green nightly comments on it and closes it. The nightly also scans the 
 `install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
 into the same issue. The same job then runs `make scan-built` (`hack/image-scan.sh --built`), which builds the
 snapshot store image as `main` has it, for both platforms, and fails by the same rules, with the acceptances of
-`snapshot-store`: the published scan tells what people run now, this one whether a release would fix it. Then it
+`snapshot-store`: the published scan covers the released images on that list, this one tells whether a release would fix it. Then it
 runs `make scan-platform` (`hack/image-scan.sh --platform`). Each of the two runs also when a scan before it
 failed. `make scan-platform` covers the upstream images of the platform: the image lines of
 `install/oci-digests.txt`, the agentgateway, metrics-server, registry and PostgreSQL pins of

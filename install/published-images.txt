@@ -1,7 +1,16 @@
 # The released images that the nightly scans for known vulnerabilities (hack/image-scan.sh --published).
 # After each release, a pull request adds the three lines that the release workflow prints, each
 # ghcr.io/hmetcalfew/drydock/<image>@sha256:<digest>. An image stays listed while people may still run it.
+# The exception is an image with a Critical or High finding that a newer release fixes: it comes off, and whoever
+# runs it must move to the newer one. "Taken off" below names it, its findings and the image to move to.
 # Blank lines and lines that start with # are skipped; any other line is refused.
+ghcr.io/hmetcalfew/drydock/mock-llm@sha256:2d332f3805d4ed75e0faa802a2829dd1a92f812b9f7977cd5c673e924586ad3b
+ghcr.io/hmetcalfew/drydock/orchestration-filter@sha256:636f676aaba9585c71f97546816042d3a09e0f7e716ee920e4236513ffe06b60
+ghcr.io/hmetcalfew/drydock/snapshot-store@sha256:bf075480cd6ff72bc41cab86e50061e98696ddb0adc41c1e318eee1577df94c8
 ghcr.io/hmetcalfew/drydock/mock-llm@sha256:450e252e7332c075e9be897753684a40265ce3930389137dc7bd3e336ca60926
 ghcr.io/hmetcalfew/drydock/orchestration-filter@sha256:07ab6eb9494cfc452d756b89705a180ad65b9e0228ba1db347819a3253987698
-ghcr.io/hmetcalfew/drydock/snapshot-store@sha256:0277edddb2af7a3f1d5c2efda59b507915c7abc191f84295955605ca46ec47bb
+
+# Taken off:
+# snapshot-store@sha256:0277edddb2af7a3f1d5c2efda59b507915c7abc191f84295955605ca46ec47bb
+#   CVE-2026-120664 (OpenSSL) and CVE-2026-157324 (BusyBox), both High. Move to
+#   snapshot-store@sha256:bf075480cd6ff72bc41cab86e50061e98696ddb0adc41c1e318eee1577df94c8
