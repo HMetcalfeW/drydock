@@ -487,13 +487,17 @@ func TestCheckLatestPinsSetupErrorWithoutATemporaryDirectory(t *testing.T) {
 	assert.Empty(t, f.callsTo(t, "git"))
 }
 
-// The script removes $SCRATCH when it exits. Until it has made its own directory, that must not be the one a
-// variable of the caller names.
-func TestCheckLatestPinsKeepsTheCallersScratchDirectory(t *testing.T) {
+// The script removes $SCRATCH when it exits: the directory it made itself, never the one a variable of the caller
+// names.
+func TestCheckLatestPinsRemovesOnlyItsOwnScratchDirectory(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, versions, timeout, want string }{
-		{"a bad timeout", "", "abc", "DRYDOCK_PIN_FETCH_TIMEOUT must be a whole number"},
-		{"a line lib.sh refuses", "not a pin\n", "60", "refusing to read it"},
+	for _, tc := range []struct {
+		name, versions, timeout, want string
+		code                          int
+	}{
+		{"a bad timeout", "", "abc", "DRYDOCK_PIN_FETCH_TIMEOUT must be a whole number", 3},
+		{"a line lib.sh refuses", "not a pin\n", "60", "refusing to read it", 3},
+		{"a full run", "", "60", "KAGENT_VERSION 1.1.0 is the latest stable release", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -504,11 +508,15 @@ func TestCheckLatestPinsKeepsTheCallersScratchDirectory(t *testing.T) {
 			kept := filepath.Join(t.TempDir(), "scratch", "work.txt")
 			require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o700))
 			writeFile(t, kept, "the caller's work", 0o600)
+			tmp := t.TempDir()
 			res := f.run(t, "check-latest-pins.sh", nil,
-				"SCRATCH="+filepath.Dir(kept), "DRYDOCK_PIN_FETCH_TIMEOUT="+tc.timeout)
-			assert.Equal(t, 3, res.code, res.stderr)
+				"SCRATCH="+filepath.Dir(kept), "TMPDIR="+tmp, "DRYDOCK_PIN_FETCH_TIMEOUT="+tc.timeout)
+			assert.Equal(t, tc.code, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.want)
 			assert.FileExists(t, kept)
+			left, err := os.ReadDir(tmp)
+			require.NoError(t, err)
+			assert.Empty(t, left, "the script's own directory is gone")
 		})
 	}
 }
