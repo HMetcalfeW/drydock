@@ -519,10 +519,13 @@ expired.
 |---|---|---|---|
 | before the fix | the shorter list above | `could_not_test` | right: a module did not download, so the test did not build. The test itself was sound: it fails before the fix and passes after it |
 | after the fix | the shorter list and `https://github.com` | `not_reproduced` | right: the agent ran the repository's own test for this case and wrote none |
-| before the fix | the shorter list and `https://github.com` | `reproduced` | right: the test fails before the fix and passes after it. The patch came back whole |
+| before the fix | the shorter list and `https://github.com` | `reproduced` | right: the test fails before the fix. It passes after it, once one helper is renamed, because the fix added a helper of the same name. The patch came back whole |
 
 In the first run the agent passed the output of `drydock-patch` through `tail`, so the record held no whole patch,
-although the reply said that it did. The prompt now forbids that, and the other two runs used the new prompt.
+although the reply said that it did. The prompt now says to run `drydock-patch` by itself. The other two runs used
+the new prompt, but only the third wrote a test and so returned a patch. It ran `drydock-patch` last in a line of
+commands, not by itself, and did not shorten its output. So one run suggests that the new prompt helps.
+
 Three runs on one simple finding do not show how often a verdict is right, and none of them held planted
 instructions.
 

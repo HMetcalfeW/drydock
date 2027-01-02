@@ -441,7 +441,8 @@ Without a cluster, `charts/build_test.go` checks what the chart renders and refu
 
 Not verified:
 
-- The `bedrock` profile with a build agent. The `anthropic` profile has served only the three runs above.
+- The `bedrock` profile with a build agent, and `anthropic` alone. The three runs above used Anthropic's API with the
+  profiles `anthropic,openrouter`.
 - The steps and commands on this page, run as written. `drydock-patch-fetch` has its own tests
   (`cmd/drydock-patch-fetch` and `internal/patch`), against a stand-in for the gateway.
 - A second message in a session that builds on the files of the first.
