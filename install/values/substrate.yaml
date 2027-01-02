@@ -22,3 +22,10 @@ rustfs:
   resources:
     requests:
       cpu: 10m
+# The RustFS and AWS CLI images that the Substrate chart 1.1.0 defaults to have Critical findings, and no newer
+# chart is released, so later releases of both are set here: RUSTFS_IMAGE and AWSCLI_IMAGE of
+# install/versions.env, which hack/check-versions.sh compares. Drop them, their pins and that comparison once the
+# pinned chart's own defaults are at least as new and have no Critical finding.
+images:
+  rustfs: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+  awsCli: amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315

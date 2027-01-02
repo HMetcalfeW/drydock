@@ -220,6 +220,17 @@ func TestImageScan(t *testing.T) {
 			answers: clean, not: []string{"matches no"}, scans: 2,
 		},
 
+		// entries of platform images, which are named by a repository
+		{
+			name:     "an entry of a platform image accepts nothing of drydock's and is not reported by a single scan",
+			accepted: scanAccepted(scanAcceptance(high.id, "ghcr.io/hmetcalfew/drydock/snapshot-store", scanDay(30))),
+			answers:  found(high), code: 1, stderr: []string{highLine}, not: []string{"matches no"}, scans: 2,
+		},
+		{
+			name: "the published run does not report an entry of a platform image", args: []string{"--published"}, published: ref + "\n",
+			accepted: scanAccepted(scanAcceptance(high.id, "docker.io/library/postgres", scanDay(30))), answers: clean, not: []string{"matches no"}, scans: 2,
+		},
+
 		// expiry
 		{
 			name: "an expired acceptance fails", accepted: scanAccepted(scanAcceptance(high.id, "snapshot-store", scanDay(-1))), answers: found(high), code: 1,
@@ -289,6 +300,11 @@ func TestImageScan(t *testing.T) {
 		{"an id of another kind", scanAccepted(with("id", "CVE-2026-1")), "CVE-2026-1 for snapshot-store: the id is not a CVE, GO or GHSA id"},
 		{"an id with a newline", scanAccepted(with("id", "CVE-2026-0001\n")), "CVE-2026-0001? for snapshot-store: the id is not"},
 		{"an image that is no name", scanAccepted(with("image", "Snapshot Store")), "for Snapshot Store: the image is not an image name"},
+		{"a platform image with no registry", scanAccepted(with("image", "library/postgres")), "for library/postgres: the image is not an image name"},
+		{"a platform image with a tag", scanAccepted(with("image", "docker.io/library/postgres:18")), "without tag or digest"},
+		{"a platform image with a digest", scanAccepted(with("image", "docker.io/library/postgres"+digest)), "without tag or digest"},
+		{"a platform image with an upper case path", scanAccepted(with("image", "docker.io/library/Postgres")), "the image is not an image name"},
+		{"a platform image with a newline", scanAccepted(with("image", "docker.io/library/postgres\n")), "the image is not an image name"},
 		{"a reason of 9 characters", scanAccepted(with("reason", "too short")), "the reason is not 10 to 200 characters"},
 		{"a reason of 201 characters", scanAccepted(with("reason", strings.Repeat("r", 201))), "the reason is not 10 to 200 characters"},
 		{"an expiry that is a word", scanAccepted(with("expires", "soon")), "expires is not a date"},

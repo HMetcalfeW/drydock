@@ -2,12 +2,12 @@
 # Scans a container image for known vulnerabilities with Grype, for linux/amd64 and linux/arm64. For drydock's own
 # images it fails on a Critical or High finding, with a fix or without one, unless
 # install/accepted-vulnerabilities.json accepts it for that image by name. For the upstream images of the platform
-# it only reports.
+# it fails on a Critical finding by the same rule and only counts the High ones.
 #
 # Usage: hack/image-scan.sh IMAGE REF    scan REF; the acceptances that count are those of IMAGE
 #        hack/image-scan.sh --published  scan every image of install/published-images.txt
 #        hack/image-scan.sh --built      build the snapshot store as this checkout has it and scan that
-#        hack/image-scan.sh --platform   report on every upstream image that the platform runs (renders four charts)
+#        hack/image-scan.sh --platform   scan every upstream image that the platform runs (renders four charts)
 #
 # --built needs Docker: it runs hack/check-snapshot-image.sh, then builds the store's image for both platforms from
 # tracked files, saves each to a file in the scratch directory for Grype and removes the tags it made. Grype reads
@@ -35,17 +35,21 @@
 # its tag. An image of another registry named only by tag under another key is not recognised. The images that only
 # build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are not among them.
 # --platform prints a table with one line per image and platform that counts the Critical and High findings, and
-# appends the same table to the file GITHUB_STEP_SUMMARY names when that is set. A finding fails nothing, and the
-# accepted file is not read.
+# appends the same table to the file GITHUB_STEP_SUMMARY names when that is set. Once every image is scanned, it
+# names on stderr each Critical finding that is not accepted for its image, and fails for it. A High finding fails
+# nothing.
 #
 # An accepted entry has exactly the keys id, image, expires (a date at most 90 days ahead; it holds through that
-# day, UTC) and reason (10 to 200 characters). An expired entry fails every scan of drydock's own images.
+# day, UTC) and reason (10 to 200 characters). image is the name of an image of drydock's (such as mock-llm) or,
+# for a platform image, its repository with the registry and without a tag or a digest (such as
+# docker.io/library/postgres, as the table prints it). Only the second holds a /, so neither is read as the other,
+# and a run says which entries of its own kind match no finding. An expired entry fails every scan, of either kind.
 #
-# Exit status: 0 passed (with --platform, every scan completed, whatever it found); 1 a scan that did not
-# complete, too little room or an unverified tool, with --built a failed image check, a failed build or a source
-# file that git does not track, with --platform a chart that could not be rendered or a GITHUB_STEP_SUMMARY that
-# cannot be written, and without --platform an unaccepted finding, an expired acceptance or a published list with
-# no image; 2 a usage error, or a reference, a name or a file that breaks the rules above
+# Exit status: 0 passed; 1 a scan that did not complete, too little room or an unverified tool, an unaccepted
+# finding (with --platform a Critical one), an expired acceptance or a published list with no image, with --built a
+# failed image check, a failed build or a source file that git does not track, and with --platform a chart that
+# could not be rendered or a GITHUB_STEP_SUMMARY that cannot be written; 2 a usage error, or a reference, a name or
+# a file that breaks the rules above
 # (with --platform, a list that is malformed or has no image, a missing values file or record of a chart, a chart
 # line that breaks the rules above, a chart that renders no image, or a kagent or substrate chart that pins none by
 # digest).
@@ -295,32 +299,6 @@ row() {
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$1" >>"$GITHUB_STEP_SUMMARY"
 }
 
-if [ "$mode" = platform ]; then
-  use_grype
-  row '| Platform image | Platform | Critical | High |'
-  row '|---|---|---|---|'
-  incomplete=0
-  for ref in "${refs[@]}"; do
-    for platform in linux/amd64 linux/arm64; do
-      if ! lines="$(findings "registry:$ref" "$platform" false '[]')"; then
-        log "error: the scan of $ref ($platform) did not complete"
-        row "| $ref | $platform | not scanned | not scanned |"
-        incomplete=1
-        continue
-      fi
-      critical=0 high=0
-      while read -r _ _ severity _; do
-        case "$severity" in
-          Critical) critical=$((critical + 1)) ;;
-          High) high=$((high + 1)) ;;
-        esac
-      done <<<"$lines"
-      row "| $ref | $platform | $critical | $high |"
-    done
-  done
-  exit "$incomplete"
-fi
-
 # The accepted file is checked whole before anything is scanned, and with nothing to scan too. Each line of the
 # answer is an exit status and a problem.
 [ -f "$ROOT/$ACCEPTED" ] || refuse "$ACCEPTED is missing"
@@ -343,8 +321,9 @@ problems="$("$jq" -r -s '
           elif ($e.id | type) != "string"
             or ($e.id | test("\\A(CVE-[0-9]{4}-[0-9]{4,}|GO-[0-9]{4}-[0-9]{4,}|GHSA(-[a-z0-9]{4}){3})\\z") | not)
           then "2 \($who): the id is not a CVE, GO or GHSA id"
-          elif ($e.image | type) != "string" or ($e.image | test("\\A[a-z][a-z0-9-]{1,40}\\z") | not)
-          then "2 \($who): the image is not an image name"
+          elif ($e.image | type) != "string"
+            or ($e.image | test("\\A([a-z][a-z0-9-]{1,40}|[a-z0-9-]+([.][a-z0-9-]+)+(/[a-z0-9][a-z0-9._-]*)+)\\z") | not)
+          then "2 \($who): the image is not an image name, or the repository of a platform image without tag or digest"
           elif ($e.reason | type) != "string" or ($e.reason | length < 10 or length > 200)
           then "2 \($who): the reason is not 10 to 200 characters"
           elif ($e.expires | isdate | not)
@@ -369,6 +348,70 @@ while IFS= read -r line; do
 done <<<"$problems"
 [ "$status" = 0 ] || exit "$status"
 
+# accepted_ids IMAGE: the JSON list of the ids that the accepted file holds for IMAGE.
+accepted_ids() {
+  # shellcheck disable=SC2016 # a jq program
+  "$jq" -c --arg image "$1" '[.accepted[] | select(.image == $image) | .id]' "$ROOT/$ACCEPTED"
+}
+
+# note_unmatched IMAGE PLATFORM: a note for each entry of IMAGE (empty: of every image) that is a platform image
+# (PLATFORM yes) or one of drydock's (no) and whose id is not in the matched file for that image.
+note_unmatched() {
+  local entries id image
+  # shellcheck disable=SC2016 # a jq program
+  entries="$("$jq" -r --arg image "$1" --arg platform "$2" '.accepted[]
+    | select(($image == "" or .image == $image) and (.image | contains("/")) == ($platform == "yes"))
+    | "\(.id) \(.image)"' "$ROOT/$ACCEPTED")"
+  while IFS=' ' read -r id image; do
+    [ -n "$id" ] || continue
+    grep -qxF -- "$id $image" "$SCRATCH_HOME/matched" ||
+      log "note: $ACCEPTED: $id for $image matches no Critical or High finding"
+  done <<<"$entries"
+}
+
+if [ "$mode" = platform ]; then
+  use_grype
+  : >"$SCRATCH_HOME/matched"
+  row '| Platform image | Platform | Critical | High |'
+  row '|---|---|---|---|'
+  incomplete=0
+  unaccepted=""
+  for ref in "${refs[@]}"; do
+    image="${ref%@*}"
+    ids="$(accepted_ids "$image")"
+    for platform in linux/amd64 linux/arm64; do
+      if ! lines="$(findings "registry:$ref" "$platform" false "$ids")"; then
+        log "error: the scan of $ref ($platform) did not complete"
+        row "| $ref | $platform | not scanned | not scanned |"
+        incomplete=1
+        continue
+      fi
+      critical=0 high=0
+      while read -r tag id severity rest; do
+        [ "$tag" != accepted ] || printf '%s %s\n' "$id" "$image" >>"$SCRATCH_HOME/matched"
+        case "$severity" in
+          Critical)
+            critical=$((critical + 1))
+            [ "$tag" != found ] ||
+              unaccepted="$unaccepted$ref ($platform): unaccepted Critical finding: $id $rest"$'\n'
+            ;;
+          High) high=$((high + 1)) ;;
+        esac
+      done <<<"$lines"
+      row "| $ref | $platform | $critical | $high |"
+    done
+  done
+  while IFS= read -r line; do
+    [ -z "$line" ] || log "error: $line"
+  done <<<"$unaccepted"
+  # Only a run whose scans all completed can tell that an entry matched nothing.
+  if [ "$incomplete" = 0 ]; then
+    note_unmatched "" yes
+  fi
+  [ "$incomplete" = 0 ] && [ -z "$unaccepted" ] || exit 1
+  exit 0
+fi
+
 [ "${#refs[@]}" -gt 0 ] || die "$PUBLISHED lists no image"
 
 use_grype
@@ -382,8 +425,7 @@ incomplete=0
 # never called in a condition, so set -e stays on inside it.
 scan() {
   local image="$1" ref="$2" platform from ids lines tag text found n insecure=false complete=1 clean=1
-  # shellcheck disable=SC2016 # a jq program
-  ids="$("$jq" -c --arg image "$image" '[.accepted[] | select(.image == $image) | .id]' "$ROOT/$ACCEPTED")"
+  ids="$(accepted_ids "$image")"
   case "$ref" in localhost:5000/*) insecure=true ;; esac
   : >"$SCRATCH_HOME/below"
   : >"$SCRATCH_HOME/accepted"
@@ -434,12 +476,6 @@ done
 if [ "$incomplete" = 0 ] && [ "$mode" != built ]; then
   only=""
   [ "$mode" = published ] || only="${images[0]}"
-  # shellcheck disable=SC2016 # a jq program
-  entries="$("$jq" -r --arg image "$only" '.accepted[] | select($image == "" or .image == $image) | "\(.id) \(.image)"' "$ROOT/$ACCEPTED")"
-  while IFS=' ' read -r id image; do
-    [ -n "$id" ] || continue
-    grep -qxF -- "$id $image" "$SCRATCH_HOME/matched" ||
-      log "note: $ACCEPTED: $id for $image matches no Critical or High finding"
-  done <<<"$entries"
+  note_unmatched "$only" no
 fi
 [ "$failed" = 0 ] || exit 1

@@ -16,6 +16,9 @@ atenetRouter:
     resources:
       requests:
         cpu: 25m
+images:
+  awsCli: amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315
+  rustfs: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
 rustfs:
   resources:
     requests:

@@ -121,9 +121,12 @@ The pinned `helm` renders each chart by its digest of `install/oci-digests.txt` 
 at its tag; an empty `workerImage` or `guestImage` is skipped. Any other line without a digest that holds
 `ghcr.io/kagent-dev/` must be `key: reference`, quoted or not, whatever the key, with a reference of that record at
 its tag. An image of another registry named only by tag under another key is not recognised. The images that only
-build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are left out. It only
-reports: the job summary gets the counts of Critical and High findings for each image and platform and no finding
-fails the run. It fails when a scan
+build or create something (the kind node, BuildKit, the SBOM scanner, the Go builder) are left out. The job
+summary gets the counts of Critical and High findings for each image and platform. A Critical finding that
+`install/accepted-vulnerabilities.json` does not accept for that image fails it, after every image is scanned, and
+the log names each one; a High finding fails nothing. The `image` of such an entry is the repository with the
+registry and without a tag or digest, such as `docker.io/library/postgres`; the other rules are those of drydock's
+images, and an expired entry fails every scan, of drydock's images and of the platform's. It also fails when a scan
 did not complete, when the summary cannot be written, when the list is malformed or has no image, when a chart
 lacks its values file or its line in the record or cannot be rendered, when a line of a chart breaks the rules
 above, when a chart renders no image, or when `kagent` or `substrate` pins none by digest. After
@@ -461,7 +464,8 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 and their providers (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`),
 the `kubernetes_version` default in `infra/aws/eks/variables.tf` for the minor of `KUBERNETES_VERSION`, every Dockerfile
 that builds with golang, `install/kagent-config.yaml` and `install/kagent-config-eks.yaml` for
-`install.substrate.version` and `POSTGRES_IMAGE`, and
+`install.substrate.version` and `POSTGRES_IMAGE`, `install/values/substrate.yaml` for `RUSTFS_IMAGE` and
+`AWSCLI_IMAGE`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
 they disagree. It also
@@ -473,10 +477,23 @@ the same minor as `KUBERNETES_VERSION` or is lower, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters.
 
-The nightly watches ten of these pins (see "Gates"). `KUBERNETES_PATCHED_VERSION`, the patch release below which
-`make cluster-check` reports a cluster off kind, and `POSTGRES_IMAGE` are not among them: bump them by hand.
-`POSTGRES_IMAGE` takes a new tag and that tag's multi-arch index digest together, and is restated in
-`install/kagent-config.yaml` and `install/kagent-config-eks.yaml`, which `hack/check-versions.sh` compares.
+The nightly watches ten of these pins (see "Gates"). `KUBERNETES_PATCHED_VERSION` (the patch release below which
+`make cluster-check` reports a cluster off kind), `POSTGRES_IMAGE`, `RUSTFS_IMAGE`, `AWSCLI_IMAGE` and
+`REGISTRY_IMAGE` are not among them: bump them by hand (`make scan-platform` tells when one of the four images has a
+Critical finding). Each of the four takes a new tag and that tag's multi-arch index digest together.
+`POSTGRES_IMAGE` is restated in `install/kagent-config.yaml` and `install/kagent-config-eks.yaml`, which
+`hack/check-versions.sh` compares. `RUSTFS_IMAGE` and `AWSCLI_IMAGE` replace the Substrate chart's own defaults
+as `images.rustfs` and `images.awsCli` of `install/values/substrate.yaml`, which the same script compares; after a
+change run `hack/drift.sh --update`. Remove both pins, the two values and the comparison once the pinned chart's
+defaults are at least as new and have no Critical finding, so check them on a Substrate bump. `REGISTRY_IMAGE` is
+restated nowhere. A `drydock-registry` container that already exists keeps the image it was made from until
+`make down`, or `docker rm -f drydock-registry` and the next `make subscription-image` or `make build-image`.
+
+Substrate's chart 1.1.0 names its one-time Job `rustfs-bucket-init`, and a Job's template cannot be changed, so
+`replace_bucket_init_job` of `hack/install-kagent.sh` deletes the cluster's Job before `kagent install` when its
+image is not the rendered chart's. On a Substrate bump, check whether the chart names the Job by a hash of its spec.
+When it does, remove that function and `hack/install_kagent_job_test.go`, with the Job cases of the kubectl stub in
+`installKagentFixture`.
 
 To bump:
 

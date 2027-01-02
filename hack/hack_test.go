@@ -298,7 +298,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
 	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
 	writeFile(t, lib, patched, 0o700)
-	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "kagent-config-eks.yaml", "oci-digests.txt"} {
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "kagent-config-eks.yaml", "oci-digests.txt", "values/substrate.yaml"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
@@ -1262,6 +1262,11 @@ func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
   "apply --server-side -f -")
     cat > "$REC/base-apply.yaml"
     [ -z "${KUBECTL_APPLY_FAIL-}" ] || { echo "apply failed" >&2; exit 1; } ;;
+  *"get job rustfs-bucket-init"*)
+    printf '%s' "${STUB_JOB_IMAGE-}"
+    exit "${STUB_JOB_GET_RC:-0}" ;;
+  *"delete job rustfs-bucket-init"*)
+    [ -z "${STUB_JOB_DELETE_FAIL-}" ] || { echo "delete failed" >&2; exit 1; } ;;
 esac
 exit 0`)
 
@@ -1735,6 +1740,106 @@ func TestCheckVersionsPostgresImage(t *testing.T) {
 			assert.Contains(t, res.stderr, "is not <name>:<tag>@sha256:<64 lowercase hex>")
 		})
 	}
+}
+
+// RUSTFS_IMAGE and AWSCLI_IMAGE have a tag and a digest, and the Substrate chart's values restate each one.
+func TestCheckVersionsSubstrateImages(t *testing.T) {
+	t.Parallel()
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	rustfs, awscli := pins["RUSTFS_IMAGE"], pins["AWSCLI_IMAGE"]
+	require.NotEmpty(t, rustfs)
+	require.NotEmpty(t, awscli)
+	const rel = "install/values/substrate.yaml"
+	values := func(rustfs, awscli string) string {
+		return "rustfs:\n  resources:\n    requests:\n      cpu: 10m\nimages:\n  # a comment\n  rustfs: " + rustfs + "\n  awsCli: " + awscli + "\n"
+	}
+	other := "rustfs/rustfs:1.0.3@sha256:" + strings.Repeat("a", 64)
+	differs := func(key, got, name, want string) string {
+		return rel + " has images." + key + " '" + got + "', versions.env " + name + " is '" + want + "'"
+	}
+	const form = "is not <name>:<tag>@sha256:<64 lowercase hex>"
+	tests := []struct {
+		name     string
+		values   string // the values file; empty leaves the committed one
+		override string // appended to versions.env, so it wins
+		want     []string
+	}{
+		{name: "the committed files agree"},
+		{name: "quoted", values: values(`"`+rustfs+`"`, `"`+awscli+`"`)},
+		{name: "another RustFS image in the values", values: values(other, awscli), want: []string{differs("rustfs", other, "RUSTFS_IMAGE", rustfs)}},
+		{name: "another AWS CLI image in the values", values: values(rustfs, other), want: []string{differs("awsCli", other, "AWSCLI_IMAGE", awscli)}},
+		{name: "RustFS bumped in versions.env alone", override: "RUSTFS_IMAGE=" + other + "\n", want: []string{differs("rustfs", rustfs, "RUSTFS_IMAGE", other)}},
+		{name: "AWS CLI bumped in versions.env alone", override: "AWSCLI_IMAGE=" + other + "\n", want: []string{differs("awsCli", awscli, "AWSCLI_IMAGE", other)}},
+		{
+			name: "no images block", values: "rustfs:\n  resources: {}\n",
+			want: []string{differs("rustfs", "<none>", "RUSTFS_IMAGE", rustfs), differs("awsCli", "<none>", "AWSCLI_IMAGE", awscli)},
+		},
+		{
+			name: "the keys outside the images block", values: "images:\n  other: x\nrustfs:\n  rustfs: " + rustfs + "\n  awsCli: " + awscli + "\n",
+			want: []string{differs("rustfs", "<none>", "RUSTFS_IMAGE", rustfs), differs("awsCli", "<none>", "AWSCLI_IMAGE", awscli)},
+		},
+		{
+			name: "a second key that disagrees", values: values(rustfs, awscli) + "  rustfs: " + other + "\n",
+			want: []string{differs("rustfs", rustfs+"\n"+other, "RUSTFS_IMAGE", rustfs)},
+		},
+		{
+			name: "a pin by tag alone", values: values("rustfs/rustfs:1.1.0", awscli), override: "RUSTFS_IMAGE=rustfs/rustfs:1.1.0\n",
+			want: []string{"RUSTFS_IMAGE 'rustfs/rustfs:1.1.0' " + form},
+		},
+		{
+			name: "a pin with no tag", values: values(rustfs, "amazon/aws-cli@sha256:"+strings.Repeat("a", 64)),
+			override: "AWSCLI_IMAGE=amazon/aws-cli@sha256:" + strings.Repeat("a", 64) + "\n", want: []string{form},
+		},
+		{
+			name: "an empty pin", override: "AWSCLI_IMAGE=\n",
+			want: []string{"AWSCLI_IMAGE '<unset>' " + form, differs("awsCli", awscli, "AWSCLI_IMAGE", "<unset>")},
+		},
+	}
+	fixture := func(t *testing.T) *fixture {
+		t.Helper()
+		f := newFixture(t, "check-versions.sh")
+		f.write(t, "go.mod", goModOK)
+		f.write(t, "Dockerfile", dockerfileOK)
+		f.write(t, "infra/kind/versions.tf", versionsTFOK)
+		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+		f.writeGatewayTemplates(t)
+		f.writeEKSModule(t)
+		f.writeCustomGCL(t)
+		return f
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := fixture(t)
+			if tc.values != "" {
+				f.write(t, rel, tc.values)
+			}
+			if tc.override != "" {
+				path := filepath.Join(f.root, "install", "versions.env")
+				base, err := os.ReadFile(path) //nolint:gosec // temp dir
+				require.NoError(t, err)
+				f.write(t, "install/versions.env", string(base)+tc.override)
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			if len(tc.want) == 0 {
+				assert.Equal(t, 0, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "versions consistent")
+				return
+			}
+			assert.Equal(t, 1, res.code, res.stderr)
+			for _, want := range tc.want {
+				assert.Contains(t, res.stderr, want)
+			}
+		})
+	}
+	t.Run("the values file is missing", func(t *testing.T) {
+		t.Parallel()
+		f := fixture(t)
+		require.NoError(t, os.Remove(filepath.Join(f.root, rel)))
+		res := f.run(t, "check-versions.sh", nil)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, rel+" is missing")
+	})
 }
 
 func TestCheckVersionsKubernetes(t *testing.T) {
