@@ -122,7 +122,7 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 
 	t.Run("signed requests reach the mock", func(t *testing.T) { testSignedRequests(t, fx, creds) })
 	t.Run("a reasoning effort arrives as adaptive thinking", func(t *testing.T) { testAdaptiveThinking(t, fx) })
-	t.Run("thinking disabled is dropped for an always-on model", func(t *testing.T) { testDisabledThinking(t, fx) })
+	t.Run("thinking disabled follows the model's thinking tags", func(t *testing.T) { testDisabledThinking(t, fx) })
 	t.Run("a reasoning effort on Converse is adaptive thinking or a token budget", testConverseThinking)
 	t.Run("a model left on the mock is served as before", testHaikuOnMock)
 	t.Run("an unknown model is refused", testUnknownModel)
@@ -237,9 +237,10 @@ func testAdaptiveThinking(t *testing.T, fx bedrockFixture) {
 	assert.False(t, after.Last.BudgetTokens, "a token budget without a reasoning_effort")
 }
 
-// testDisabledThinking sends a client's thinking: disabled in a native Messages request. The gateway drops it for an
-// ID that its catalog tags always_on_thinking, which the fixture's Opus ID is only through the chart's overlay, and
-// forwards it for an ID with no entry. The request is repeated as in testAdaptiveThinking.
+// testDisabledThinking sends a client's thinking: disabled in a native Messages request, on the Messages route and on
+// Converse. The gateway drops it for an ID that its catalog tags always_on_thinking and sends between_tools for one it
+// tags between_tools_thinking, tags that the fixture's IDs have only through the chart's overlay. It forwards it for an
+// ID with no entry. The request is repeated as in testAdaptiveThinking.
 func testDisabledThinking(t *testing.T, fx bedrockFixture) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -248,6 +249,8 @@ func testDisabledThinking(t *testing.T, fx bedrockFixture) {
 	}{
 		{opusModel, ""},
 		{untaggedModel, "disabled"}, // the control: the route carries the setting, and the mock records it
+		{converseProfile, ""},
+		{sonnetModel, "between_tools"},
 	} {
 		upstream := fx.ids[tc.model]
 		body := string(mustJSON(t, map[string]any{
@@ -263,8 +266,12 @@ func testDisabledThinking(t *testing.T, fx bedrockFixture) {
 				res := send(t, http.MethodPost, serviceURL("inference-gateway", "/v1/messages"), "",
 					map[string]string{"Content-Type": "application/json", "Anthropic-Version": "2023-06-01"}, body)
 				_, after := readBedrock(t)
+				wantMessages, wantConverse := before.Messages+1, before.Converse
+				if usesConverse(upstream) {
+					wantMessages, wantConverse = before.Messages, before.Converse+1
+				}
 				last := after.Last
-				ok := res.status == http.StatusOK && after.Messages == before.Messages+1 &&
+				ok := res.status == http.StatusOK && after.Messages == wantMessages && after.Converse == wantConverse &&
 					after.Models[upstream] == before.Models[upstream]+1 && last != nil &&
 					last.Thinking == tc.want && last.Effort == "" && !last.BudgetTokens
 				return ok, fmt.Sprintf("status %d, last %+v, %s", res.status, last, res.body)

@@ -59,12 +59,12 @@ The overlay on the pinned agentgateway's model catalog, as JSON, or nothing when
 
 The gateway turns reasoning_effort into adaptive thinking only for an upstream model id that its catalog
 tags adaptive_thinking. For any other id it sends thinking: enabled with a token budget, which the models
-in $shipped refuse with a 400. The tags also decide what it does with a client's thinking: disabled, which it
-drops for always_on_thinking and sends as between_tools for between_tools_thinking. So $shipped gives each name
-the thinking tags that the built-in catalog gives that model. They restate the pinned catalog's: check them,
-and $untagged, on a bump (AGENTS.md, "Versions"). $untagged lists the names that catalog lacks under every id:
-drop one once it has it. It is empty while the catalog has them all, and then only a bedrock model can need an
-entry.
+in $shipped refuse with a 400. On Bedrock the tags also decide what it does with a client's thinking: disabled,
+which it drops for always_on_thinking and sends as between_tools for between_tools_thinking. So $shipped gives
+each name the thinking tags that the built-in catalog gives that model. They restate the pinned catalog's: check
+them, and $untagged, on a bump (AGENTS.md, "Versions"). $untagged lists the names that catalog lacks under every
+id: drop one once it has it. It is empty while the catalog has them all, and then only a bedrock model can need
+an entry.
 
 An entry is keyed by the id the gateway sends upstream: the name itself for anthropic, the provider's
 modelIds value for bedrock. The gateway looks that id up whole, and the catalog holds no ARN and not every

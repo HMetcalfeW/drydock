@@ -146,6 +146,10 @@ Read the result back with
 `.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-6 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
 which prints nothing when no level is set. For an agent with a level, read `claude-opus-5-6.<level>` instead.
 
+The gateway's catalog also decides what happens to a Messages client's `thinking: {"type": "disabled"}`. The gateway
+drops it for Claude Opus 5.6, which always thinks, sends `between_tools` instead for Claude Sonnet 5.5, and passes it on
+for Claude Haiku 5.5 and for an ID the catalog does not know.
+
 ## Prerequisites
 
 1. An AWS account with a valid payment method, and access to the Claude model you will use. The
@@ -430,6 +434,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | With the opt-in [inference policy](resilience.md#gateway-retry-and-timeouts), the gateway retries such a call with a valid signature and the task goes on | CI, against the mock |
 | An error in the middle of a stream reaches chat and Messages clients on the Messages route, and fails a task. On Converse only a Messages client gets it, and a task completes with half a reply (see [Errors](#errors)) | CI, against the mock |
 | On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`, and for `claude-sonnet-5-5` behind an application inference-profile ARN. For an ID the gateway does not know, a level arrives as a token budget, and one that is not below `maxTokens` is refused | CI, against the mock |
+| A Messages client's `thinking: disabled` is dropped for an ID that contains `claude-opus-5-6`, on the Messages route and on Converse, and arrives as `between_tools` for `claude-sonnet-5-5` behind an application inference-profile ARN. On the Messages route it arrives as sent for an ID the gateway does not know | CI, against the mock |
 | The claude harness through the gateway on Bedrock | not tested |
 
 The mock follows AWS's published signing rules. It refuses an unsigned request, an access key it did not
