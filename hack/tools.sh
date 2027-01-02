@@ -157,7 +157,30 @@ checksum_for() {
   printf '%s\n' "$WANT"
 }
 
-# Downloads ASSET into .cache/ unless a regular file with the pinned digest is already there.
+# Copies ASSET from the main checkout's .cache to DEST when ROOT is a linked worktree, whose .git is a file of
+# one line, "gitdir: <main>/.git/worktrees/<name>". The source is not trusted: only a copy with the pinned
+# digest is moved into place. Fails, leaving nothing, when there is none.
+copy_from_main() {
+  local asset="$1" dest="$2" want="$3" text="" nl=$'\n' src tmp
+  [ -f "$ROOT/.git" ] && [ ! -L "$ROOT/.git" ] || return 1
+  # read stops at a NUL or at the end of the file, and returns 1 at the end.
+  IFS= read -r -d '' text <"$ROOT/.git" || :
+  text="${text%"$nl"}"
+  [[ "$text" == "gitdir: /"*"/.git/worktrees/"?* && "$text" != *"$nl"* && "${text##*/.git/worktrees/}" != */* ]] || return 1
+  text="${text#gitdir: }"
+  src="${text%/.git/worktrees/*}/.cache/$asset"
+  [ -f "$src" ] && [ ! -L "$src" ] || return 1
+  mkdir -p "$ROOT/.cache" && tmp="$(mktemp "$ROOT/.cache/copy.XXXXXX")" || return 1
+  if cp "$src" "$tmp" && [ "$(sha256_of "$tmp")" = "$want" ] && mv -f "$tmp" "$dest"; then
+    log "copied $asset from the main checkout"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# Puts ASSET into .cache/ unless a regular file with the pinned digest is already there: copied from the main
+# checkout, else downloaded.
 fetch_cached() {
   local asset="$1" url="$2" want="$3" dest="$ROOT/.cache/$1"
   if [ -d "$dest" ]; then
@@ -165,6 +188,9 @@ fetch_cached() {
   fi
   if [ -f "$dest" ] && [ ! -L "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
     log "cached $asset"
+    return 0
+  fi
+  if copy_from_main "$asset" "$dest" "$want"; then
     return 0
   fi
   log "downloading $asset"
