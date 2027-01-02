@@ -1,9 +1,10 @@
 # Synthetic stand-in for the private values file: not a real Region choice and not real model IDs.
-# Used with profiles/bedrock.yaml by the chart tests and by hack lint.
+# Used with profiles/bedrock.yaml by the chart tests and by hack lint. The Opus ID names its model, so the
+# chart adds it to the gateway's model catalog.
 providers:
   bedrock:
     region: us-east-1
     modelIds:
-      claude-opus-5-6: us.anthropic.claude-example-opus-v1:0
+      claude-opus-5-6: us.anthropic.claude-example-claude-opus-5-6-v1:0
       claude-sonnet-5-5: us.anthropic.claude-example-sonnet-v1:0
       claude-haiku-5-5: us.anthropic.claude-example-haiku-v1:0

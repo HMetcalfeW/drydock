@@ -573,8 +573,12 @@ var claudeAuthorization = object{
 	"policy": object{"matchExpressions": []any{`request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]`}},
 }
 
-// fixtureModelID is the synthetic upstream ID the fixtures give a drydock model name.
+// fixtureModelID is the synthetic upstream ID the fixtures give a drydock model name. The Opus ID also names its
+// model, so the chart adds it to the gateway's model catalog.
 func fixtureModelID(name string) string {
+	if name == "claude-opus-5-6" {
+		return "us.anthropic.claude-example-" + name + "-v1:0"
+	}
 	family := strings.Split(strings.TrimPrefix(name, "claude-"), "-")[0]
 	return "us.anthropic.claude-example-" + family + "-v1:0"
 }
@@ -594,7 +598,7 @@ func cases() []renderCase {
 			name: "mock", args: mockArgs, objects: 32, models: uniform("mock"),
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
-		{name: "anthropic", args: anthropic, objects: 30, models: uniform("anthropic")},
+		{name: "anthropic", args: anthropic, objects: 29, models: uniform("anthropic")},
 		{
 			name: "mock-subscription", args: subscriptionArgs, objects: 35,
 			models: uniform("mock"), subscription: true,
@@ -602,7 +606,7 @@ func cases() []renderCase {
 		{
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
-			objects: 34, models: uniform("anthropic"), subscription: true,
+			objects: 33, models: uniform("anthropic"), subscription: true,
 		},
 		{name: "bedrock", args: bedrock, objects: 30, models: uniform("bedrock")},
 		{
@@ -627,7 +631,7 @@ func cases() []renderCase {
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 48,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 47,
 			models: anthropicOpenrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
@@ -1830,19 +1834,25 @@ func gatewayListener(name string, port int) object {
 // catalogName is the ConfigMap that overlays the pinned gateway's model catalog.
 const catalogName = "inference-model-catalog"
 
-// catalog is the overlay the case must render: the upstream id of claude-opus-5-6, which the pinned
-// gateway's catalog lacks, under its catalog provider. It is nil when no Claude backend serves that name.
+// catalogTags is what the overlay must tag an ID of each shipped model, written out here and not taken from the
+// template: the thinking tags that the pinned gateway's own catalog gives that model.
+var catalogTags = map[string][]any{
+	"claude-opus-5-6":   {"adaptive_thinking", "always_on_thinking"},
+	"claude-sonnet-5-5": {"adaptive_thinking", "between_tools_thinking"},
+	"claude-haiku-5-5":  {"adaptive_thinking"},
+}
+
+// catalog is the overlay the case must render: the bedrock id of claude-opus-5-6, which names its model, under
+// its catalog provider. It is nil when bedrock does not serve that name. The pinned gateway's catalog already
+// has the name that the anthropic provider sends.
 func (c renderCase) catalog() map[string]string {
-	switch c.models["claude-opus-5-6"] {
-	case "anthropic":
-		return map[string]string{"anthropic": "claude-opus-5-6"}
-	case "bedrock":
+	if c.models["claude-opus-5-6"] == "bedrock" {
 		return map[string]string{"aws.bedrock": fixtureModelID("claude-opus-5-6")}
 	}
 	return nil
 }
 
-// catalogViolations lists how the catalog ConfigMap differs from the case's overlay.
+// catalogViolations lists how the catalog ConfigMap differs from the case's overlay, which tags an Opus ID.
 func catalogViolations(docs []rendered, ns string, catalog map[string]string) []string {
 	maps := ofKind(docs, "ConfigMap")
 	if catalog == nil {
@@ -1860,7 +1870,7 @@ func catalogViolations(docs []rendered, ns string, catalog map[string]string) []
 	}
 	providers := object{}
 	for provider, id := range catalog {
-		providers[provider] = object{"models": object{id: object{"tags": []any{"adaptive_thinking"}}}}
+		providers[provider] = object{"models": object{id: object{"tags": catalogTags["claude-opus-5-6"]}}}
 	}
 	data, _ := cm["data"].(object)
 	var got object

@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,9 +29,13 @@ const (
 	// routeHint is the failure message for a request that did not reach the mock's Messages route.
 	// agentgateway chooses Messages or Converse for Bedrock from the model name after the chart's
 	// model transformation (is_anthropic_model, crates/llm/src/bedrock.rs:64 and :248, called from
-	// process_chat_request in crates/agentgateway/src/llm/mod.rs after read_body_resolving_model has
+	// process_chat_request in crates/agentgateway/src/llm/mod.rs after read_body_and_default_model has
 	// run the mutations), so the fixture IDs must contain "anthropic.claude".
 	routeHint = "gateway did not use the Bedrock Messages route; see bedrock.rs is_anthropic_model"
+	// untaggedModel is on the Messages route under an ID that names none of the chart's Claude models and is no
+	// ARN, so the chart adds no catalog entry for it.
+	untaggedModel   = "messages-untagged"
+	untaggedModelID = "us.anthropic.claude-example-untagged-v1:0"
 )
 
 // bedrockFixture is the synthetic overlay the suite installs with, read from the chart's test data.
@@ -67,6 +72,21 @@ func loadBedrockFixture(t testing.TB) bedrockFixture {
 	return bedrockFixture{valuesPath: dst, region: p.Region, ids: p.ModelIDs}
 }
 
+// withUntagged adds untaggedModel in a further private file, as withConverse adds its models.
+func (fx bedrockFixture) withUntagged(t testing.TB) bedrockFixture {
+	t.Helper()
+	data, err := yaml.Marshal(map[string]any{
+		"providers": map[string]any{"bedrock": map[string]any{"modelIds": map[string]string{untaggedModel: untaggedModelID}}},
+		"models":    map[string]any{untaggedModel: map[string]any{"provider": "bedrock"}},
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "untagged.yaml")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	ids := maps.Clone(fx.ids)
+	ids[untaggedModel] = untaggedModelID
+	return bedrockFixture{valuesPath: fx.valuesPath + ":" + path, region: fx.region, ids: ids}
+}
+
 // installBedrock runs hack/profile.sh bedrock and waits until the gateway signs requests for the
 // mock. profile.sh waits for the mock only when the mock is the Claude backend, so the mock is
 // waited for here.
@@ -78,7 +98,7 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 	kubectl(t, "-n", nsInference, "rollout", "status", "deployment/mock-llm", "--timeout=300s")
 	// Before any request: every model must still be safe to call.
 	require.NoError(t, requireNoLiveModels())
-	waitModelsAccepted(t, converseModel, converseProfile)
+	waitModelsAccepted(t, converseModel, converseProfile, untaggedModel)
 	eventually(t, 2*time.Minute, 2*time.Second, "gateway signs for the mock on the Messages route ("+routeHint+")", func() (bool, string) {
 		status, body := chat(t, opusModel, false)
 		return status == http.StatusOK && strings.Contains(body, fx.ids[opusModel]), fmt.Sprintf("%d %s", status, body)
@@ -95,13 +115,14 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "on a workstation the bedrock profile assumes the invoke role in AWS; CI gives it generated credentials and the mock")
 	failDiag(t)
 	baseline(t)
-	fx := loadBedrockFixture(t).withConverse(t)
+	fx := loadBedrockFixture(t).withConverse(t).withUntagged(t)
 	creds := newAWSCreds(t)
 	restoreAfterBedrock(t)
 	installBedrock(t, fx, creds)
 
 	t.Run("signed requests reach the mock", func(t *testing.T) { testSignedRequests(t, fx, creds) })
 	t.Run("a reasoning effort arrives as adaptive thinking", func(t *testing.T) { testAdaptiveThinking(t, fx) })
+	t.Run("thinking disabled follows the model's thinking tags", func(t *testing.T) { testDisabledThinking(t, fx) })
 	t.Run("a reasoning effort on Converse is adaptive thinking or a token budget", testConverseThinking)
 	t.Run("a model left on the mock is served as before", testHaikuOnMock)
 	t.Run("an unknown model is refused", testUnknownModel)
@@ -187,7 +208,7 @@ func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 }
 
 // testAdaptiveThinking sends a reasoning_effort for Opus and checks what reached Bedrock's route. The pinned
-// gateway's model catalog does not have claude-opus-5-6, so without the chart's catalog overlay it sends
+// gateway's model catalog does not have the fixture's Opus ID, so without the chart's catalog overlay it sends
 // thinking: enabled with a token budget, which the model refuses. The overlay reaches the proxy in a rollout
 // of its own, so the request is repeated until the pods that hold it serve.
 func testAdaptiveThinking(t *testing.T, fx bedrockFixture) {
@@ -214,6 +235,48 @@ func testAdaptiveThinking(t *testing.T, fx bedrockFixture) {
 	assert.Empty(t, after.Last.Thinking, "thinking without a reasoning_effort")
 	assert.Empty(t, after.Last.Effort, "effort without a reasoning_effort")
 	assert.False(t, after.Last.BudgetTokens, "a token budget without a reasoning_effort")
+}
+
+// testDisabledThinking sends a client's thinking: disabled in a native Messages request, on the Messages route and on
+// Converse. The gateway drops it for an ID that its catalog tags always_on_thinking and sends between_tools for one it
+// tags between_tools_thinking, tags that the fixture's IDs have only through the chart's overlay. It forwards it for an
+// ID with no entry. The request is repeated as in testAdaptiveThinking.
+func testDisabledThinking(t *testing.T, fx bedrockFixture) {
+	t.Helper()
+	for _, tc := range []struct {
+		model string
+		want  string // the thinking type that arrives; empty means no thinking setting
+	}{
+		{opusModel, ""},
+		{untaggedModel, "disabled"}, // the control: the route carries the setting, and the mock records it
+		{converseProfile, ""},
+		{sonnetModel, "between_tools"},
+	} {
+		upstream := fx.ids[tc.model]
+		body := string(mustJSON(t, map[string]any{
+			"model":      tc.model,
+			"max_tokens": 16,
+			"messages":   []map[string]string{{"role": "user", "content": "say hello"}},
+			"thinking":   map[string]string{"type": "disabled"},
+		}))
+		eventually(t, 2*time.Minute, 2*time.Second,
+			fmt.Sprintf("thinking disabled for %s reaches Bedrock as %q; see drydock.modelCatalog", tc.model, tc.want),
+			func() (bool, string) {
+				_, before := readBedrock(t)
+				res := send(t, http.MethodPost, serviceURL("inference-gateway", "/v1/messages"), "",
+					map[string]string{"Content-Type": "application/json", "Anthropic-Version": "2023-06-01"}, body)
+				_, after := readBedrock(t)
+				wantMessages, wantConverse := before.Messages+1, before.Converse
+				if usesConverse(upstream) {
+					wantMessages, wantConverse = before.Messages, before.Converse+1
+				}
+				last := after.Last
+				ok := res.status == http.StatusOK && after.Messages == wantMessages && after.Converse == wantConverse &&
+					after.Models[upstream] == before.Models[upstream]+1 && last != nil &&
+					last.Thinking == tc.want && last.Effort == "" && !last.BudgetTokens
+				return ok, fmt.Sprintf("status %d, last %+v, %s", res.status, last, res.body)
+			})
+	}
 }
 
 func testHaikuOnMock(t *testing.T) {
