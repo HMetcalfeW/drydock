@@ -1199,7 +1199,7 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 func ciSkipped(t *testing.T, script string, paths []string) []string {
 	t.Helper()
 	const driver = `
-git() { case "$1" in rev-parse) [ "$4" != "HEAD^3" ] ;; diff) printf '%s\0' "$file_under_test" ;; esac; }
+git() { case "$1" in rev-parse) [ "$4" != "HEAD^3" ] ;; diff) printf '%s\0' "$file_under_test"; return "${diff_status:-0}" ;; esac; }
 for file_under_test in "$@"; do
   : >"$GITHUB_OUTPUT"
   (eval "$STEP") >/dev/null || exit 1
@@ -1262,6 +1262,13 @@ func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, []string{"docs/a.md", "hack/a_test.go"},
 			ciSkipped(t, script, []string{"docs/a.md", "go.mod", "hack/a_test.go"}))
+	})
+
+	t.Run("a git diff that fails after it printed a name skips nothing", func(t *testing.T) {
+		t.Parallel()
+		paths := []string{"docs/a.md", "hack/a_test.go"}
+		assert.Equal(t, paths, ciSkipped(t, "diff_status=0\n"+script, paths))
+		assert.Empty(t, ciSkipped(t, "diff_status=1\n"+script, paths))
 	})
 
 	t.Run("the Go files of the test binaries and images", func(t *testing.T) {

@@ -147,7 +147,8 @@ skips it, whatever its name, because Helm reads the chart's folders.
 
 ## Run tests locally
 
-Run the tests for what you changed, not the whole suite. CI runs the whole suite on every pull request.
+Run the tests for what you changed, not the whole suite. CI runs the whole suite on every pull request, except that
+one that changes no file the cluster tests use skips job `e2e` (see above).
 
 ```sh
 go test -tags e2e -count=1 -run 'TestGatewayRejectsUnknownModel' ./test/e2e   # one e2e test, cluster running
