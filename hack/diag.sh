@@ -251,7 +251,8 @@ FINISH = (
 )
 # The names the gateway sets itself (ProxyResponseReason). The free text in "error" is never printed.
 REASON = (
-    "DirectResponse|NotFound|NoHealthyBackend|Internal|InvalidRequest|JwtAuth|Oidc|BasicAuth|APIKeyAuth"
+    "DirectResponse|NotFound|NoHealthyBackend|Internal|InvalidRequest|RequestBodyReadFailed|JwtAuth|Oidc"
+    "|BasicAuth|APIKeyAuth"
     "|ExtAuth|Authorization|Timeout|ExtProc|RateLimit|Overload|Guardrail|ModelRouting|MCP|UpstreamFailure"
     "|DownstreamDisconnect"
 )

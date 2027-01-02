@@ -517,7 +517,8 @@ To bump:
    `v$KUBERNETES_VERSION` directory; then run `hack/crd-schemas.sh --update`, review the diff of
    `install/core-schemas/`, then `make lint` and `make drift`. A change of the ref alone needs the same. On an
    `AGENTGATEWAY_VERSION` bump, also check whether the pinned catalog now has a name in `$untagged` of
-   `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it there.
+   `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it there, and whether the thinking
+   tags in its `$shipped` are still the ones that catalog gives each name.
 5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
    `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
    file with
