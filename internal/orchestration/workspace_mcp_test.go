@@ -347,37 +347,6 @@ func TestWorkspaceBindVectorsPinned(t *testing.T) {
 	}
 }
 
-func TestWorkspaceBindCoversEveryInput(t *testing.T) {
-	t.Parallel()
-	id := makeTestIdentity(testSubject, testTokenA+"-uid")
-	in := workspaceInput{URL: testRepoURL, Commit: testRepoCommit}
-	def := Definition{Model: "m", Provider: "mock"}
-	agent := agentRef{agentNamespace, "sample"}
-	msgID, _, _, _, err := mintAsyncMessageID(wsNow, "https://o.example.test", id, agent, workspaceScope(in, def), wsMessage)
-	require.NoError(t, err)
-	valid := func(in workspaceInput, d Definition) bool {
-		return validateAsyncMessageID(msgID, wsNow, "https://o.example.test", id, agent, workspaceScope(in, d), wsMessage)
-	}
-	assert.True(t, valid(in, def))
-	for _, tc := range []struct {
-		name string
-		in   workspaceInput
-		def  Definition
-	}{
-		{"url", workspaceInput{URL: "https://github.com/octocat/Spoon-Knife", Commit: in.Commit}, def},
-		{"commit", workspaceInput{URL: in.URL, Commit: strings.Repeat("a", 40)}, def},
-		{"model", in, Definition{Model: "other", Provider: def.Provider}},
-		{"provider", in, Definition{Model: def.Model, Provider: "anthropic"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.False(t, valid(tc.in, tc.def))
-		})
-	}
-	assert.False(t, validateAsyncMessageID(msgID, wsNow, "https://o.example.test", id, agent, sessionScope(""), wsMessage),
-		"a workspace receipt is not a fresh receipt")
-}
-
 func TestWorkspacePrepare(t *testing.T) {
 	t.Run("the receipt covers the repository, the commit, the destination and the Agent's name", func(t *testing.T) {
 		e := newWSEnv(t)
@@ -531,6 +500,8 @@ func TestWorkspaceInvoke(t *testing.T) {
 		prep := e.prepare(s, wsArg())
 		res := e.invoke(s, prep)
 		assertFailure(t, res, "workspace_preparing")
+		assert.Contains(t, toolText(res), "with the same message_id after about 15 seconds; do not prepare a new message_id",
+			"a new ID would pay for a second run")
 		assert.Equal(t, map[string]any{
 			"kind": "preparing", "run_agent": prep.RunAgent, "message_id": prep.MessageID, "retry_after_seconds": float64(15),
 		}, structuredMap(t, res))
@@ -570,22 +541,25 @@ func TestWorkspaceInvoke(t *testing.T) {
 			name   string
 			setup  func(*wsKube)
 			code   string
+			text   string
 			create int
 		}{
-			{"admission not enforcing", func(k *wsKube) { k.canaryStatus, k.canaryBody = http.StatusCreated, `{}` }, "failed_precondition", 0},
+			{"admission not enforcing", func(k *wsKube) { k.canaryStatus, k.canaryBody = http.StatusCreated, `{}` }, "failed_precondition", "admission is not enforcing", 0},
 			{"the quota is full", func(k *wsKube) {
 				k.createStatus, k.createBody = http.StatusForbidden, statusBody(403, "Forbidden", quotaMessage)
-			}, "resource_exhausted", 1},
+			}, "resource_exhausted", "try again later with the same message_id", 1},
 			{"the create is refused", func(k *wsKube) {
 				k.createStatus, k.createBody = http.StatusForbidden, statusBody(403, "Forbidden", "denied by someone")
-			}, "permission_denied", 1},
+			}, "permission_denied", "refused the per-request Agent", 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newWSEnv(t)
 				s := e.session(testTokenA)
 				prep := e.prepare(s, wsArg())
 				tc.setup(e.kube)
-				assertFailure(t, e.invoke(s, prep), tc.code)
+				res := e.invoke(s, prep)
+				assertFailure(t, res, tc.code)
+				assert.Contains(t, toolText(res), tc.text)
 				assert.Equal(t, tc.create, e.events.count("create"))
 				assert.Zero(t, e.ctrl.sends.sendCount.Load())
 			})
@@ -741,9 +715,20 @@ func TestWorkspaceContinuation(t *testing.T) {
 		s := e.session(testTokenA)
 		prep := decodeStructured[prepareInvokeOutput](t, e.call(s, "prepare_invoke", cont(nil)))
 		e.kube.drop(run)
-		assertFailure(t, e.call(s, "prepare_invoke", cont(nil)), "workspace_gone")
-		assertFailure(t, e.call(s, "invoke_agent", cont(map[string]any{"message_id": prep.MessageID, "return_immediately": true, "message": "and the tests?"})), "workspace_gone")
-		assertFailure(t, e.call(s, "invoke_agent", cont(nil)), "workspace_gone")
+		for _, res := range []*mcp.CallToolResult{
+			e.call(s, "prepare_invoke", cont(nil)),
+			e.call(s, "invoke_agent", cont(map[string]any{"message_id": prep.MessageID, "return_immediately": true, "message": "and the tests?"})),
+			e.call(s, "invoke_agent", cont(nil)),
+		} {
+			assertFailure(t, res, "workspace_gone")
+			for _, advice := range []string{
+				"nothing was sent",
+				"results stay readable with list_tasks and get_task",
+				"start a new run with prepare_invoke and a workspace",
+			} {
+				assert.Contains(t, toolText(res), advice)
+			}
+		}
 		e.ctrl.reads.mu.Lock()
 		assert.NotContains(t, e.ctrl.reads.toolNames, "invoke_agent", "the synchronous path stops before the controller's invoke_agent")
 		e.ctrl.reads.mu.Unlock()

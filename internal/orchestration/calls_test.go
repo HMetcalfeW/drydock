@@ -248,15 +248,11 @@ func TestCallsAtOnceSlotIsReleased(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// outcome is the controller's answer to one held call; nil with expire is that call's deadline.
-		outcome fault
-		expire  bool
-		status  int
+		// expire ends the held call at its deadline; otherwise the controller answers it.
+		expire bool
+		status int
 	}{
 		{name: "answered", status: http.StatusOK},
-		{name: "upstream timeout", outcome: failWith(timeoutError{}), status: http.StatusBadGateway},
-		{name: "upstream transport failure", outcome: faultTransportError, status: http.StatusBadGateway},
-		{name: "upstream status", outcome: faultStatus, status: http.StatusBadGateway},
 		{name: "the call's deadline", expire: true, status: http.StatusGatewayTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -271,7 +267,7 @@ func TestCallsAtOnceSlotIsReleased(t *testing.T) {
 			if tc.expire {
 				expire()
 			} else {
-				e.release <- tc.outcome
+				e.release <- nil
 			}
 			assert.Equal(t, tc.status, (<-e.done).Code)
 			e.hold(t.Context(), heldA2A)

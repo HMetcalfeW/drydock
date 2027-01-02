@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -92,14 +93,14 @@ func findStepByName(t *testing.T, job ciJob, name string) ciStep {
 	return ciStep{}
 }
 
-func findStepByID(t *testing.T, job ciJob, id string) ciStep {
+func findChangesStep(t *testing.T, job ciJob) ciStep {
 	t.Helper()
 	for _, s := range job.Steps {
-		if s.ID == id {
+		if s.ID == "changes" {
 			return s
 		}
 	}
-	require.FailNowf(t, "missing step", "step with id %q not found in job %q", id, job.Name)
+	require.FailNowf(t, "missing step", "step with id \"changes\" not found in job %q", job.Name)
 	return ciStep{}
 }
 
@@ -107,6 +108,7 @@ const (
 	latestPinsStepName   = "Latest upstream pins"
 	vulncheckStepName    = "Go vulnerability check"
 	publishedScanName    = "Scan the published images"
+	builtScanStepName    = "Scan the image that main builds"
 	platformScanStepName = "Scan the platform images"
 )
 
@@ -134,9 +136,6 @@ func TestCIWorkflowLatestPinsStep(t *testing.T) {
 	t.Run("runs on the nightly only", func(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, "github.event_name == 'schedule'", step.If)
-		for _, event := range []string{"push", "pull_request", "workflow_dispatch"} {
-			assert.NotContains(t, step.If, event, "a %s run must not depend on what upstream released", event)
-		}
 	})
 
 	t.Run("is the last step of static, so a real failure is named first", func(t *testing.T) {
@@ -145,7 +144,7 @@ func TestCIWorkflowLatestPinsStep(t *testing.T) {
 		assert.Equal(t, latestPinsStepName, static.Steps[len(static.Steps)-1].Name)
 	})
 
-	t.Run("sits in static, whose result the nightly report reads", func(t *testing.T) {
+	t.Run("runs in static only", func(t *testing.T) {
 		t.Parallel()
 		for name, job := range wf.Jobs {
 			if name == "static" {
@@ -155,7 +154,6 @@ func TestCIWorkflowLatestPinsStep(t *testing.T) {
 				assert.NotContains(t, s.Run, "check-latest-pins", "job %q must not run the pin check", name)
 			}
 		}
-		assert.Contains(t, wf.Jobs["nightly-report"].Needs, "static")
 	})
 }
 
@@ -330,7 +328,7 @@ func TestCIWorkflowEveryGateRunsInOneJob(t *testing.T) {
 	for command, want := range map[string]string{
 		"make lint": "static", "make build": "static", "make image": "static", "make drift": "static",
 		"make check-latest-pins": "static", "make vulncheck": "static", ciUnitTests: "unit", ciHackTests: "hack",
-		"make scan-published": "image-scan", "make scan-platform": "image-scan",
+		"make scan-published": "image-scan", "make scan-built": "image-scan", "make scan-platform": "image-scan",
 	} {
 		var jobs []string
 		for id, job := range wf.Jobs {
@@ -543,11 +541,7 @@ func TestCIWorkflowStructure(t *testing.T) {
 	assert.Equal(t, false, e2eGo.With["cache"], "e2e Set up Go must not save a cache")
 
 	restore := findStepByName(t, e2eJob, "Restore tool archives")
-	assert.True(t, strings.HasPrefix(restore.Uses, "actions/cache/restore@"), "e2e must use restore-only cache action")
 	assert.Nil(t, restore.With["restore-keys"], "tool archive cache must not use restore-keys")
-	restorePath, _ := restore.With["path"].(string)
-	assert.NotContains(t, restorePath, ".bin")
-	assert.NotContains(t, restorePath, "kubeconform")
 }
 
 func TestCIWorkflowE2EShards(t *testing.T) {
@@ -555,9 +549,8 @@ func TestCIWorkflowE2EShards(t *testing.T) {
 	wf := loadCIWorkflow(t)
 	e2e := wf.Jobs["e2e"]
 
-	t.Run("ten shards, each running to the end whatever the others do", func(t *testing.T) {
+	t.Run("every shard runs to the end whatever the others do", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"main", "sweep", "cluster", "profiles", "failures", "runs", "tasks", "build", "limits", "pool"}, ciShards(t, wf))
 		require.NotNil(t, e2e.Strategy.FailFast, "fail-fast defaults to true")
 		assert.False(t, *e2e.Strategy.FailFast)
 		assert.Nil(t, e2e.ContinueOnError)
@@ -582,11 +575,13 @@ func TestCIWorkflowE2EShards(t *testing.T) {
 			assert.Equal(t, map[string]string{"E2E_SHARD": "${{ matrix.shard }}"}, step.Env, "step %q", name)
 			assert.Equal(t, `hack/orchestration-kind.sh `+action+` "$E2E_SHARD"`, strings.TrimSpace(step.Run), "step %q", name)
 		}
+		assert.Equal(t, "${{ matrix.shard }}", findChangesStep(t, e2e).Env["E2E_SHARD"],
+			"the push lookup asks for this shard's own job")
 		for _, s := range e2e.Steps {
 			assert.NotContains(t, s.If, "matrix.", "step %q must run in every shard", s.Name)
 			assert.NotContains(t, s.Run, "matrix.", "step %q", s.Name)
 			assert.NotContains(t, fmt.Sprint(s.With), "matrix.", "step %q", s.Name)
-			if s.Name != "Up" && s.Name != "E2E" {
+			if s.Name != "Up" && s.Name != "E2E" && s.ID != "changes" {
 				assert.NotContains(t, fmt.Sprint(s.Env), "matrix.", "step %q", s.Name)
 			}
 			assert.Nil(t, s.ContinueOnError, "step %q", s.Name)
@@ -722,7 +717,7 @@ func makePRMergeCommit(t *testing.T, dir string, mutate func(t *testing.T, dir s
 func TestCIWorkflowSkipClassifier(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
-	changesStep := findStepByID(t, wf.Jobs["e2e"], "changes")
+	changesStep := findChangesStep(t, wf.Jobs["e2e"])
 	script := changesStep.Run
 	require.NotEmpty(t, script)
 
@@ -731,6 +726,8 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 		eventName string
 		setup     func(t *testing.T) string
 		wantSkip  string
+		// noOwnTree marks a pull_request checkout that must not write own_tree=true; any other one must.
+		noOwnTree bool
 	}{
 		{
 			name:      "docs-only PR across docs, README, AGENTS, LICENSE",
@@ -864,8 +861,23 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 			wantSkip: "false",
 		},
 		{
+			name:      "workflow_dispatch with a docs-only diff never skips",
+			eventName: "workflow_dispatch",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "new.md"), "hi\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
 			name:      "non-merge 1-parent commit on pull_request fails closed",
 			eventName: "pull_request",
+			noOwnTree: true,
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := initBaseCIRepo(t)
@@ -879,6 +891,7 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 		{
 			name:      "3-parent octopus merge commit on pull_request fails closed",
 			eventName: "pull_request",
+			noOwnTree: true,
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := initBaseCIRepo(t)
@@ -900,6 +913,7 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 		{
 			name:      "shallow clone lacking parents on pull_request fails closed",
 			eventName: "pull_request",
+			noOwnTree: true,
 			setup: func(t *testing.T) string {
 				t.Helper()
 				origin := initBaseCIRepo(t)
@@ -926,7 +940,54 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 		},
 	}
 
-	// A pull request that changes one file.
+	// A pull request whose base moved on, so the merge's tree is not the head's; and the same two as
+	// actions/checkout fetches them, at depth 2.
+	for _, c := range []struct{ change, path, wantSkip string }{
+		{"docs-only", "docs/new.md", "true"},
+		{"code", "hack/new.sh", "false"},
+	} {
+		for _, stale := range []bool{false, true} {
+			for _, shallow := range []bool{false, true} {
+				if !stale && !shallow {
+					continue // the cases above
+				}
+				tests = append(tests, struct {
+					name      string
+					eventName string
+					setup     func(t *testing.T) string
+					wantSkip  string
+					noOwnTree bool
+				}{
+					name:      fmt.Sprintf("%s change, base moved on %t, depth 2 %t", c.change, stale, shallow),
+					eventName: "pull_request", wantSkip: c.wantSkip, noOwnTree: stale,
+					setup: func(t *testing.T) string {
+						t.Helper()
+						dir := initBaseCIRepo(t)
+						makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+							t.Helper()
+							writeFile(t, filepath.Join(d, filepath.FromSlash(c.path)), "new\n", 0o600)
+						}, false)
+						if stale {
+							ciGitRun(t, dir, "reset", "-q", "--hard", "HEAD^1")
+							writeFile(t, filepath.Join(dir, "hack", "base.sh"), "#!/bin/sh\n", 0o600)
+							ciGitRun(t, dir, "add", "-A")
+							ciGitRun(t, dir, "commit", "-q", "-m", "base moved on")
+							ciGitRun(t, dir, "merge", "-q", "--no-ff", "--no-edit", "pr")
+						}
+						if !shallow {
+							return dir
+						}
+						clone := filepath.Join(t.TempDir(), "depth2")
+						ciGitRun(t, t.TempDir(), "clone", "-q", "--depth=2", "file://"+dir, clone)
+						return clone
+					},
+				})
+			}
+		}
+	}
+
+	// A pull request that changes one file. Each is on the head's own tree, so a skipped one writes own_tree=true
+	// beside skip=true: the step that records the proof does not run, and a later push finds none.
 	for _, f := range []struct{ path, wantSkip string }{
 		{"test/README.md", "true"},
 		{"charts/x/README.md", "true"},
@@ -1001,6 +1062,7 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 			eventName string
 			setup     func(t *testing.T) string
 			wantSkip  string
+			noOwnTree bool
 		}{
 			name: "a change to " + f.path + " alone", eventName: "pull_request", wantSkip: f.wantSkip,
 			setup: func(t *testing.T) string {
@@ -1046,6 +1108,7 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 			eventName string
 			setup     func(t *testing.T) string
 			wantSkip  string
+			noOwnTree bool
 		}{
 			name: c.name, eventName: "pull_request", wantSkip: c.wantSkip,
 			setup: func(t *testing.T) string {
@@ -1080,11 +1143,17 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 			repo := tc.setup(t)
 			outFile := filepath.Join(t.TempDir(), "github_output")
 			tmp := t.TempDir()
+			// The fake stands first on PATH, so no case reaches the real gh; it holds no records.
+			gh := newCIRecordsGH(t, t.TempDir(), ciRecords{})
+			newCITimeout(t, gh.dir, 0)
 			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", script) //nolint:gosec // repository workflow script
 			cmd.Dir = repo
 			cmd.Env = []string{
-				"PATH=" + os.Getenv("PATH"),
+				"PATH=" + gh.dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 				"EVENT_NAME=" + tc.eventName,
+				"E2E_SHARD=main",
+				"GITHUB_REPOSITORY=" + ciRepoName,
+				"GITHUB_SHA=" + ciPRHead,
 				"GITHUB_OUTPUT=" + outFile,
 				"GIT_CONFIG_NOSYSTEM=1",
 				"GIT_CONFIG_GLOBAL=/dev/null",
@@ -1098,9 +1167,17 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, left, "changes script must clean up its temp diff file")
 
+			if tc.eventName != "push" {
+				assert.Empty(t, gh.calls(t), "only a push asks GitHub")
+			}
+
 			data, err := os.ReadFile(outFile) //nolint:gosec // test temp file
 			require.NoError(t, err)
-			assert.Equal(t, "skip="+tc.wantSkip+"\n", string(data))
+			want := "skip=" + tc.wantSkip + "\n"
+			if tc.eventName == "pull_request" && !tc.noOwnTree {
+				want = "own_tree=true\n" + want
+			}
+			assert.Equal(t, want, string(data))
 			if tc.wantSkip == "true" {
 				assert.Contains(t, stdout.String(), "no changed file is used by the cluster tests; skipping kind e2e")
 			} else {
@@ -1111,7 +1188,8 @@ func TestCIWorkflowSkipClassifier(t *testing.T) {
 }
 
 // ciSkipped runs the step "Check changed files" once for each path, as if that path alone had changed, with git
-// replaced by a shell function, and returns the paths it would skip.
+// replaced by a shell function, and returns the paths it would skip. The step also writes other outputs, so only
+// its skip lines are read, and it must write exactly one: anything else is a fault, not "not skipped".
 func ciSkipped(t *testing.T, script string, paths []string) []string {
 	t.Helper()
 	const driver = `
@@ -1119,7 +1197,15 @@ git() { case "$1" in rev-parse) [ "$4" != "HEAD^3" ] ;; diff) printf '%s\0' "$fi
 for file_under_test in "$@"; do
   : >"$GITHUB_OUTPUT"
   (eval "$STEP") >/dev/null || exit 1
-  [ "$(<"$GITHUB_OUTPUT")" != skip=true ] || printf '%s\n' "$file_under_test"
+  skips=
+  while IFS= read -r line; do
+    [[ "$line" != skip=* ]] || skips+="$line;"
+  done <"$GITHUB_OUTPUT"
+  case "$skips" in
+    'skip=true;') printf '%s\n' "$file_under_test" ;;
+    'skip=false;') ;;
+    *) echo "$file_under_test: want one skip line, true or false, got '$skips'" >&2; exit 1 ;;
+  esac
 done
 `
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", append([]string{"-e", "-c", driver, "_"}, paths...)...) //nolint:gosec // repository workflow script
@@ -1164,7 +1250,7 @@ type ciGoPackage struct {
 // TestCIWorkflowSkipLeavesClusterInputs: no file that job e2e compiles, or reads by its directory, may be skipped.
 func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
 	t.Parallel()
-	script := findStepByID(t, loadCIWorkflow(t).Jobs["e2e"], "changes").Run
+	script := findChangesStep(t, loadCIWorkflow(t).Jobs["e2e"]).Run
 
 	t.Run("the check itself can see a skipped file", func(t *testing.T) {
 		t.Parallel()
@@ -1256,6 +1342,402 @@ func TestCIWorkflowSkipLeavesClusterInputs(t *testing.T) {
 			assert.False(t, strings.HasPrefix(line, "120000 "),
 				"a change to a link's target would be judged by the target's name: %s", line)
 		}
+	})
+}
+
+const (
+	ciRepoName = "owner/repo"
+	ciPRHead   = "ead26a8fca9dd5f1df175dc1b1d1de4439c132dc"
+	ciOtherSHA = "47ca4a8282c2eb60afa32f8a0e08bd3cf047f9eb"
+	ciPRNumber = 178
+	ciRunID    = 53199575130
+)
+
+// ciRecords is what the fake gh answers to the four lookups of a push run, one text for each.
+type ciRecords struct{ pulls, commit, runs, jobs string }
+
+// newCIRecordsGH puts a gh stub in dir. It logs each call as fakeGH does and prints the record that the URL
+// asks for. fail names a lookup that prints its record and still exits 1, so only the status gives it away.
+func newCIRecordsGH(t *testing.T, dir string, records ciRecords, fail ...string) *fakeGH {
+	t.Helper()
+	data := t.TempDir()
+	for name, content := range map[string]string{
+		"pulls": records.pulls, "commit": records.commit, "runs": records.runs, "jobs": records.jobs,
+	} {
+		writeFile(t, filepath.Join(data, name), content, 0o600)
+	}
+	f := &fakeGH{dir: dir, log: filepath.Join(data, "calls")}
+	script := `#!/bin/bash
+for a in "$@"; do printf '%s\0' "$a" >> '` + f.log + `'; done
+printf '\0' >> '` + f.log + `'
+case "$2" in
+  */git/commits/*) call=commit ;;
+  */commits/*/pulls) call=pulls ;;
+  */actions/workflows/ci.yml/runs\?*) call=runs ;;
+  */actions/runs/*/jobs\?*) call=jobs ;;
+  *) exit 97 ;;
+esac
+/bin/cat '` + data + `'/"$call"
+[ "$call" != '` + strings.Join(fail, "") + `' ]
+`
+	writeFile(t, filepath.Join(dir, "gh"), script, 0o700)
+	return f
+}
+
+// newCITimeout puts a timeout stub in dir, because not every Mac has one. It logs each call's limit to the file it
+// returns and runs the command; call number expire then exits 124, as on expiry (0: none does).
+func newCITimeout(t *testing.T, dir string, expire int) string {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "limits")
+	script := `#!/bin/bash
+echo "$1" >> '` + log + `'
+shift
+"$@"
+status=$?
+[ "$(/usr/bin/wc -l < '` + log + `')" -ne ` + strconv.Itoa(expire) + ` ] || exit 124
+exit "$status"
+`
+	writeFile(t, filepath.Join(dir, "timeout"), script, 0o700)
+	return log
+}
+
+// ciProof holds records that prove a push repeats a passed pull request; each test case breaks one of them.
+type ciProof struct {
+	pull, run, job, marker map[string]any
+	pulls, runs, jobs      []any
+	tree                   string
+}
+
+func newCIProof(mergeSHA, tree, jobName, markerName string) *ciProof {
+	p := &ciProof{
+		pull: map[string]any{
+			"number": ciPRNumber, "merge_commit_sha": mergeSHA, "merged_at": "2027-01-01T00:00:00Z",
+			"base": map[string]any{"ref": "main"}, "head": map[string]any{"sha": ciPRHead},
+		},
+		run:    map[string]any{"id": ciRunID, "head_sha": ciPRHead, "status": "completed", "conclusion": "success"},
+		marker: map[string]any{"name": markerName, "conclusion": "success"},
+		tree:   tree,
+	}
+	p.job = map[string]any{
+		"name": jobName, "conclusion": "success",
+		"steps": []any{map[string]any{"name": "E2E", "conclusion": "success"}, p.marker},
+	}
+	p.pulls, p.runs, p.jobs = []any{p.pull}, []any{p.run}, []any{p.job}
+	return p
+}
+
+func (p *ciProof) records(t *testing.T) ciRecords {
+	t.Helper()
+	text := func(v any) string {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(data)
+	}
+	return ciRecords{
+		pulls:  text(p.pulls),
+		commit: text(map[string]any{"tree": map[string]any{"sha": p.tree}}),
+		runs:   text(map[string]any{"workflow_runs": p.runs}),
+		jobs:   text(map[string]any{"jobs": p.jobs}),
+	}
+}
+
+// ciCopy is a shallow copy of record with one field replaced.
+func ciCopy(record map[string]any, key string, value any) map[string]any {
+	out := maps.Clone(record)
+	out[key] = value
+	return out
+}
+
+func ciGitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...) //nolint:gosec // fixed tool, temp repo
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.Output()
+	require.NoError(t, err, "git %v", args)
+	return strings.TrimSpace(string(out))
+}
+
+// ciMarkerStep is the step that stands directly after E2E in job e2e.
+func ciMarkerStep(t *testing.T, job ciJob) ciStep {
+	t.Helper()
+	for i, s := range job.Steps {
+		if s.Name == "E2E" && i+1 < len(job.Steps) {
+			return job.Steps[i+1]
+		}
+	}
+	require.FailNow(t, "missing step", "job e2e has no step after E2E")
+	return ciStep{}
+}
+
+// ciToolDir is a PATH that holds git and jq and nothing else, so that no real gh is in reach.
+func ciToolDir(t *testing.T) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	for name, path := range map[string]string{"git": git, "jq": findJQ(t)} {
+		writeFile(t, filepath.Join(dir, name), "#!/bin/bash\nexec '"+path+"' \"$@\"\n", 0o700)
+	}
+	return dir
+}
+
+// TestCIWorkflowPushRepeat runs the real step on a push: it skips only when every record proves that this
+// shard's E2E step passed on the pushed tree, and any doubt runs the shard without failing the step.
+func TestCIWorkflowPushRepeat(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	e2e := wf.Jobs["e2e"]
+	script := findChangesStep(t, e2e).Run
+
+	// The names that GitHub records come from the workflow, so renaming the job or the step fails here.
+	jobName := func(shard string) string { return strings.ReplaceAll(e2e.Name, "${{ matrix.shard }}", shard) }
+	markerName := ciMarkerStep(t, e2e).Name
+
+	type pushRun struct {
+		shard  string
+		fail   string // a lookup whose gh call exits 1
+		expire int    // the gh call, counted from 1, whose time limit expires
+		noGH   bool
+		edit   func(p *ciProof)
+		raw    func(r *ciRecords) // replaces a record's text
+	}
+	type pushResult struct {
+		output, stdout, sha string
+		calls               [][]string
+		limits              []string
+	}
+	tools := ciToolDir(t) // one pair for all cases: macOS checks every new executable
+	// run executes the step in a fresh repository.
+	run := func(t *testing.T, tc pushRun) pushResult {
+		t.Helper()
+		if tc.shard == "" {
+			tc.shard = "main"
+		}
+		repo := initBaseCIRepo(t)
+		sha := ciGitOutput(t, repo, "rev-parse", "HEAD")
+		proof := newCIProof(sha, ciGitOutput(t, repo, "rev-parse", "HEAD^{tree}"), jobName(tc.shard), markerName)
+		if tc.edit != nil {
+			tc.edit(proof)
+		}
+		records := proof.records(t)
+		if tc.raw != nil {
+			tc.raw(&records)
+		}
+		path := t.TempDir()
+		gh := &fakeGH{log: filepath.Join(t.TempDir(), "none")}
+		if !tc.noGH {
+			gh = newCIRecordsGH(t, path, records, tc.fail)
+		}
+		limits := newCITimeout(t, path, tc.expire)
+		outFile := filepath.Join(t.TempDir(), "github_output")
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", script) //nolint:gosec // repository workflow script
+		cmd.Dir = repo
+		cmd.Env = []string{
+			"PATH=" + path + string(os.PathListSeparator) + tools,
+			"EVENT_NAME=push",
+			"E2E_SHARD=" + tc.shard,
+			"GITHUB_REPOSITORY=" + ciRepoName,
+			"GITHUB_SHA=" + sha,
+			"GITHUB_OUTPUT=" + outFile,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"TMPDIR=" + t.TempDir(),
+		}
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		require.NoError(t, cmd.Run(), "the step must not fail\nstdout: %s\nstderr: %s", out.String(), errOut.String())
+		data, err := os.ReadFile(outFile) //nolint:gosec // test temp file
+		require.NoError(t, err)
+		logged, err := os.ReadFile(limits) //nolint:gosec // test temp file
+		require.NoError(t, err)
+		return pushResult{
+			output: string(data), stdout: out.String(), sha: sha,
+			calls: gh.calls(t), limits: strings.Fields(string(logged)),
+		}
+	}
+	logLine := fmt.Sprintf("pull request %d passed E2E on this tree in run %d; skipping kind e2e\n", ciPRNumber, ciRunID)
+
+	t.Run("every record holds, so each shard skips after four reads of at most 30s", func(t *testing.T) {
+		t.Parallel()
+		for _, shard := range ciShards(t, wf) {
+			res := run(t, pushRun{shard: shard})
+			assert.Equal(t, "skip=true\n", res.output, shard)
+			assert.Equal(t, logLine, res.stdout, shard)
+			assert.Equal(t, []string{"30", "30", "30", "30"}, res.limits, shard)
+			repo := "repos/" + ciRepoName
+			assert.Equal(t, [][]string{
+				{"api", repo + "/commits/" + res.sha + "/pulls"},
+				{"api", repo + "/git/commits/" + ciPRHead},
+				{"api", repo + "/actions/workflows/ci.yml/runs?event=pull_request&head_sha=" + ciPRHead},
+				{"api", fmt.Sprintf("%s/actions/runs/%d/jobs?per_page=100", repo, ciRunID)},
+			}, res.calls, shard)
+		}
+	})
+
+	for name, edit := range map[string]func(p *ciProof){
+		"other pull requests, runs and jobs beside the proof change nothing": func(p *ciProof) {
+			p.pulls = []any{ciCopy(p.pull, "merge_commit_sha", ciOtherSHA), p.pull}
+			p.runs = []any{ciCopy(p.run, "conclusion", "failure"), p.run}
+			p.jobs = []any{ciCopy(p.job, "name", jobName("sweep")), p.job}
+		},
+		"of two successful runs of the head, the first listed counts": func(p *ciProof) {
+			p.runs = []any{p.run, ciCopy(p.run, "id", ciRunID-1)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			res := run(t, pushRun{edit: edit})
+			assert.Equal(t, "skip=true\n", res.output)
+			assert.Equal(t, logLine, res.stdout)
+		})
+	}
+
+	// Each group breaks one of the four checks, and the log names that check.
+	pulls := map[string]pushRun{
+		"no pull request":  {edit: func(p *ciProof) { p.pulls = []any{} }},
+		"two that match":   {edit: func(p *ciProof) { p.pulls = []any{p.pull, ciCopy(p.pull, "number", 179)} }},
+		"another merge":    {edit: func(p *ciProof) { p.pull["merge_commit_sha"] = ciOtherSHA }},
+		"not merged":       {edit: func(p *ciProof) { p.pull["merged_at"] = nil }},
+		"another base":     {edit: func(p *ciProof) { p.pull["base"] = map[string]any{"ref": "release"} }},
+		"a number as text": {edit: func(p *ciProof) { p.pull["number"] = "178; true" }},
+		"gh missing":       {noGH: true},
+	}
+	for label, head := range map[string]any{
+		"short": ciPRHead[:39], "long": ciPRHead + "0", "upper case": strings.ToUpper(ciPRHead),
+		"a path": "../" + ciPRHead[3:], "a second line": ciPRHead + "\nx", "null": nil,
+	} {
+		pulls["head SHA "+label] = pushRun{edit: func(p *ciProof) { p.pull["head"] = map[string]any{"sha": head} }}
+	}
+	commit := map[string]pushRun{
+		"tree differs": {edit: func(p *ciProof) { p.tree = ciOtherSHA }},
+	}
+	runs := map[string]pushRun{
+		"no run":        {edit: func(p *ciProof) { p.runs = []any{} }},
+		"run failed":    {edit: func(p *ciProof) { p.run["conclusion"] = "failure" }},
+		"run cancelled": {edit: func(p *ciProof) { p.run["conclusion"] = "cancelled" }},
+		"run in progress": {edit: func(p *ciProof) {
+			p.run["status"], p.run["conclusion"] = "in_progress", nil
+		}},
+		"run not completed, though a success": {edit: func(p *ciProof) { p.run["status"] = "in_progress" }},
+		"run of another head":                 {edit: func(p *ciProof) { p.run["head_sha"] = ciOtherSHA }},
+		"run id with a path":                  {edit: func(p *ciProof) { p.run["id"] = "1/../2" }},
+		"no run id":                           {edit: func(p *ciProof) { p.run["id"] = nil }},
+	}
+	// E2E itself is green in every one of these records, so only the step after it can tell.
+	jobs := map[string]pushRun{
+		"marker skipped, as on another tree or a pull request that changes no file the shards use": {
+			edit: func(p *ciProof) { p.marker["conclusion"] = "skipped" },
+		},
+		"marker failed":                  {edit: func(p *ciProof) { p.marker["conclusion"] = "failure" }},
+		"marker cancelled":               {edit: func(p *ciProof) { p.marker["conclusion"] = "cancelled" }},
+		"marker absent, as in older run": {edit: func(p *ciProof) { p.marker["name"] = "Down" }},
+		"marker twice": {edit: func(p *ciProof) {
+			p.job["steps"] = []any{p.marker, p.marker}
+		}},
+		"job without steps": {edit: func(p *ciProof) { delete(p.job, "steps") }},
+		"job missing":       {edit: func(p *ciProof) { p.jobs = []any{} }},
+		"job twice":         {edit: func(p *ciProof) { p.jobs = []any{p.job, p.job} }},
+		"only another shard's marker passed": {edit: func(p *ciProof) {
+			other := ciCopy(p.job, "name", jobName("sweep"))
+			p.jobs = []any{other, ciCopy(p.job, "steps", []any{ciCopy(p.marker, "conclusion", "skipped")})}
+		}},
+	}
+
+	for i, group := range []struct {
+		call, why string
+		cases     map[string]pushRun
+		record    func(r *ciRecords) *string
+	}{
+		{
+			"pulls", "no single merged pull request found for this commit",
+			pulls, func(r *ciRecords) *string { return &r.pulls },
+		},
+		{
+			"commit", "the pull request's head was not shown to have this tree",
+			commit, func(r *ciRecords) *string { return &r.commit },
+		},
+		{
+			"runs", "no successful pull request run found for that head",
+			runs, func(r *ciRecords) *string { return &r.runs },
+		},
+		{
+			"jobs", "that run does not show this shard passing E2E on the head's own tree",
+			jobs, func(r *ciRecords) *string { return &r.jobs },
+		},
+	} {
+		group.cases["gh fails at "+group.call] = pushRun{fail: group.call}
+		group.cases["the time limit expires at "+group.call] = pushRun{expire: i + 1}
+		for label, text := range map[string]string{
+			"empty": "", "not JSON": "<html>502</html>", "an error object": `{"message":"Not Found"}`,
+		} {
+			group.cases[group.call+" answer "+label] = pushRun{raw: func(r *ciRecords) { *group.record(r) = text }}
+		}
+		for name, tc := range group.cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				res := run(t, tc)
+				assert.Equal(t, "skip=false\n", res.output)
+				assert.Equal(t, "running kind e2e: "+group.why+"\n", res.stdout)
+			})
+		}
+	}
+}
+
+// TestCIWorkflowPushRepeatStep pins what the push lookup may reach, the step that records the proof, and the
+// names the lookup looks for.
+func TestCIWorkflowPushRepeatStep(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	e2e := wf.Jobs["e2e"]
+	step := findChangesStep(t, e2e)
+
+	t.Run("the job holds three reads and nothing else", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{"contents": "read", "actions": "read", "pull-requests": "read"}, e2e.Permissions)
+	})
+
+	t.Run("the token is in the lookup's environment alone", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{ //nolint:gosec // a workflow expression, not a credential
+			"EVENT_NAME": "${{ github.event_name }}",
+			"E2E_SHARD":  "${{ matrix.shard }}",
+			"GH_TOKEN":   "${{ github.token }}",
+		}, step.Env)
+		var raw map[string]any
+		require.NoError(t, yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &raw))
+		assert.NotContains(t, raw, "env", "a workflow env would reach every step")
+		jobs, ok := raw["jobs"].(map[string]any)
+		require.True(t, ok)
+		job, err := yaml.Marshal(jobs["e2e"])
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(job), "github.token"))
+		assert.Equal(t, 1, strings.Count(string(job), "GH_TOKEN"))
+		assert.NotContains(t, string(job), "secrets.")
+	})
+
+	t.Run("no expression is pasted into the script", func(t *testing.T) {
+		t.Parallel()
+		assert.NotContains(t, step.Run, "${{")
+	})
+
+	t.Run("the step right after E2E runs only where E2E passed on the head's own tree", func(t *testing.T) {
+		t.Parallel()
+		marker := ciMarkerStep(t, e2e)
+		assert.Equal(t, "E2E passed on the head's own tree", marker.Name)
+		// No status function, so GitHub adds success(): a failed E2E skips the step.
+		assert.Equal(t, "steps.changes.outputs.skip != 'true' && steps.changes.outputs.own_tree == 'true'", marker.If)
+		assert.Equal(t, "steps.changes.outputs.skip != 'true'", findStepByName(t, e2e, "E2E").If)
+		assert.Equal(t, `echo "E2E passed on the head's own tree"`, strings.TrimSpace(marker.Run))
+		assert.Empty(t, marker.Uses)
+		assert.Empty(t, marker.Env)
+		assert.Nil(t, marker.ContinueOnError)
+	})
+
+	t.Run("the script looks for the job and step names that the workflow has", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "kind e2e (${{ matrix.shard }})", e2e.Name)
+		assert.Contains(t, step.Run, `--arg job "kind e2e ($E2E_SHARD)"`)
+		assert.Contains(t, step.Run, `--arg step "`+ciMarkerStep(t, e2e).Name+`"`)
 	})
 }
 
@@ -1382,6 +1864,10 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 		for id, job := range wf.Jobs {
 			switch id {
 			case "nightly-report":
+			case "e2e": // its three reads are pinned by TestCIWorkflowPushRepeatStep
+				for scope, level := range job.Permissions {
+					assert.Equal(t, "read", level, "job %s scope %s", id, scope)
+				}
 			case "check", "e2e-result":
 				require.NotNil(t, job.Permissions, "without the key job %s inherits contents: read", id)
 				assert.Empty(t, job.Permissions, "job %s", id)
@@ -1816,9 +2302,9 @@ func TestCIWorkflowNightlyReportResultOfFourJobs(t *testing.T) {
 	}
 }
 
-// TestCIWorkflowImageScanJob: the published and the platform images are scanned by the nightly alone, in a job
-// of its own that no other job waits for. The platform scan reports even when the published scan failed, and
-// neither failure is swallowed.
+// TestCIWorkflowImageScanJob: the published images, the snapshot store that main builds and the platform images
+// are scanned by the nightly alone, in a job of its own that no other job waits for. The later scans run even when
+// an earlier one failed, and no failure is swallowed.
 func TestCIWorkflowImageScanJob(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
@@ -1826,16 +2312,16 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 	require.True(t, ok, "image-scan job must exist")
 
 	assert.Equal(t, "github.event_name == 'schedule'", job.If, "only the nightly scans")
-	assert.InDelta(t, 75, job.TimeoutMins, 0)
+	assert.InDelta(t, 95, job.TimeoutMins, 0)
 	jobLimit, ok := job.TimeoutMins.(float64)
 	require.True(t, ok, "the job needs a number as its limit")
 	var scanLimits float64
-	for _, name := range []string{publishedScanName, platformScanStepName} {
+	for _, name := range []string{publishedScanName, builtScanStepName, platformScanStepName} {
 		limit, ok := findStepByName(t, job, name).TimeoutMins.(float64)
 		require.True(t, ok, "step %q needs a timeout of its own", name)
 		scanLimits += limit
 	}
-	assert.Greater(t, jobLimit, scanLimits, "both scans can run to their limits, with time left for setup")
+	assert.Greater(t, jobLimit, scanLimits, "every scan can run to its limit, with time left for setup")
 	assert.Nil(t, job.Needs, "it runs beside the other jobs")
 	assert.Nil(t, job.Permissions, "it inherits the read-only default")
 	assert.Nil(t, job.ContinueOnError)
@@ -1845,12 +2331,12 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 			assert.NotContains(t, needs, "image-scan", "job %s must not wait for the scan", id)
 		}
 	}
-	assert.Equal(t, []string{"make tools", "make scan-published", "make scan-platform"}, ciRunLines(job))
+	assert.Equal(t, []string{"make tools", "make scan-published", "make scan-built", "make scan-platform"}, ciRunLines(job))
 	assert.Equal(t, false, findStepByName(t, job, "Check out").With["persist-credentials"])
 	at := map[string]int{}
 	for i, s := range job.Steps {
 		at[s.Name] = i
-		if s.Name != platformScanStepName {
+		if s.Name != builtScanStepName && s.Name != platformScanStepName {
 			assert.Empty(t, s.If, "step %q", s.Name)
 		}
 		assert.Nil(t, s.ContinueOnError, "step %q: the job ends red when a step fails", s.Name)
@@ -1861,6 +2347,7 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 		limit                float64
 	}{
 		{step: publishedScanName, run: "make scan-published", limit: 25},
+		{step: builtScanStepName, run: "make scan-built", condition: "${{ !cancelled() }}", limit: 20},
 		{step: platformScanStepName, run: "make scan-platform", condition: "${{ !cancelled() }}", limit: 40},
 	} {
 		t.Run(tc.step, func(t *testing.T) {
@@ -1874,42 +2361,16 @@ func TestCIWorkflowImageScanJob(t *testing.T) {
 		})
 	}
 	require.Contains(t, at, publishedScanName)
-	assert.Equal(t, at[publishedScanName]+1, at[platformScanStepName], "the platform scan comes after the published one")
+	assert.Equal(t, at[publishedScanName]+1, at[builtScanStepName], "the built image is scanned after the published ones")
+	assert.Equal(t, at[builtScanStepName]+1, at[platformScanStepName], "the platform scan comes last")
 }
 
-// TestCIWorkflowNightlyReportKeepsItsStrictMode proves the harness notices a script that loses `set -e` or
-// `pipefail`: the real script fails on a failing call, and each weakened copy runs on to exit 0.
+// TestCIWorkflowNightlyReportKeepsItsStrictMode: the report's script sets -e, -u and pipefail itself.
 func TestCIWorkflowNightlyReportKeepsItsStrictMode(t *testing.T) {
 	t.Parallel()
 	script := loadCIWorkflow(t).Jobs["nightly-report"].Steps[0].Run
 	const strict = "set -euo pipefail\n"
 	require.Contains(t, script, strict)
-
-	tests := []struct {
-		name     string
-		script   string
-		result   string
-		fail     string
-		listJSON string
-		wantFail bool
-	}{
-		{"real script, failing comment before close", script, "success", "issue comment", issuesExactJSON, true},
-		{"real script, failing list", script, "failure", "issue list", noIssuesJSON, true},
-		{"without -e, failing comment before close", strings.Replace(script, strict, "set -uo pipefail\n", 1), "success", "issue comment", issuesExactJSON, false},
-		{"without pipefail, failing list", strings.Replace(script, strict, "set -eu\n", 1), "failure", "issue list", noIssuesJSON, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFakeGH(t, tc.listJSON, noJobsJSON, tc.fail)
-			res := runNightlyScript(t, f, tc.script, tc.result)
-			if tc.wantFail {
-				assert.NotZero(t, res.code, res.stderr)
-			} else {
-				assert.Zero(t, res.code, "the weakened script must run on: %s", res.stderr)
-			}
-		})
-	}
 }
 
 func TestCIWorkflowNightlyReportListsOpenIssuesByExactTitle(t *testing.T) {

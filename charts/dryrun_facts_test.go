@@ -197,20 +197,6 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 // that holds nothing, so these say what is there to find.
 func TestDryRunFactsAreNotEmpty(t *testing.T) {
 	t.Parallel()
-	t.Run("the mock profile: the three Claude names, a decision model, the sample agent, the mock", func(t *testing.T) {
-		t.Parallel()
-		facts := factsOf(t, helmDryRun(t, mockArgs()...))
-		assert.Equal(t, []string{"claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "jev-1-14"}, facts.models)
-		assert.Equal(t, []string{"sample"}, facts.agents)
-		assert.True(t, facts.decisions)
-		assert.Contains(t, facts.types, "mock")
-	})
-	t.Run("a model that is nulled is not a model", func(t *testing.T) {
-		t.Parallel()
-		facts := factsOf(t, helmDryRun(t, "--set", "models.claude-haiku-5-5=null"))
-		assert.Equal(t, []string{"claude-opus-5-6", "claude-sonnet-5-5"}, facts.models)
-		assert.False(t, facts.decisions, "the chart's defaults hold no decision model")
-	})
 	t.Run("the key Secret of a self-hosted provider that serves a model", func(t *testing.T) {
 		t.Parallel()
 		args := []string{

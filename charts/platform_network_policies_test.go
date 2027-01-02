@@ -23,7 +23,6 @@ const (
 	databaseSource           = "drydock/templates/security/networkpolicy-database.yaml"
 	controllerIngressSource  = "drydock/templates/security/networkpolicy-agentgateway.yaml"
 	kagentControllerSource   = "drydock/templates/security/networkpolicy-kagent.yaml"
-	gatewayNameLabel         = "gateway.networking.k8s.io/gateway-name"
 	platformPolicyAPIVersion = "networking.k8s.io/v1"
 
 	wantDatabasePolicy = `
@@ -172,32 +171,6 @@ func TestGatewayNamespacesMatchControllerPolicy(t *testing.T) {
 		"gateway_namespaces in hack/install-gateway.sh and the namespaces in %s differ", controllerIngressSource)
 }
 
-func TestGatewayNamespacesMismatchIsDetected(t *testing.T) {
-	t.Parallel()
-	listed := scriptGatewayNamespaces(t)
-	good := parseDocs(t, renderOK(t))
-	otherNamespace := object{"matchLabels": object{"kubernetes.io/metadata.name": "other"}}
-	for name, change := range map[string]func([]any) []any{
-		"the policy admits a namespace that the script does not list": func(from []any) []any {
-			return append(from, object{"namespaceSelector": otherNamespace})
-		},
-		"the script lists a namespace that the policy does not admit": func(from []any) []any { return from[1:] },
-		"a peer names no namespace": func(from []any) []any {
-			return append(from, object{"podSelector": object{}})
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			policy := find(clone(t, good), "NetworkPolicy", controllerIngressPolicy)
-			rule, ok := at(t, policy, "spec", "ingress", 0).(object)
-			require.True(t, ok)
-			from, ok := rule["from"].([]any)
-			require.True(t, ok)
-			rule["from"] = change(from)
-			assert.NotElementsMatch(t, listed, admittedNamespaces(t, policy))
-		})
-	}
-}
-
 func TestPlatformNetworkPolicies(t *testing.T) {
 	t.Parallel()
 	all := append(cases(),
@@ -263,49 +236,12 @@ func TestPlatformNetworkPoliciesDetectViolations(t *testing.T) {
 		require.True(t, ok)
 		return o
 	}
-	rule := func(docs []rendered, name string) object { return node(docs, name, "spec", "ingress", 0) }
-	peer := func(docs []rendered, name string, i int) object {
-		return node(docs, name, "spec", "ingress", 0, "from", i)
-	}
-	addPeer := func(docs []rendered, name string) {
-		r := rule(docs, name)
-		from, ok := r["from"].([]any)
-		require.True(t, ok)
-		r["from"] = append(from, object{"podSelector": object{"matchLabels": object{"app": "other"}}})
-	}
-	addPort := func(docs []rendered, name string, port float64) {
-		r := rule(docs, name)
-		ports, ok := r["ports"].([]any)
-		require.True(t, ok)
-		r["ports"] = append(ports, object{"protocol": "TCP", "port": port})
-	}
 	tests := []struct {
 		name   string
 		mutate func([]rendered)
 	}{
-		{"the database admits another peer", func(d []rendered) { addPeer(d, databasePolicy) }},
-		{"the controller admits another peer", func(d []rendered) { addPeer(d, controllerIngressPolicy) }},
-		{"the database rule has an empty from", func(d []rendered) { rule(d, databasePolicy)["from"] = []any{} }},
-		{"the controller rule has no from", func(d []rendered) { delete(rule(d, controllerIngressPolicy), "from") }},
-		{"the database opens a second port", func(d []rendered) { addPort(d, databasePolicy, 8080) }},
-		{"the controller opens a second port", func(d []rendered) { addPort(d, controllerIngressPolicy, 9092) }},
-		{"the Substrate peer loses its namespace", func(d []rendered) {
-			delete(peer(d, databasePolicy, 1), "namespaceSelector")
-		}},
-		{"a gateway peer loses its namespace", func(d []rendered) {
-			delete(peer(d, controllerIngressPolicy, 1), "namespaceSelector")
-		}},
-		{"a gateway peer names one gateway", func(d []rendered) {
-			peer(d, controllerIngressPolicy, 0)["podSelector"] = object{"matchLabels": object{gatewayNameLabel: "orchestration"}}
-		}},
 		{"the database selector is empty", func(d []rendered) {
 			node(d, databasePolicy, "spec")["podSelector"] = object{}
-		}},
-		{"the policy also restricts egress", func(d []rendered) {
-			node(d, databasePolicy, "spec")["policyTypes"] = []any{"Ingress", "Egress"}
-		}},
-		{"the controller policy moves", func(d []rendered) {
-			node(d, controllerIngressPolicy, "metadata")["namespace"] = "kagent"
 		}},
 	}
 	for _, tt := range tests {

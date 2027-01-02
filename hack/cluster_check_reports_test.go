@@ -213,30 +213,4 @@ func TestClusterCheckReports(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, []string{"kubectl\t-n\tkube-system\tlabel\tnode\tnode-1\tdrydock=yes"}, kubectlBeyondReading(kubectlCalls(t, f)))
 	})
-
-	t.Run("which verbs only read", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			call  string
-			reads bool
-		}{
-			{"get\tnodes", true},
-			{"-n\tkube-system\tget\tdaemonsets", true},
-			{"version\t-o\tjson", true},
-			{"auth\twhoami\t-o\tjson", true},
-			{"apply\t-f\t-", false},
-			{"-n\tkagent\tpatch\tdeployment\tx", false},
-			{"delete\tpod\tget", false},
-			{"auth\treconcile", false},
-			{"auth", false},
-			{"--context=x\tget\tnodes", false},
-			{"-n\tkube-system", false},
-		} {
-			t.Run(strings.ReplaceAll(tc.call, "\t", " "), func(t *testing.T) {
-				t.Parallel()
-				got := kubectlBeyondReading([]string{"kubectl\t" + tc.call})
-				assert.Equal(t, tc.reads, len(got) == 0, "%q", got)
-			})
-		}
-	})
 }

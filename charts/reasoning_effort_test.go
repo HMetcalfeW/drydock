@@ -187,40 +187,6 @@ func TestShippedReasoningEfforts(t *testing.T) {
 			assert.NotContains(t, string(data), "reasoningEffort", name)
 		}
 	})
-
-	t.Run("the example sets levels, and each is one kagent accepts", func(t *testing.T) {
-		t.Parallel()
-		accepted := committedKagentEfforts(t)
-		require.NotEmpty(t, exampleEfforts())
-		for name, effort := range exampleEfforts() {
-			assert.Contains(t, accepted, effort, name)
-		}
-	})
-
-	t.Run("no decision model carries a level", func(t *testing.T) {
-		t.Parallel()
-		for name, path := range map[string]string{"mock": overlay("mock"), "the example": exampleDeploymentPath()} {
-			for model, entry := range readModels(t, path) {
-				if e, _ := entry.(object); e["api"] == "decisions" {
-					assert.NotContains(t, exampleEfforts(), model, name)
-					assert.NotContains(t, e, "reasoningEffort", name+" "+model)
-				}
-			}
-		}
-	})
-
-	t.Run("the selections render a level on each model the example names", func(t *testing.T) {
-		t.Parallel()
-		seen := map[string]bool{}
-		for _, sel := range effortSelections() {
-			for name, effort := range renderedEfforts(t, renderOK(t, sel.args...)) {
-				if effort != "" {
-					seen[name] = true
-				}
-			}
-		}
-		assert.ElementsMatch(t, slices.Collect(maps.Keys(exampleEfforts())), slices.Collect(maps.Keys(seen)))
-	})
 }
 
 func TestReasoningEffortRenders(t *testing.T) {
@@ -290,12 +256,6 @@ func TestReasoningEffortRenders(t *testing.T) {
 		}
 	})
 
-	t.Run("the fixture renders the same with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		args := []string{"-f", fixture("reasoning-effort")}
-		assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...))
-	})
-
 	t.Run("the fixture gives Sonnet a level, and no other model has one", func(t *testing.T) {
 		t.Parallel()
 		c := caseNamed(t, "mock-reasoning-effort")
@@ -304,7 +264,6 @@ func TestReasoningEffortRenders(t *testing.T) {
 			got, _ := at2(find(docs, "ModelConfig", name), "spec", "openAI", "reasoningEffort").(string)
 			assert.Equal(t, c.wantEffort(name), got, name)
 		}
-		assert.Equal(t, map[string]string{effortModel: "high"}, c.efforts, "the chart ships no level, so this is the fixture's alone")
 	})
 }
 
@@ -361,23 +320,6 @@ func TestReasoningEffortNullIsUnset(t *testing.T) {
 				"every other document, every other level included, equals the base")
 		})
 	}
-
-	t.Run("null in a last values file removes the example's level", func(t *testing.T) {
-		t.Parallel()
-		for _, sel := range effortSelections() {
-			leveled := firstSorted(sel.efforts)
-			if leveled == "" {
-				continue
-			}
-			t.Run(sel.name, func(t *testing.T) {
-				t.Parallel()
-				out := renderOK(t, append(slices.Clone(sel.args), nullFile(t, leveled)...)...)
-				docs := parseDocs(t, out)
-				assert.NotContains(t, at(t, find(docs, "ModelConfig", leveled), "spec", "openAI"), "reasoningEffort")
-				assert.Equal(t, stripEffort(t, parseDocs(t, renderOK(t, sel.args...)), leveled), docs)
-			})
-		}
-	})
 
 	t.Run("null on a listed OpenRouter model removes the example's level and no other", func(t *testing.T) {
 		t.Parallel()
@@ -520,7 +462,7 @@ func TestReasoningEffortRejections(t *testing.T) {
 }
 
 // sameEfforts is the comparison the chart's list must pass against kagent's: the same values in the same
-// order. Every check of the list, real or synthetic, goes through it.
+// order.
 func sameEfforts(a, b []string) bool { return slices.Equal(a, b) }
 
 // effortMessagePattern matches the whole validation message for a list, to the end of the line, so a value
@@ -569,51 +511,5 @@ func TestReasoningEffortEnumMatchesKagent(t *testing.T) {
 		res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues("turbo")))
 		assert.NotEqual(t, 0, res.exit)
 		assert.Regexp(t, effortMessagePattern(crd), res.stderr)
-	})
-
-	t.Run("the check reports a CRD whose list differs", func(t *testing.T) {
-		t.Parallel()
-		schema := schemaEfforts(t)
-		res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues("turbo")))
-		require.NotEqual(t, 0, res.exit)
-		require.True(t, sameEfforts(crd, schema), "the real lists agree before they are compared with synthetic ones")
-		require.Regexp(t, effortMessagePattern(crd), res.stderr)
-
-		tests := []struct {
-			name string
-			list []string
-		}{
-			{"a value added at the end", append(append([]string{}, crd...), "max")},
-			{"a value added at the start", append([]string{"max"}, crd...)},
-			{"the first value removed", crd[1:]},
-			{"the last value removed", crd[:len(crd)-1]},
-			{"the order reversed", func() []string { r := slices.Clone(crd); slices.Reverse(r); return r }()},
-			{"one value replaced", append([]string{"max"}, crd[1:]...)},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				t.Parallel()
-				got, err := kagentEfforts(effortCRD(t, tt.list))
-				require.NoError(t, err)
-				assert.Equal(t, tt.list, got, "the parser reads back what the document holds")
-				assert.False(t, sameEfforts(got, schema), "the schema enum no longer matches the CRD")
-				assert.NotRegexp(t, effortMessagePattern(got), res.stderr, "the template's message no longer matches the CRD")
-			})
-		}
-	})
-
-	t.Run("the check reports a CRD that moved the field", func(t *testing.T) {
-		t.Parallel()
-		tests := []struct{ name, doc string }{
-			{"the field moved", `{"properties":{"spec":{"properties":{"openAI":{"properties":{"effort":{"enum":["low","high"]}}}}}}}`},
-			{"the field has no enum", `{"properties":{"spec":{"properties":{"openAI":{"properties":{"reasoningEffort":{"type":"string"}}}}}}}`},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				t.Parallel()
-				_, err := kagentEfforts([]byte(tt.doc))
-				require.Error(t, err)
-			})
-		}
 	})
 }

@@ -443,14 +443,25 @@ func TestMakeImageLoadBuildsHostArchOnly(t *testing.T) {
 		t.Parallel()
 		f := makeFixture(t)
 		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
+		f.stubSnapshotCheck(t, "")
 		res := f.make(t, "image")
 		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, []string{"check-snapshot-image.sh"}, f.callsTo(t, "check-snapshot-image.sh"))
 		assert.Equal(t, []string{
 			"docker\tbuild\t--platform\tlinux/amd64\t-t\tdrydock/mock-llm:dev-amd64\t.",
 			"docker\tbuild\t--platform\tlinux/arm64\t-t\tdrydock/mock-llm:dev-arm64\t.",
 			"docker\tversion\t--format\t{{.Server.Arch}}",
 			"docker\ttag\tdrydock/mock-llm:dev-arm64\tdrydock/mock-llm:dev",
 		}, f.callsTo(t, "docker"))
+	})
+	t.Run("make image fails when the snapshot store image check fails", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
+		f.stubSnapshotCheck(t, "exit 1")
+		res := f.make(t, "image")
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Equal(t, []string{"check-snapshot-image.sh"}, f.callsTo(t, "check-snapshot-image.sh"))
 	})
 }
 

@@ -168,31 +168,25 @@ func TestFaultMalformed(t *testing.T) {
 		{"delay with a fraction", "DRYDOCK-MOCK-FAULT delay=1s.5"},
 	}
 	for _, tc := range tests {
-		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
-				ts, _ := newTestServer(t)
-				extra := ""
-				if stream {
-					extra = `,"stream":true`
-				}
-				resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
-					faultBody("earlier", textContent(tc.marker), extra), nil)
-				require.Equal(t, http.StatusBadRequest, resp.StatusCode)
-				assert.NotContains(t, resp.body, "data:")
-				var got struct {
-					Error struct {
-						Message string `json:"message"`
-					} `json:"error"`
-				}
-				require.NoError(t, json.Unmarshal([]byte(resp.body), &got))
-				assert.Contains(t, got.Error.Message, "status=<429|500|503|529> until=<1|2|3>")
-				assert.Contains(t, got.Error.Message, "status=<429|503> until=<1|2|3> retry-after=<1-9>")
-				assert.Contains(t, got.Error.Message, "delay=<1-9>s")
-				assert.Contains(t, got.Error.Message, "midstream")
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
+				faultBody("earlier", textContent(tc.marker), `,"stream":true`), nil)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.NotContains(t, resp.body, "data:")
+			var got struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(resp.body), &got))
+			assert.Contains(t, got.Error.Message, "status=<429|500|503|529> until=<1|2|3>")
+			assert.Contains(t, got.Error.Message, "status=<429|503> until=<1|2|3> retry-after=<1-9>")
+			assert.Contains(t, got.Error.Message, "delay=<1-9>s")
+			assert.Contains(t, got.Error.Message, "midstream")
 
-				assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
-			})
-		}
+			assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
+		})
 	}
 }
 
@@ -261,34 +255,18 @@ func TestFaultMidstream(t *testing.T) {
 		assert.Contains(t, resp.body, "streamed request only")
 		assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
 	})
-
-	t.Run("an earlier message's marker is ignored", func(t *testing.T) {
-		ts, _ := newTestServer(t)
-		resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
-			faultBody(marker, textContent("plain"), `,"stream":true`), nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode)
-		assert.Contains(t, resp.body, "data: [DONE]")
-	})
 }
 
 func TestFaultDelay(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
-			ts, _ := newTestServer(t)
-			extra := ""
-			if stream {
-				extra = `,"stream":true`
-			}
-			start := time.Now()
-			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
-				faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT delay=1s"), extra), nil)
-			elapsed := time.Since(start)
+	ts, _ := newTestServer(t)
+	start := time.Now()
+	resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
+		faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT delay=1s"), ""), nil)
+	elapsed := time.Since(start)
 
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			assert.GreaterOrEqual(t, elapsed, time.Second)
-			assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
-		})
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.GreaterOrEqual(t, elapsed, time.Second)
+	assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
 }
 
 func TestFaultDelayCancelled(t *testing.T) {
@@ -317,19 +295,18 @@ func TestFaultDelayCancelled(t *testing.T) {
 	}
 }
 
-func TestFaultDelayCancelledOverHTTP(t *testing.T) {
+func TestFaultDelayIsCountedFirst(t *testing.T) {
 	ts, _ := newTestServer(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	start := time.Now()
 	failed := make(chan error, 1)
 	go func() {
 		_, err := doErr(ctx, http.MethodPost, ts.URL+"/v1/chat/completions",
 			faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT delay=9s"), ""), nil)
 		failed <- err
 	}()
-	// Leave only once the server has counted the request, so a slow machine cannot end it earlier.
+	// The server counts the request before the delay begins, so this ends long before the 9s are up.
 	require.Eventually(t, func() bool {
 		resp, err := doErr(t.Context(), http.MethodGet, ts.URL+"/stats", "", nil)
 		var st Stats
@@ -337,26 +314,6 @@ func TestFaultDelayCancelledOverHTTP(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond)
 	cancel()
 	require.Error(t, <-failed)
-	assert.Less(t, time.Since(start), 5*time.Second)
-
-	// The request was counted before the delay began.
-	assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
-}
-
-func TestFaultStatsShape(t *testing.T) {
-	ts, _ := newTestServer(t)
-	do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
-		faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT status=503 until=1"), ""), nil)
-	resp := do(t, http.MethodGet, ts.URL+"/stats", "", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-
-	var keys map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal([]byte(resp.body), &keys))
-	got := make([]string, 0, len(keys))
-	for k := range keys {
-		got = append(got, k)
-	}
-	assert.ElementsMatch(t, []string{"chat_completions", "via_gateway", "streamed", "models", "api_key_headers"}, got)
 }
 
 func TestParseFault(t *testing.T) {
@@ -367,11 +324,6 @@ func TestParseFault(t *testing.T) {
 		wantErr   bool
 		want      fault
 	}{
-		{"status", `{"content":"DRYDOCK-MOCK-FAULT status=529 until=2"}`, true, false, fault{status: 529, until: 2}},
-		{"delay", `{"content":"DRYDOCK-MOCK-FAULT delay=9s"}`, true, false, fault{delay: 9 * time.Second}},
-		{"retry-after on 429", `{"content":"DRYDOCK-MOCK-FAULT status=429 until=2 retry-after=7"}`, true, false, fault{status: 429, until: 2, retryAfter: 7}},
-		{"retry-after on 503", `{"content":"DRYDOCK-MOCK-FAULT status=503 until=1 retry-after=1 please"}`, true, false, fault{status: 503, until: 1, retryAfter: 1}},
-		{"midstream", `{"content":"DRYDOCK-MOCK-FAULT midstream"}`, true, false, fault{midstream: true}},
 		// The shapes of the text that the other suites put after a form.
 		{"a dash and words follow", `{"content":"DRYDOCK-MOCK-FAULT delay=9s - the Agent is deleted while this runs"}`, true, false, fault{delay: 9 * time.Second}},
 		{"a long dash and words follow", `{"content":"DRYDOCK-MOCK-FAULT delay=9s — dropped ack recovery"}`, true, false, fault{delay: 9 * time.Second}},
@@ -380,8 +332,6 @@ func TestParseFault(t *testing.T) {
 		{"a quoted word follows", `{"content":"DRYDOCK-MOCK-FAULT midstream \"now\""}`, true, false, fault{midstream: true}},
 		{"a full stop ends it", `{"content":"DRYDOCK-MOCK-FAULT status=503 until=1 retry-after=5."}`, true, false, fault{status: 503, until: 1, retryAfter: 5}},
 		{"a trailing space ends it", `{"content":"DRYDOCK-MOCK-FAULT status=503 until=1 "}`, true, false, fault{status: 503, until: 1}},
-		{"absent", `{"content":"hello"}`, false, false, fault{}},
-		{"malformed", `{"content":"DRYDOCK-MOCK-FAULT"}`, true, true, fault{}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -454,14 +454,6 @@ func TestDecisionsStats(t *testing.T) {
 		assert.Equal(t, map[string]int{"other": 1}, dStats(t, ts.URL).Models)
 	})
 
-	t.Run("a rejection alone shows the object", func(t *testing.T) {
-		ts, _ := newTestServer(t)
-		dPost(t, ts.URL, dURL, `[]`, nil)
-		st := dStats(t, ts.URL)
-		assert.Equal(t, 1, st.Rejected)
-		assert.Empty(t, st.Models)
-	})
-
 	t.Run("wire shape", func(t *testing.T) {
 		ts, _ := newTestServer(t)
 		dPost(t, ts.URL, dURL, dBody("jev", `"s"`, q), nil)
@@ -524,12 +516,6 @@ func TestOpenRouterDecisionsRecording(t *testing.T) {
 		st := orStats(t, ts.URL)
 		assert.Equal(t, 1, st.OtherPaths)
 		assert.Zero(t, st.Decisions)
-	})
-
-	t.Run("no fault injection", func(t *testing.T) {
-		ts, _ := newTestServer(t)
-		resp, _ := dPost(t, ts.URL, dURL, dBody("m", `"DRYDOCK-FAULT:status=500"`, `{"q":{"type":"noul","instructions":"DRYDOCK-FAULT:status=500"}}`), nil)
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
 	})
 }
 

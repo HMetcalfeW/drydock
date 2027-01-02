@@ -479,15 +479,19 @@ func TestImage(t *testing.T) {
 	file := string(data)
 	stages := strings.Split(file, "\nFROM ")
 	runtime := stages[len(stages)-1]
-	assert.Contains(t, runtime, "ghcr.io/kagent-dev/kagent/golang-adk@sha256:")
+	base, _, _ := strings.Cut(runtime, "\n")
+	assert.Equal(t, "scratch", base, "the image holds only what is copied into it")
 	assert.Contains(t, runtime, "\nUSER 65532:65532\n")
 	assert.Contains(t, runtime, "\nENTRYPOINT [\"/snapshot-store\"]\n")
 	assert.NotContains(t, runtime, "\nRUN ", "nothing is installed")
-	versions, err := os.ReadFile("../../install/versions.env")
-	require.NoError(t, err)
-	for line := range strings.Lines(string(versions)) {
-		if version, ok := strings.CutPrefix(strings.TrimSpace(line), "GO_VERSION="); ok {
-			assert.Contains(t, file, "golang:"+version+"@sha256:")
+	var kagent []string
+	for _, stage := range stages[1:] {
+		if from, _, _ := strings.Cut(stage, "\n"); strings.HasSuffix(from, " AS kagent") {
+			kagent = append(kagent, stage)
 		}
 	}
+	require.Len(t, kagent, 1, "git comes from one stage, named kagent")
+	assert.Regexp(t, `^ghcr\.io/kagent-dev/kagent/golang-adk@sha256:[0-9a-f]{64} AS kagent\n`, kagent[0])
+	assert.NotContains(t, kagent[0], "\nRUN ", "nothing runs in it")
+	assert.Regexp(t, `(?m)^FROM .*\bgolang:[^@\s]+@sha256:`, file, "the builder is pinned by digest")
 }

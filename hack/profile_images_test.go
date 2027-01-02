@@ -3,6 +3,7 @@ package hack_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -83,11 +84,7 @@ func TestProfileOffKindImages(t *testing.T) {
 	)
 	mockImage := "mock:\n  image: " + pinned("mock-llm") + "\n"
 	orchestration := func(enabled bool, filter, store string) string {
-		state := "false"
-		if enabled {
-			state = "true"
-		}
-		return "orchestration:\n  enabled: " + state + "\n  hostname: orchestration.test\n  tlsSecretRef: orchestration-tls\n" +
+		return "orchestration:\n  enabled: " + strconv.FormatBool(enabled) + "\n  hostname: orchestration.test\n  tlsSecretRef: orchestration-tls\n" +
 			"  filterImage: " + filter + "\n  snapshotImage: \"" + store + "\"\n" +
 			"  allowedSubjects:\n    - system:serviceaccount:kagent:caller\n"
 	}

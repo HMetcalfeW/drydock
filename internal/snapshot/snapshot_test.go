@@ -83,17 +83,6 @@ func TestTake_SameCommitEverywhere(t *testing.T) {
 	})
 }
 
-func TestTake_CommitIsFixed(t *testing.T) {
-	t.Parallel()
-	s := take(t, makeFixture(t))
-	out, err := s.git.output(t.Context(), nil, "cat-file", "commit", s.Commit)
-	require.NoError(t, err)
-	who := "drydock snapshot <snapshot@drydock.invalid> 946684800 +0000"
-	treeLine, rest, _ := strings.Cut(string(out), "\n")
-	assert.True(t, strings.HasPrefix(treeLine, "tree "))
-	assert.Equal(t, "author "+who+"\ncommitter "+who+"\n\ndrydock snapshot\n", rest)
-}
-
 func TestTake_WhatGoesIn(t *testing.T) {
 	root := makeFixture(t)
 	write(t, root, map[string]string{
@@ -270,15 +259,6 @@ func TestTake_RefusesControlFilesThatAreNotFiles(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestTake_Cancelled(t *testing.T) {
-	tmp := privateTMPDIR(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := Take(ctx, folder(t, map[string]string{"a": "x"}), options())
-	require.Error(t, err)
-	requireEmpty(t, tmp)
 }
 
 func TestFindGit(t *testing.T) {

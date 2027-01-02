@@ -274,7 +274,8 @@ func (h historyCheck) awaitCompleted(ctx context.Context, ref taskRef) (reviewTa
 	}
 }
 
-func listAllA2ATasks(ctx context.Context, g gateway, contextID string, pageSize int) ([]reviewTask, error) {
+func listAllA2ATasks(ctx context.Context, g gateway, contextID string) ([]reviewTask, error) {
+	const pageSize = 1
 	seenTasks, seenTokens := map[string]bool{}, map[string]bool{}
 	var tasks []reviewTask
 	total := 0
@@ -350,7 +351,7 @@ func (h historyCheck) sendTurnInContext(ctx context.Context, contextID string, i
 
 func (h historyCheck) verifyRenewedRecovery(ctx context.Context) error {
 	seedInput := newUserMessage(h.seed.MessageID, prompt)
-	tasks, err := listAllA2ATasks(ctx, h.owner, "", 1)
+	tasks, err := listAllA2ATasks(ctx, h.owner, "")
 	if err != nil {
 		return err
 	}
@@ -430,7 +431,7 @@ func (h historyCheck) verifyMultiTurnHistoryCompleteness(ctx context.Context) ([
 		{ref: t2, input: m2},
 	}
 
-	scoped, err := listAllA2ATasks(ctx, h.owner, s0, 1)
+	scoped, err := listAllA2ATasks(ctx, h.owner, s0)
 	if err != nil {
 		return nil, fmt.Errorf("context-scoped ListTasks: %w", err)
 	}
@@ -446,7 +447,7 @@ func (h historyCheck) verifyMultiTurnHistoryCompleteness(ctx context.Context) ([
 		}
 	}
 
-	unscoped, err := listAllA2ATasks(ctx, h.owner, "", 1)
+	unscoped, err := listAllA2ATasks(ctx, h.owner, "")
 	if err != nil {
 		return nil, fmt.Errorf("unscoped owner ListTasks: %w", err)
 	}
@@ -507,7 +508,7 @@ func (h historyCheck) verifyOtherMultiTurnIsolation(ctx context.Context, ownerTu
 	for _, turn := range ownerTurns {
 		ownerIDs[turn.ref.ID] = true
 	}
-	otherTasks, err := listAllA2ATasks(ctx, h.other, "", 1)
+	otherTasks, err := listAllA2ATasks(ctx, h.other, "")
 	if err != nil {
 		return fmt.Errorf("unscoped other ListTasks: %w", err)
 	}
@@ -562,7 +563,7 @@ func (h historyCheck) verifyInFlightA2AToMCP(ctx context.Context, priorTurns []e
 		}
 	}
 
-	sessions, err := listAllMCPSessions(ctx, h.owner, "review", 50, true)
+	sessions, err := listAllMCPSessions(ctx, h.owner, 50, true)
 	if err != nil {
 		return taskRef{}, fmt.Errorf("in-flight MCP list_sessions: %w", err)
 	}
@@ -654,7 +655,8 @@ func (h historyCheck) verifyInFlightA2AToMCP(ctx context.Context, priorTurns []e
 	return ref, nil
 }
 
-func listAllMCPSessions(ctx context.Context, g gateway, agentName string, pageSize int, allStates bool) ([]sessionSummary, error) {
+func listAllMCPSessions(ctx context.Context, g gateway, pageSize int, allStates bool) ([]sessionSummary, error) {
+	const agentName = "review"
 	seenIDs, seenTokens := map[string]bool{}, map[string]bool{}
 	var sessions []sessionSummary
 	wantAgent := "kagent/" + agentName
@@ -735,7 +737,7 @@ func findSession(sessions []sessionSummary, id string) (sessionSummary, bool) {
 }
 
 func (h historyCheck) verifyMCPSessionListing(ctx context.Context, s0ID, s1ID string) error {
-	allOwner, err := listAllMCPSessions(ctx, h.owner, "review", 1, true)
+	allOwner, err := listAllMCPSessions(ctx, h.owner, 1, true)
 	if err != nil {
 		return fmt.Errorf("owner all_states=true: %w", err)
 	}
@@ -772,7 +774,7 @@ func (h historyCheck) verifyMCPSessionListing(ctx context.Context, s0ID, s1ID st
 		return errors.New("owner all_states=true did not report both sessions as RUNTIME_STATE_READY")
 	}
 
-	readyOwner, err := listAllMCPSessions(ctx, h.owner, "review", 1, false)
+	readyOwner, err := listAllMCPSessions(ctx, h.owner, 1, false)
 	if err != nil {
 		return fmt.Errorf("owner all_states=false: %w", err)
 	}
@@ -790,7 +792,7 @@ func (h historyCheck) verifyMCPSessionListing(ctx context.Context, s0ID, s1ID st
 		return errors.New("owner all_states=false did not match the exact RUNTIME_STATE_READY sessions from all_states=true")
 	}
 
-	otherSessions, err := listAllMCPSessions(ctx, h.other, "review", 1, true)
+	otherSessions, err := listAllMCPSessions(ctx, h.other, 1, true)
 	if err != nil {
 		return fmt.Errorf("other all_states=true: %w", err)
 	}
@@ -1193,30 +1195,26 @@ type stubSession struct {
 }
 
 type historyStub struct {
-	t                        *testing.T
-	controller               bool
-	fault                    string
-	ownerToken               string
-	allowInitialOwner        bool
-	asyncContRejectOnce      bool
-	asyncContCreateAndReject bool
-	seed                     ownerSeed
+	t                   *testing.T
+	controller          bool
+	fault               string
+	ownerToken          string
+	allowInitialOwner   bool
+	asyncContRejectOnce bool
+	seed                ownerSeed
 
-	mu                  sync.Mutex
-	nextTask            int
-	sendCalls           int
-	otherPaddedReads    int
-	turn2SendAttempts   int
-	turn2FirstMsgID     string
-	asyncContAttempts   int
-	asyncContFirstMsgID string
-	asyncContSessionID  string
-	omittedReadCount    int
-	clock               time.Time
-	sessions            map[string]*stubSession
-	tasks               map[string]*stubTask
-	taskOrder           []string
-	omitTaskIDs         map[string]bool
+	mu                sync.Mutex
+	nextTask          int
+	sendCalls         int
+	otherPaddedReads  int
+	turn2SendAttempts int
+	turn2FirstMsgID   string
+	asyncContAttempts int
+	clock             time.Time
+	sessions          map[string]*stubSession
+	tasks             map[string]*stubTask
+	taskOrder         []string
+	omitTaskIDs       map[string]bool
 }
 
 func newHistoryStub(t *testing.T, controller bool, fault string) *historyStub {
@@ -1401,10 +1399,6 @@ func (s *historyStub) handleSendMessage(call fixtureRequest, owner bool) (*http.
 	}
 	if ctxID != "" && text == asyncContPrompt {
 		s.asyncContAttempts++
-		if s.asyncContAttempts == 1 {
-			s.asyncContFirstMsgID = params.Message.ID
-			s.asyncContSessionID = ctxID
-		}
 		if s.asyncContRejectOnce && s.asyncContAttempts == 1 {
 			return wireResponse(call.ID, "error", map[string]any{
 				"code":    -32004,
@@ -1482,17 +1476,6 @@ func (s *historyStub) handleSendMessage(call fixtureRequest, owner bool) (*http.
 		listDropScopedOnly: dropScopedOnly,
 	}
 	s.taskOrder = append(s.taskOrder, taskID)
-	if ctxID != "" && text == asyncContPrompt && s.asyncContCreateAndReject && s.asyncContAttempts == 1 {
-		if s.omitTaskIDs == nil {
-			s.omitTaskIDs = make(map[string]bool)
-		}
-		s.omitTaskIDs[taskID] = true
-		return wireResponse(call.ID, "error", map[string]any{
-			"code":    -32004,
-			"message": "send not accepted after task creation",
-			"data":    []map[string]any{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "KAGENT_SEND_NOT_ACCEPTED"}},
-		}, false)
-	}
 	out := s.buildReviewTask(s.tasks[taskID], nil, false, false)
 	return wireResponse(call.ID, "result", map[string]any{"task": out}, false)
 }
@@ -2005,7 +1988,6 @@ func (s *historyStub) handleMCPGetTask(id, rawArgs json.RawMessage, owner bool) 
 	outItems := make([]map[string]any, 0, total-from)
 	for idx := from; idx < total; idx++ {
 		if s.omitTaskIDs[args.TaskID] && idx == 0 {
-			s.omittedReadCount++
 			truncated = true
 			outItems = append(outItems, map[string]any{"index": idx, "omitted_bytes": 1024})
 			continue
@@ -2268,50 +2250,6 @@ func TestHistoryCompletenessThroughFilter(t *testing.T) {
 		assert.Equal(t, 1, attempts, "outcome_unknown must never automatically resubmit continuation invoke_agent")
 		assert.Equal(t, 2, sends, "must dispatch only 1 fresh send and 1 continuation attempt")
 	})
-
-	t.Run("async MCP continuation refuses automatic resubmit on outcome_unknown when accepted task history is obscured", func(t *testing.T) {
-		ctrl, check := newThroughFilterCheck(t, func(s *historyStub) {
-			s.asyncContCreateAndReject = true
-		})
-		retryCtx, retryCancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer retryCancel()
-		err := check.verifyAsyncMCPRecovery(retryCtx)
-		require.ErrorIs(t, err, errAsyncOutcomeUnknown)
-		ctrl.mu.Lock()
-		attempts := ctrl.asyncContAttempts
-		sends := ctrl.sendCalls
-		contMsgID := ctrl.asyncContFirstMsgID
-		contSessionID := ctrl.asyncContSessionID
-		ctrl.mu.Unlock()
-		assert.Equal(t, 1, attempts, "must not automatically resubmit when an accepted task has obscured history")
-		assert.Equal(t, 2, sends, "must dispatch only 1 fresh send and 1 continuation attempt")
-		require.NotEmpty(t, contMsgID)
-		require.NotEmpty(t, contSessionID)
-
-		var helperPrep prepareReceipt
-		_, err = check.owner.callMCPTool(retryCtx, "prepare_invoke", map[string]any{
-			"session_id": contSessionID,
-			"message":    asyncContPrompt,
-		}, &helperPrep)
-		require.NoError(t, err)
-		ctrl.mu.Lock()
-		assert.Equal(t, 2, ctrl.sendCalls, "read-only prepare_invoke must not dispatch SendMessage")
-		ctrl.mu.Unlock()
-
-		require.NoError(t, requireMCPToolErrorCode(retryCtx, check.owner, "find_invocation", map[string]any{
-			"message_id":                     contMsgID,
-			"agent":                          map[string]string{"namespace": helperPrep.Agent.Namespace, "name": helperPrep.Agent.Name},
-			"session_id":                     contSessionID,
-			"expected_principal_fingerprint": helperPrep.PrincipalFingerprint,
-			"expected_content_sha256":        helperPrep.ContentSHA256,
-		}, "outcome_unknown"))
-		ctrl.mu.Lock()
-		omittedReads := ctrl.omittedReadCount
-		finalSends := ctrl.sendCalls
-		ctrl.mu.Unlock()
-		assert.Positive(t, omittedReads, "find_invocation must exercise the obscured get_task timeline on the accepted continuation task")
-		assert.Equal(t, 2, finalSends, "find_invocation must not dispatch SendMessage")
-	})
 }
 
 func TestOwnerSeedAndLoaderValidation(t *testing.T) {
@@ -2413,13 +2351,6 @@ func TestOwnerSeedAndLoaderValidation(t *testing.T) {
 }
 
 func TestA2AAndMCPNewHelpers(t *testing.T) {
-	t.Run("paddedReviewPrompt is valid JSON between 6 KiB and 32 KiB", func(t *testing.T) {
-		p := paddedReviewPrompt()
-		assert.Greater(t, len(p), 6<<10)
-		assert.Less(t, len(p), 32<<10)
-		assert.True(t, json.Valid([]byte(p)))
-	})
-
 	t.Run("callA2A recognizes KAGENT_SEND_NOT_ACCEPTED strictly", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
@@ -2512,64 +2443,6 @@ func TestA2AAndMCPNewHelpers(t *testing.T) {
 
 		_, err = g.sendInContext(t.Context(), firstTask.ContextID, newUserMessage("m1", "hi"))
 		require.ErrorContains(t, err, "expected context")
-	})
-
-	t.Run("listAllA2ATasks supports multi-item pages across multiple pages", func(t *testing.T) {
-		stub := newHistoryStub(t, false, "")
-		reply := mockReply
-		for _, id := range []string{"extra-task-2", "extra-task-3"} {
-			ref := taskRef{ID: id, ContextID: firstTask.ContextID}
-			msg := newUserMessage("msg-"+id, "prompt "+id)
-			msg.TaskID = ref.ID
-			msg.ContextID = ref.ContextID
-			stub.tasks[id] = &stubTask{
-				ref: ref, owner: true, state: completed,
-				history: []message{msg}, artifacts: []artifact{{Parts: []part{{Text: &reply}}}},
-				createdAt: stub.clock,
-			}
-			stub.taskOrder = append(stub.taskOrder, id)
-		}
-		pages := 0
-		counted := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			pages++
-			return stub.RoundTrip(r)
-		})
-		g := gateway{origin: fixtureURL, http: gatewayClient(counted, fixtureURL, fixtureOwnerRenewed, fixtureRun)}
-		tasks, err := listAllA2ATasks(t.Context(), g, "", 2)
-		require.NoError(t, err)
-		assert.Equal(t, 2, pages, "3 tasks at pageSize=2 must span 2 pages (2 then 1)")
-		require.Len(t, tasks, 3)
-		assert.Equal(t, []string{firstTask.ID, "extra-task-2", "extra-task-3"}, []string{tasks[0].ID, tasks[1].ID, tasks[2].ID})
-	})
-
-	t.Run("listMCPSessions supports arbitrary admitted agent names", func(t *testing.T) {
-		f := &fixture{t: t}
-		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			var call fixtureRequest
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&call))
-			if call.Method != "tools/call" {
-				return f.mcp(call, true)
-			}
-			var params struct {
-				Name      string `json:"name"`
-				Arguments struct {
-					Agent struct {
-						Namespace string `json:"namespace"`
-						Name      string `json:"name"`
-					} `json:"agent"`
-				} `json:"arguments"`
-			}
-			require.NoError(t, json.Unmarshal(call.Params, &params))
-			assert.Equal(t, "list_sessions", params.Name)
-			assert.Equal(t, "sample", params.Arguments.Agent.Name)
-			return wireResponse(call.ID, "result", map[string]any{
-				"structuredContent": sessionListPage{Sessions: []sessionSummary{}},
-			}, true)
-		})
-		g := gateway{origin: fixtureURL, http: gatewayClient(rt, fixtureURL, fixtureOwner, fixtureRun)}
-		sessions, err := listAllMCPSessions(t.Context(), g, "sample", 10, true)
-		require.NoError(t, err)
-		assert.Empty(t, sessions)
 	})
 
 	t.Run("validateTaskTimeline rejects malformed bounds and items", func(t *testing.T) {

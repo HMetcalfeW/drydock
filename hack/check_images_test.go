@@ -3,6 +3,7 @@ package hack_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -28,9 +29,11 @@ func configMapOf(claude, kagent string) string {
 		"\n    kagent: " + kagent + "\n"
 }
 
-// storeDockerfile is a two-stage Dockerfile like the store's, shipping base.
-func storeDockerfile(base string) string {
-	return "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:" + digestB + " AS build\nFROM " + base + "\nUSER 65532\n"
+// storeDockerfile is a Dockerfile of the store's shape: it copies from kagent's golang-adk image, its stage named
+// kagent, and ships an image built from scratch.
+func storeDockerfile() string {
+	return "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:" + digestB + " AS build\nFROM " + adkRepo + digestA + " AS kagent\n" +
+		"FROM scratch\nCOPY --from=kagent /usr/bin/git /usr/bin/git\nUSER 65532\n"
 }
 
 func TestCheckImages(t *testing.T) {
@@ -69,7 +72,7 @@ func TestCheckImages(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, "check-images.sh")
-			f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile(adkRepo+digestA))
+			f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile())
 			f.write(t, "images/build-agent/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
 			if tc.dockerfile != "" {
 				f.write(t, "images/claude-subscription/Dockerfile", tc.dockerfile)
@@ -122,7 +125,7 @@ func (f *fixture) assertHelmRanFromRoot(t *testing.T, calls int) {
 func TestCheckImagesIgnoresAChartFolderInTheWorkingDirectory(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, "check-images.sh")
-	f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile(adkRepo+digestA))
+	f.write(t, "images/snapshot-store/Dockerfile", storeDockerfile())
 	f.write(t, "images/claude-subscription/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
 	f.write(t, "images/build-agent/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
 	writeFile(t, filepath.Join(f.rec, "configmap.yaml"), configMapWith(harnessRepo+digestA), 0o600)
@@ -137,10 +140,17 @@ func TestCheckImagesIgnoresAChartFolderInTheWorkingDirectory(t *testing.T) {
 	f.assertHelmRanFromRoot(t, 1)
 }
 
-// TestCheckImagesSnapshotStore: the store's runtime base is the image of kagent's kagent harness.
+// TestCheckImagesSnapshotStore: the store's stage named kagent is the image of kagent's kagent harness, and the
+// stage that ships is FROM scratch.
 func TestCheckImagesSnapshotStore(t *testing.T) {
 	t.Parallel()
 	good := configMapWith(harnessRepo + digestA)
+	matching := storeDockerfile()
+	const notScratch = "images/snapshot-store/Dockerfile does not end in a 'FROM scratch' stage"
+	const noStage = "images/snapshot-store/Dockerfile has no single 'FROM <kagent golang-adk>@sha256:<digest> AS kagent' stage"
+	own := readRepoFile(t, "images", "snapshot-store", "Dockerfile")
+	ownDigest := regexp.MustCompile(regexp.QuoteMeta(adkRepo) + `[a-f0-9]{64}`).FindString(own)
+	require.NotEmpty(t, ownDigest)
 	for _, tc := range []struct {
 		name       string
 		dockerfile string
@@ -148,26 +158,34 @@ func TestCheckImagesSnapshotStore(t *testing.T) {
 		wantCode   int
 		wantStderr string
 	}{
-		{name: "base matches", dockerfile: storeDockerfile(adkRepo + digestA), configMap: good,
+		{name: "base matches", dockerfile: matching, configMap: good, wantStderr: "snapshot-store base image matches kagent"},
+		{name: "the repository's own Dockerfile", dockerfile: own, configMap: configMapOf(harnessRepo+digestA, ownDigest),
 			wantStderr: "snapshot-store base image matches kagent"},
-		{name: "base is stale", dockerfile: storeDockerfile(adkRepo + digestA), configMap: configMapOf(harnessRepo+digestA, adkRepo+digestB),
-			wantCode: 1, wantStderr: "images/snapshot-store/Dockerfile is based on " + adkRepo + digestA},
-		{name: "base is a tag", dockerfile: storeDockerfile("ghcr.io/kagent-dev/kagent/golang-adk:1.1.0"), configMap: good,
-			wantCode: 1, wantStderr: "images/snapshot-store/Dockerfile has no 'FROM"},
-		{name: "a later stage ships something else", dockerfile: storeDockerfile(adkRepo+digestA) + "FROM alpine\n", configMap: good,
-			wantCode: 1, wantStderr: "images/snapshot-store/Dockerfile has no 'FROM"},
-		{name: "chart has no kagent harness image", dockerfile: storeDockerfile(adkRepo + digestA), configMap: configMapOf(harnessRepo+digestA, ""),
+		{name: "base is stale", dockerfile: matching, configMap: configMapOf(harnessRepo+digestA, adkRepo+digestB),
+			wantCode: 1, wantStderr: "the kagent stage of images/snapshot-store/Dockerfile is " + adkRepo + digestA},
+		{name: "base is a tag", dockerfile: strings.Replace(matching, adkRepo+digestA, "ghcr.io/kagent-dev/kagent/golang-adk:1.1.0", 1), configMap: good,
+			wantCode: 1, wantStderr: noStage},
+		{name: "the stage has another name", dockerfile: strings.Replace(matching, "AS kagent", "AS base", 1), configMap: good,
+			wantCode: 1, wantStderr: noStage},
+		{name: "a second stage of that name", dockerfile: "FROM alpine as KAGENT\n" + matching, configMap: good,
+			wantCode: 1, wantStderr: noStage},
+		{name: "two kagent stages", dockerfile: "FROM " + adkRepo + digestB + " AS kagent\n" + matching, configMap: good,
+			wantCode: 1, wantStderr: noStage},
+		{name: "the final stage is the kagent image", dockerfile: "FROM " + adkRepo + digestA + " AS kagent\nFROM " + adkRepo + digestA + "\n",
+			configMap: good, wantCode: 1, wantStderr: notScratch},
+		{name: "a later stage ships something else", dockerfile: matching + "FROM alpine\n", configMap: good,
+			wantCode: 1, wantStderr: notScratch},
+		{name: "a later stage in lower case", dockerfile: matching + "  from alpine\n", configMap: good,
+			wantCode: 1, wantStderr: notScratch},
+		{name: "chart has no kagent harness image", dockerfile: matching, configMap: configMapOf(harnessRepo+digestA, ""),
 			wantCode: 1, wantStderr: "has no harnessImages.kagent"},
-		{name: "no Dockerfile", configMap: good, wantCode: 1, wantStderr: "images/snapshot-store/Dockerfile is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, "check-images.sh")
 			f.write(t, "images/claude-subscription/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
 			f.write(t, "images/build-agent/Dockerfile", "FROM "+harnessRepo+digestA+"\n")
-			if tc.dockerfile != "" {
-				f.write(t, "images/snapshot-store/Dockerfile", tc.dockerfile)
-			}
+			f.write(t, "images/snapshot-store/Dockerfile", tc.dockerfile)
 			writeFile(t, filepath.Join(f.rec, "configmap.yaml"), tc.configMap, 0o600)
 			f.stub(t, "helm", `cat "$REC/configmap.yaml"`)
 			res := f.run(t, "check-images.sh", nil)

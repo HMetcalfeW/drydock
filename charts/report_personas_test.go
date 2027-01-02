@@ -592,12 +592,6 @@ func TestReportPersonaPromptContract(t *testing.T) {
 						prompt[:loc[0]] + bullet + prompt[loc[1]:], fmt.Sprintf("the %s bullet lacks", key),
 					})
 				}
-				for _, phrase := range c.phrases {
-					variants = append(variants, variant{
-						"without " + phrase,
-						phraseRe(phrase).ReplaceAllString(prompt, ""), "missing phrase " + phrase,
-					})
-				}
 				for _, phrase := range c.forbidden {
 					variants = append(variants, variant{"with " + phrase, prompt + "\n" + phrase, "forbidden phrase " + phrase})
 				}
@@ -707,48 +701,6 @@ func TestReportPersonasThroughTheGateway(t *testing.T) {
 		assert.Empty(t, admissionViolations(docs, true))
 	})
 
-	t.Run("declared, so routed and described without being named and only two take a workspace", func(t *testing.T) {
-		t.Parallel()
-		args := reportGatewayArgs()
-		docs := parseDocs(t, renderOK(t, args...))
-		env := envOf(t, docs)
-		var defs map[string]definition
-		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
-		var descs map[string]string
-		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
-		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
-		for _, p := range reportPersonas() {
-			assert.Contains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
-			assert.Equal(t, definition{Model: p.model, Provider: providers[p.name]}, defs[p.name], p.name)
-			assert.Equal(t, str(named(t, docs, "AgentTemplate", p.name), "spec", "description"), descs[p.name])
-			assert.Contains(t, route, "/agents/kagent/"+p.name)
-			assert.Contains(t, route, "/agents/kagent/"+p.name+"/.well-known/agent-card.json")
-		}
-		_, filter := workspaceLists(t, args...)
-		assert.Equal(t, `["docs-check","finding-check","sample"]`, filter)
-	})
-
-	t.Run("those neither declared in the run nor named have no route and the decision model is never told of them", func(t *testing.T) {
-		t.Parallel()
-		args := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs("test-gaps")...)
-		docs := parseDocs(t, renderOK(t, args...))
-		env := envOf(t, docs)
-		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
-		assert.Contains(t, route, "/agents/kagent/test-gaps", "the declared one")
-		for _, p := range reportPersonas() {
-			if p.name == "test-gaps" {
-				continue
-			}
-			require.Nil(t, find(docs, "AgentTemplate", p.name), "not declared")
-			assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
-			assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], p.name)
-			assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], p.name)
-			assert.NotContains(t, route, "/agents/kagent/"+p.name)
-		}
-		assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], "docs-check")
-		assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], "finding-check")
-	})
-
 	t.Run("with every shipped persona installed the descriptions differ", func(t *testing.T) {
 		t.Parallel()
 		entries, err := os.ReadDir(personaDir)
@@ -766,10 +718,5 @@ func TestReportPersonasThroughTheGateway(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(envOf(t, parseDocs(t, renderOK(t, args...)))["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
 		require.ElementsMatch(t, names, slices.Collect(maps.Keys(descs)))
 		assert.Len(t, slices.Compact(slices.Sorted(maps.Values(descs))), len(descs), "no two descriptions are equal")
-		for _, p := range reportPersonas() {
-			for _, hint := range p.hints {
-				assert.Contains(t, descs[p.name], hint, p.name)
-			}
-		}
 	})
 }

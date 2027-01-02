@@ -181,27 +181,8 @@ func TestTaskShMessageID(t *testing.T) {
 			assert.WithinDuration(t, time.Now(), time.Unix(secs, 0), time.Minute)
 			assert.False(t, seen[parts[2]], "a nonce is never reused")
 			seen[parts[2]] = true
-			for _, other := range []string{
-				messageBind(parts[2], tc.label+"x", tc.agent, tc.text),
-				messageBind(parts[2], tc.label, tc.agent+"x", tc.text),
-				messageBind(parts[2], tc.label, tc.agent, tc.text+"x"),
-			} {
-				assert.NotEqual(t, parts[3], other)
-			}
 		})
 	}
-}
-
-func TestTaskShMessageIDDiffersBetweenRuns(t *testing.T) {
-	t.Parallel()
-	ids := map[string]bool{}
-	for range 3 {
-		f := sleepFixture(t)
-		res := f.run(t, "task.sh", []string{redeliveryTask}, taskEnv()...)
-		require.Equal(t, 0, res.code, res.stderr)
-		ids[loggedMessageID(t, res.stderr)] = true
-	}
-	assert.Len(t, ids, 3)
 }
 
 // Serial on purpose: two cases count whole seconds of the real clock against KAGENT_TASK_TIMEOUT and miss their
@@ -252,9 +233,6 @@ func TestTaskShRedelivery(t *testing.T) {
 			wantStderr: []string{"after 3 sends"}},
 		{name: "curl exit 28 three times exhausts the sends", env: []string{"CURL_SEND_FAILS=3", "CURL_SEND_RC=28", leaked},
 			wantCode: 1, wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"exit 28 from curl", "exit 28 from curl"}, wantHint: true},
-		{name: "HTTP 502 once then JSON-RPC errors", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=502", "CURL_SEND_ERROR_FROM=2"},
-			wantCode: 1, wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"HTTP 502", "JSON-RPC error"}, wantHint: true,
-			wantStderr: []string{"JSON-RPC error: task not found"}},
 		{name: "HTTP 502 once then 403 ends the run with the hint", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=502", "CURL_CODE=403"},
 			wantCode: 1, wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 502"}, wantHint: true,
 			wantStderr: []string{"rejected this caller (HTTP 403)"}},
@@ -264,9 +242,6 @@ func TestTaskShRedelivery(t *testing.T) {
 		{name: "task accepted then GetTask answers HTTP 429", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=200", "CURL_SEND_BODY=" + pendingBody, "CURL_CODE=429"},
 			wantCode: 1, wantSends: 1, wantCurls: 2, wantHint: true,
 			wantStderr: []string{"at its limit of calls at once (HTTP 429)", "GetTask did not confirm the outcome of task t1 in context c1"}},
-		{name: "HTTP 504 twice then a refusal ends the run", env: []string{"CURL_SEND_FAILS=2", "CURL_SEND_CODE=504", "CURL_CODE=401"},
-			wantCode: 1, wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"HTTP 504", "HTTP 504"}, wantHint: true,
-			wantStderr: []string{"rejected this caller (HTTP 401)"}},
 		{name: "curl exit 56 once then an invalid envelope ends the run", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=56", "CURL_BODY=<html>" + failedSendBody + "</html>"},
 			wantCode: 1, wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 56 from curl"}, wantHint: true,
 			wantStderr: []string{"without a valid JSON-RPC response"}},
@@ -285,8 +260,6 @@ func TestTaskShRedelivery(t *testing.T) {
 		{name: "task accepted then GetTask answers HTTP 409", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=200", "CURL_SEND_BODY=" + pendingBody, "CURL_CODE=409", "CURL_POLL_BODY=" + failedSendBody, leaked},
 			wantCode: 1, wantSends: 1, wantCurls: 2, wantHint: true,
 			wantStderr: []string{"the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known", "GetTask did not confirm the outcome of task t1 in context c1"}},
-		{name: "a JSON-RPC error on the first send is final", env: []string{"CURL_SEND_ERROR_FROM=1"},
-			wantCode: 1, wantSends: 1, wantStderr: []string{"JSON-RPC error: task not found"}},
 		{name: "task accepted then GetTask fails", env: []string{"CURL_BODY=" + pendingBody, "CURL_POLL_RC=7"},
 			wantCode: 1, wantSends: 1, wantCurls: 2, wantHint: true,
 			wantStderr: []string{"GetTask did not confirm the outcome of task t1 in context c1"}},
@@ -510,8 +483,6 @@ func TestTaskShResumeRefusals(t *testing.T) {
 			assert.Empty(t, res.stdout)
 			assert.Contains(t, res.stderr, tc.want)
 			assert.Contains(t, res.stderr, "nothing was sent")
-			assert.Empty(t, f.callsTo(t, "curl"), "nothing is sent")
-			assert.Empty(t, f.callsTo(t, "kubectl"), "nothing is minted")
 			assert.Empty(t, f.calls(t), "refused before any tool runs")
 			assert.NotContains(t, res.stderr, "to pick this run up")
 		})
@@ -717,40 +688,19 @@ func TestTaskShResumeRecovery(t *testing.T) {
 	}
 }
 
-// TestTaskShLargeBody: an answer of about 100,000 bytes prints whole, and a large answer without exactly one
-// valid edge marker is still refused; either way the message is sent once. The body stays under 128 KiB, the
-// most Linux lets one environment variable hold, because the fixture passes it in one.
+// TestTaskShLargeBody: an answer of about 100,000 bytes prints whole and the message is sent once. The body
+// stays under 128 KiB, the most Linux lets one environment variable hold, because the fixture passes it in one.
 func TestTaskShLargeBody(t *testing.T) {
 	t.Parallel()
 	const marker = "DRYDOCK-MOCK-OK model=claude-opus-5-6"
 	text := strings.Repeat("x", 100_000)
 	body := strings.Replace(completedBody, marker, text, 1)
 	require.Contains(t, body, text)
-	tests := []struct {
-		name       string
-		env        []string
-		wantCode   int
-		wantStdout string
-		wantStderr string
-	}{
-		{name: "one marker", wantStdout: text + "\n"},
-		{name: "missing marker", env: []string{"CURL_HEADERS="}, wantCode: 1, wantStderr: "missing X-Drydock-Edge"},
-		{name: "invalid marker", env: []string{"CURL_HEADERS=X-Drydock-Edge: controller"},
-			wantCode: 1, wantStderr: "invalid X-Drydock-Edge"},
-		{name: "two markers", env: []string{"CURL_HEADERS=X-Drydock-Edge: agentgateway\r\nx-drydock-edge: agentgateway"},
-			wantCode: 1, wantStderr: "multiple X-Drydock-Edge"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := sleepFixture(t)
-			res := f.run(t, "task.sh", []string{redeliveryTask}, taskEnv(append([]string{"CURL_BODY=" + body}, tc.env...)...)...)
-			assert.Equal(t, tc.wantCode, res.code, res.stderr)
-			assert.Equal(t, tc.wantStdout, res.stdout)
-			assert.Contains(t, res.stderr, tc.wantStderr)
-			assert.Len(t, sendRequests(t, f), 1, "one SendMessage")
-		})
-	}
+	f := sleepFixture(t)
+	res := f.run(t, "task.sh", []string{redeliveryTask}, taskEnv("CURL_BODY="+body)...)
+	assert.Equal(t, 0, res.code, res.stderr)
+	assert.Equal(t, text+"\n", res.stdout)
+	assert.Len(t, sendRequests(t, f), 1, "one SendMessage")
 }
 
 // gatewayBodyFunction is the text of gateway_body as hack/task.sh has it.

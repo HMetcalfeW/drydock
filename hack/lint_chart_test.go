@@ -2,10 +2,9 @@ package hack_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +30,7 @@ func lintFixture(t *testing.T) *fixture {
 	f.write(t, "charts/drydock/profiles/alpha.yaml", "x: 1\n")
 	f.write(t, "charts/drydock/profiles/beta.yaml", "x: 2\n")
 	f.write(t, "install/crd-schemas/api.kagent.dev/agent_v1alpha3.json", "{}\n")
+	f.write(t, "install/core-schemas/SOURCE", coreSource(t, filepath.Join(f.root, "install", "versions.env")))
 	f.write(t, "test/e2e/testdata/agents/a.yaml", "kind: Agent\n")
 	f.stub(t, "helm", `case "$1" in
   lint) [ -z "$HELM_LINT_FAIL" ] || exit 1
@@ -41,6 +41,16 @@ esac`)
 [ -z "$KUBECONFORM_FAIL" ] || exit 1
 [ -z "$KUBECONFORM_FAIL_NTH" ] || [ "$(grep -c '^kubeconform' "$REC/calls.log")" -ne "$KUBECONFORM_FAIL_NTH" ] || exit 1`)
 	return f
+}
+
+// coreSource is the install/core-schemas/SOURCE that matches the pins of a versions.env.
+func coreSource(t *testing.T, versionsEnv string) string {
+	t.Helper()
+	versions := parseEnvFile(t, versionsEnv)
+	require.NotEmpty(t, versions["KUBERNETES_VERSION"])
+	require.Regexp(t, `^[0-9a-f]{40}$`, versions["KUBERNETES_JSON_SCHEMA_REF"], "pinned to a full commit, not a branch")
+	return "KUBERNETES_VERSION=" + versions["KUBERNETES_VERSION"] +
+		"\nKUBERNETES_JSON_SCHEMA_REF=" + versions["KUBERNETES_JSON_SCHEMA_REF"] + "\n"
 }
 
 func (f *fixture) lint(t *testing.T, extra ...string) result {
@@ -54,15 +64,7 @@ func (f *fixture) lint(t *testing.T, extra ...string) result {
 func TestLintChartValueSets(t *testing.T) {
 	t.Parallel()
 	f := lintFixture(t)
-	f.stub(t, "kubeconform", `cat >/dev/null
-cache=""
-while [ "$#" -gt 0 ]; do
-  [ "$1" != -cache ] || { cache="$2"; shift; }
-  shift
-done
-[ -n "$cache" ] && [ -d "$cache" ] || { echo "missing cache dir: $cache" >&2; exit 99; }`)
-	tmp := t.TempDir()
-	res := f.lint(t, "TMPDIR="+tmp)
+	res := f.lint(t)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	chart := filepath.Join(f.root, "charts", "drydock")
@@ -82,33 +84,11 @@ done
 	assert.Equal(t, wantHelm, f.callsTo(t, "helm"))
 
 	versions := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
-	require.NotEmpty(t, versions["KUBERNETES_VERSION"])
-	require.Regexp(t, `^[0-9a-f]{40}$`, versions["KUBERNETES_JSON_SCHEMA_REF"], "pinned to a full commit, not a branch")
 	calls := f.callsTo(t, "kubeconform")
-	require.Len(t, calls, 6)
-	fields := strings.Split(calls[0], "\t")
-	cacheIdx := -1
-	for i := 0; i < len(fields)-1; i++ {
-		if fields[i] == "-cache" {
-			cacheIdx = i + 1
-			break
-		}
-	}
-	require.GreaterOrEqual(t, cacheIdx, 0, "kubeconform must receive -cache: %s", calls[0])
-	cacheDir := fields[cacheIdx]
-	assert.True(t, strings.HasPrefix(cacheDir, tmp+string(os.PathSeparator)), "default cache dir %q must live under TMPDIR %q", cacheDir, tmp)
-	assert.NoDirExists(t, cacheDir, "ephemeral cache directory is removed on exit")
-	left, err := os.ReadDir(tmp)
-	require.NoError(t, err)
-	assert.Empty(t, left, "no ephemeral cache dir left in TMPDIR on exit")
-	assert.NoDirExists(t, filepath.Join(f.root, ".cache"), "default cache must not persist under repo .cache")
-
 	common := strings.Join([]string{
 		"-strict", "-summary", "-kubernetes-version", versions["KUBERNETES_VERSION"],
-		"-cache", cacheDir,
 		"-schema-location", filepath.Join(f.root, "install", "crd-schemas") + "/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json",
-		"-schema-location", "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/" +
-			versions["KUBERNETES_JSON_SCHEMA_REF"] + "/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json",
+		"-schema-location", filepath.Join(f.root, "install", "core-schemas") + "/{{.ResourceKind}}{{.KindSuffix}}.json",
 	}, "\t")
 	want := []string{
 		"kubeconform\t" + common + "\t-",
@@ -121,6 +101,7 @@ done
 	assert.Equal(t, want, calls)
 	for _, c := range calls {
 		assert.NotContains(t, c, "-ignore-missing-schemas")
+		assert.NotContains(t, c, "://", "no schema comes from the network")
 	}
 }
 
@@ -299,6 +280,19 @@ func TestLintChartFailures(t *testing.T) {
 			t.Helper()
 			f.write(t, "install/versions.env", "GO_VERSION=1.27.4\nKUBERNETES_VERSION=1.37.0\n")
 		}, wantStderr: "KUBERNETES_JSON_SCHEMA_REF is not set"},
+		{name: "no committed core schemas", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.RemoveAll(filepath.Join(f.root, "install", "core-schemas")))
+		}, wantStderr: "core-schemas/SOURCE is missing; run hack/crd-schemas.sh --update"},
+		{name: "KUBERNETES_VERSION bumped without regenerating", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
+			bumpPin(t, f, "KUBERNETES_VERSION", "1.99.0")
+		}, wantStderr: "were not made from KUBERNETES_VERSION 1.99.0"},
+		{name: "KUBERNETES_JSON_SCHEMA_REF bumped without regenerating", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
+			bumpPin(t, f, "KUBERNETES_JSON_SCHEMA_REF", strings.Repeat("b", 40))
+		}, wantStderr: "at KUBERNETES_JSON_SCHEMA_REF " + strings.Repeat("b", 40) +
+			", which install/versions.env pins; run hack/crd-schemas.sh --update"},
 		{name: "no helm", prep: func(t *testing.T, f *fixture) {
 			t.Helper()
 			require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm")))
@@ -320,24 +314,28 @@ func TestLintChartFailures(t *testing.T) {
 	}
 }
 
-func TestLintChartResolvesGoToolOnceAndCacheOverride(t *testing.T) {
+// bumpPin rewrites one pin of the fixture's versions.env and leaves the committed schemas as they were.
+func bumpPin(t *testing.T, f *fixture, name, value string) {
+	t.Helper()
+	path := filepath.Join(f.root, "install", "versions.env")
+	old := parseEnvFile(t, path)[name]
+	require.NotEmpty(t, old)
+	data := readFileString(t, path)
+	require.Contains(t, data, "\n"+name+"="+old+"\n")
+	writeFile(t, path, strings.Replace(data, "\n"+name+"="+old+"\n", "\n"+name+"="+value+"\n", 1), 0o600)
+}
+
+func TestLintChartResolvesGoToolOnce(t *testing.T) {
 	t.Parallel()
-	t.Run("resolves go tool kubeconform once and passes custom cache", func(t *testing.T) {
+	t.Run("resolves go tool kubeconform once", func(t *testing.T) {
 		t.Parallel()
 		f := lintFixture(t)
 		f.stub(t, "go", `printf '%s\n' "`+filepath.Join(f.stubs, "kubeconform")+`"`)
-		customCache := filepath.Join(t.TempDir(), "custom-kc-cache")
 		res := f.run(t, "lint-chart.sh", nil,
-			"LINT_CHART_DIR="+filepath.Join(f.root, "charts", "drydock"),
-			"KUBECONFORM_CACHE="+customCache)
+			"LINT_CHART_DIR="+filepath.Join(f.root, "charts", "drydock"))
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, []string{"go\ttool\t-n\tkubeconform"}, f.callsTo(t, "go"), "go tool -n runs once per script invocation")
-		assert.DirExists(t, customCache)
-		calls := f.callsTo(t, "kubeconform")
-		require.Len(t, calls, 6)
-		for _, c := range calls {
-			assert.Contains(t, c, "\t-cache\t"+customCache+"\t")
-		}
+		assert.Len(t, f.callsTo(t, "kubeconform"), 6)
 	})
 	t.Run("fails when go tool -n kubeconform fails", func(t *testing.T) {
 		t.Parallel()
@@ -366,9 +364,6 @@ func TestLintChartResolvesGoToolOnceAndCacheOverride(t *testing.T) {
 // --- real helm and kubeconform ---------------------------------------------------------------
 
 var (
-	schemaHostMu sync.Mutex
-	schemaHostOK bool
-
 	kubeconformBinMu   sync.Mutex
 	kubeconformBinPath string
 )
@@ -412,9 +407,9 @@ func realKubeconform(t *testing.T, repo string) string {
 	return bin
 }
 
-// realLint runs hack/lint-chart.sh from root against the pinned helm and the repo's kubeconform. It
-// skips offline locally and fails in CI when prerequisites are unavailable. kubeconform fetches the
-// core Kubernetes schemas from GitHub, as make lint does.
+// realLint runs hack/lint-chart.sh from root against the pinned helm and the repo's kubeconform, with
+// every proxy variable pointed at a closed port: the script needs no network. It skips locally and fails
+// in CI when prerequisites are unavailable.
 func realLint(t *testing.T, root, chart string) result {
 	t.Helper()
 	repo := repoRoot(t)
@@ -422,50 +417,13 @@ func realLint(t *testing.T, root, chart string) result {
 	if _, err := os.Stat(helm); err != nil {
 		failOrSkipPrereq(t, "pinned helm is missing; run make tools")
 	}
-	skipUnlessSchemaHostReachable(t)
 	bin := realKubeconform(t, repo)
 	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
 	require.NoError(t, os.Symlink(helm, filepath.Join(f.stubs, "helm")))
+	const closed = "http://127.0.0.1:1"
 	return f.run(t, "lint-chart.sh", nil,
-		"KUBECONFORM="+bin, "LINT_CHART_DIR="+chart)
-}
-
-func probeSchemaHost(url string) error {
-	schemaHostMu.Lock()
-	defer schemaHostMu.Unlock()
-	if schemaHostOK {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("schema host is unreachable: %w", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("schema host answered %s for %s", resp.Status, url)
-	}
-	schemaHostOK = true
-	return nil
-}
-
-// skipUnlessSchemaHostReachable skips a local run when raw.githubusercontent.com cannot be reached
-// (and fails in CI so CI never silently skips real schema validation). Only successful probes are
-// cached so transient hiccups can retry.
-func skipUnlessSchemaHostReachable(t *testing.T) {
-	t.Helper()
-	versions := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
-	url := "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/" + versions["KUBERNETES_JSON_SCHEMA_REF"] +
-		"/v" + versions["KUBERNETES_VERSION"] + "-standalone-strict/deployment.json"
-	if err := probeSchemaHost(url); err != nil {
-		failOrSkipPrereq(t, "%v", err)
-	}
+		"KUBECONFORM="+bin, "LINT_CHART_DIR="+chart,
+		"HTTP_PROXY="+closed, "HTTPS_PROXY="+closed, "ALL_PROXY="+closed)
 }
 
 func copyTree(t *testing.T, src, dst string) {
@@ -493,6 +451,7 @@ func realLintRoot(t *testing.T) *fixture {
 	f := newFixture(t, "lint-chart.sh")
 	copyTree(t, filepath.Join(repo, "charts", "drydock"), filepath.Join(f.root, "charts", "drydock"))
 	copyTree(t, filepath.Join(repo, "install", "crd-schemas"), filepath.Join(f.root, "install", "crd-schemas"))
+	copyTree(t, filepath.Join(repo, "install", "core-schemas"), filepath.Join(f.root, "install", "core-schemas"))
 	copyTree(t, filepath.Join(repo, "charts", "testdata", "golden"), filepath.Join(f.root, "charts", "testdata", "golden"))
 	copyTree(t, filepath.Join(repo, "charts", "testdata", "overlay"), filepath.Join(f.root, "charts", "testdata", "overlay"))
 	copyTree(t, filepath.Join(repo, "test", "e2e", "testdata"), filepath.Join(f.root, "test", "e2e", "testdata"))
@@ -589,6 +548,118 @@ func TestLintChartRealGatewayAddresses(t *testing.T) {
 			}
 			assert.Equal(t, 1, res.code, res.stderr)
 			assert.Contains(t, res.stdout, tc.wantErr)
+		})
+	}
+}
+
+// coreChart is a chart that renders one manifest of core kinds.
+func coreChart(t *testing.T, f *fixture, manifest string) string {
+	t.Helper()
+	f.write(t, "core-chart/Chart.yaml", "apiVersion: v2\nname: core\nversion: 0.1.0\ndescription: test\n")
+	f.write(t, "core-chart/profiles/p.yaml", "{}\n")
+	f.write(t, "core-chart/templates/m.yaml", manifest)
+	return filepath.Join(f.root, "core-chart")
+}
+
+const (
+	coreDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d\n  namespace: ns\nspec:\n"
+	coreSelector   = "  selector:\n    matchLabels:\n      app: a\n"
+	coreTemplate   = "  template:\n    metadata:\n      labels:\n        app: a\n    spec:\n      containers:\n      - name: c\n        image: i\n"
+	coreBinding    = "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: b\n  namespace: ns\n"
+	coreConfigMap  = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: ns\n"
+)
+
+// TestLintChartRealCoreKinds: the committed core schemas are strict, and a core kind with none fails.
+func TestLintChartRealCoreKinds(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		manifest string
+		wantErr  string
+	}{
+		{name: "valid documents", manifest: coreDeployment + "  replicas: 2\n" + coreSelector + coreTemplate +
+			"---\n" + coreConfigMap + "data:\n  k: v\n" +
+			"---\n" + coreBinding + "roleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: r\n"},
+		{name: "unknown field", manifest: coreDeployment + "  bogusField: true\n" + coreSelector + coreTemplate,
+			wantErr: "additional properties 'bogusField' not allowed"},
+		{name: "unknown field deep in a pod", manifest: coreDeployment + coreSelector + coreTemplate + "        bogusField: true\n",
+			wantErr: "additional properties 'bogusField' not allowed"},
+		{name: "wrong type", manifest: coreDeployment + "  replicas: two\n" + coreSelector + coreTemplate,
+			wantErr: "at '/spec/replicas': got string"},
+		{name: "wrong type in a ConfigMap", manifest: coreConfigMap + "data:\n  k: 1\n",
+			wantErr: "at '/data/k': got number"},
+		{name: "missing required field", manifest: coreDeployment + coreSelector,
+			wantErr: "missing property 'template'"},
+		{name: "missing required roleRef", manifest: coreBinding, wantErr: "missing property 'roleRef'"},
+		{name: "a core kind with no committed schema", manifest: "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: n\n",
+			wantErr: "could not find schema for Namespace"},
+		{name: "a grouped kind with no committed schema", manifest: "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: j\n",
+			wantErr: "could not find schema for Job"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := realLintRoot(t)
+			res := realLint(t, f.root, coreChart(t, f, tc.manifest))
+			if tc.wantErr == "" {
+				assert.Equal(t, 0, res.code, res.stdout+res.stderr)
+				return
+			}
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stdout, tc.wantErr)
+		})
+	}
+}
+
+// annotations returns the paths of the description annotations in a schema. A property that is named
+// description is an object, so only a string value is an annotation.
+func annotations(node any, path string) []string {
+	var out []string
+	switch v := node.(type) {
+	case map[string]any:
+		for k, sub := range v {
+			if _, ok := sub.(string); ok && k == "description" {
+				out = append(out, path)
+				continue
+			}
+			out = append(out, annotations(sub, path+"/"+k)...)
+		}
+	case []any:
+		for _, sub := range v {
+			out = append(out, annotations(sub, path+"/[]")...)
+		}
+	}
+	return out
+}
+
+func TestLintChartCommittedCoreSchemas(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(repoRoot(t), "install", "core-schemas")
+	files := tree(t, dir)
+	want := []string{"SOURCE"}
+	for _, kind := range coreKinds {
+		want = append(want, kind+".json")
+	}
+	var got []string
+	total := 0
+	for name, body := range files {
+		got = append(got, name)
+		total += len(body)
+	}
+	require.ElementsMatch(t, want, got, "the committed files are the ones hack/crd-schemas.sh lists, and no other")
+	assert.Less(t, total, 2<<20, "the schemas stay small")
+	assert.Equal(t, coreSource(t, filepath.Join(repoRoot(t), "install", "versions.env")), files["SOURCE"],
+		"run hack/crd-schemas.sh --update")
+	for _, name := range want {
+		if name == "SOURCE" {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var schema map[string]any
+			require.NoError(t, json.Unmarshal([]byte(files[name]), &schema))
+			assert.NotEmpty(t, schema["properties"])
+			assert.Empty(t, annotations(schema, ""), "descriptions are stripped")
 		})
 	}
 }

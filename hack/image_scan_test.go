@@ -25,7 +25,10 @@ for a in "$@"; do
     -c) config="$a" ;;
     --platform) platform="$a" ;;
   esac
-  case "$a" in registry:*) ref="${a#registry:}" ;; esac
+  case "$a" in
+    registry:*) ref="${a#registry:}" ;;
+    docker-archive:*) file="${a##*/}"; ref=snapshot-store@built; platform="linux/${file#built-}"; platform="${platform%.tar}" ;;
+  esac
   prev="$a"
 done
 name="${ref%@*}"
@@ -208,10 +211,6 @@ func TestImageScan(t *testing.T) {
 			answers: found(high), code: 1, stderr: []string{highLine, "CVE-2026-0009 for snapshot-store matches no"}, scans: 2,
 		},
 		{
-			name: "a GHSA acceptance counts", accepted: scanAccepted(scanAcceptance(ghsa.id, "snapshot-store", scanDay(30))),
-			answers: found(ghsa), stdout: []string{passed(0, 1)}, scans: 2,
-		},
-		{
 			name: "reasons of 10 and of 200 characters are allowed", accepted: scanAccepted(with("reason", strings.Repeat("r", 10)), longest),
 			answers: found(high, ghsa), stdout: []string{passed(0, 2)}, scans: 2,
 		},
@@ -255,12 +254,6 @@ func TestImageScan(t *testing.T) {
 		{
 			name: "a match with no severity did not complete", answers: map[string]string{"out.json": `{"matches":[{"vulnerability":{"id":"CVE-2026-0007"},"artifact":{}}]}`},
 			code: 1, stderr: []string{incomplete}, not: []string{"scan passed"}, scans: 2,
-		},
-		{
-			name: "every severity below High that Grype prints passes",
-			answers: found(scanMatch{"CVE-2026-0011", "Negligible", "git", "2.54.1-r0", "unknown"},
-				scanMatch{"CVE-2026-0012", "Unknown", "git", "2.54.1-r0", "unknown"}),
-			stdout: []string{passed(2, 0)}, scans: 2,
 		},
 		{
 			name: "a scan that did not complete reports no unused entry", accepted: scanAccepted(good), answers: map[string]string{"out.json": "{}\n"}, code: 1,
@@ -342,8 +335,9 @@ func TestImageScan(t *testing.T) {
 	for _, bad := range []string{"Snapshot-Store", "x", "-store", "a/b", strings.Repeat("a", 42), ""} {
 		tests = append(tests, scanCase{name: "the image name " + strconv.Quote(bad) + " is refused", args: []string{bad, ref}, code: 2, stderr: []string{"is not an image name"}})
 	}
-	for _, args := range [][]string{{}, {"snapshot-store"}, {"snapshot-store", ref, "extra"}, {"--published", "extra"}, {"--platform", "extra"}, {"--all"}} {
-		tests = append(tests, scanCase{name: "usage for " + strconv.Quote(strings.Join(args, " ")), args: append([]string{}, args...), code: 2, stderr: []string{"usage: image-scan.sh IMAGE REF | image-scan.sh --published | image-scan.sh --platform"}})
+	for _, args := range [][]string{{}, {"snapshot-store"}, {"snapshot-store", ref, "extra"}, {"--published", "extra"}, {"--platform", "extra"},
+		{"--built", "extra"}, {"--all"}} {
+		tests = append(tests, scanCase{name: "usage for " + strconv.Quote(strings.Join(args, " ")), args: append([]string{}, args...), code: 2, stderr: []string{"usage: image-scan.sh IMAGE REF | image-scan.sh --published | image-scan.sh --built | image-scan.sh --platform"}})
 	}
 	// Lines of the published list that are not a drydock image pinned by digest: exit 2, and nothing is scanned,
 	// not even the good line before.

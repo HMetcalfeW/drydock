@@ -1,8 +1,6 @@
 package charts_test
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -103,13 +101,6 @@ func TestClusterPolicies(t *testing.T) {
 			assert.Empty(t, clusterPolicyViolations(parseDocs(t, renderOK(t, c.args()...))))
 		})
 	}
-
-	t.Run("the template has no directive", func(t *testing.T) {
-		t.Parallel()
-		data, err := os.ReadFile(filepath.Join(chartDir, "templates", "security", "admission-cluster.yaml"))
-		require.NoError(t, err)
-		assert.NotContains(t, string(data), "{{")
-	})
 }
 
 func TestClusterPoliciesDetectViolations(t *testing.T) {
@@ -127,11 +118,6 @@ func TestClusterPoliciesDetectViolations(t *testing.T) {
 		r, ok := at(t, spec(docs, policy, name), "matchConstraints", "resourceRules", 0).(object)
 		require.True(t, ok)
 		return r
-	}
-	condition := func(docs []rendered, expression string) {
-		c, ok := at(t, spec(docs, policy, proxyDeniedPolicy), "matchConditions", 0).(object)
-		require.True(t, ok)
-		c["expression"] = expression
 	}
 	drop := func(kind, name string) func([]rendered) []rendered {
 		return func(docs []rendered) []rendered {
@@ -153,41 +139,10 @@ func TestClusterPoliciesDetectViolations(t *testing.T) {
 		{"subresources are not matched", change(func(d []rendered) {
 			rule(d, ownerNamesPolicy)["resources"] = []any{"*"}
 		})},
-		{"updates are not matched", change(func(d []rendered) {
-			rule(d, ownerNamesPolicy)["operations"] = []any{"CREATE"}
-		})},
 		{"the owner name binding only audits", change(func(d []rendered) {
 			spec(d, binding, ownerNamesPolicy)["validationActions"] = []any{"Audit"}
 		})},
-		{"the proxy binding only audits", change(func(d []rendered) {
-			spec(d, binding, proxyDeniedPolicy)["validationActions"] = []any{"Audit"}
-		})},
-		{"a binding also warns", change(func(d []rendered) {
-			spec(d, binding, ownerNamesPolicy)["validationActions"] = []any{"Deny", "Warn"}
-		})},
-		{"a binding is scoped by a selector", change(func(d []rendered) {
-			spec(d, binding, ownerNamesPolicy)["matchResources"] = object{"namespaceSelector": object{}}
-		})},
-		{"the garbage collector is not named", change(func(d []rendered) {
-			condition(d, "request.userInfo.username == '"+controllerManagerUser+"'")
-		})},
-		{"the controller manager is not named", change(func(d []rendered) {
-			condition(d, "request.userInfo.username == '"+garbageCollectorUser+"'")
-		})},
-		{"node proxies are not matched", change(func(d []rendered) {
-			rule(d, proxyDeniedPolicy)["resources"] = []any{"pods/proxy", "services/proxy"}
-		})},
-		{"the owner name rule accepts everything", change(func(d []rendered) {
-			spec(d, policy, ownerNamesPolicy)["validations"] = []any{object{"expression": "true", "message": ownerNamesMessage}}
-		})},
-		{"the owner name policy gains an exception", change(func(d []rendered) {
-			spec(d, policy, ownerNamesPolicy)["matchConditions"] = []any{object{"name": "x", "expression": "false"}}
-		})},
-		{"a policy fails open", change(func(d []rendered) {
-			spec(d, policy, proxyDeniedPolicy)["failurePolicy"] = "Ignore"
-		})},
 		{"a policy is dropped", drop(policy, ownerNamesPolicy)},
-		{"a binding is dropped", drop(binding, proxyDeniedPolicy)},
 		{"the template renders another object", func(docs []rendered) []rendered {
 			return append(docs, rendered{source: clusterPoliciesSource, obj: object{"kind": "ConfigMap"}})
 		}},

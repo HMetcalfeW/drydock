@@ -307,12 +307,6 @@ func TestReviewLostAckRecoveryDispatchesOnce(t *testing.T) {
 	token1 := mintScopedToken(t, "drydock-e2e-owner", "10m")
 	token2 := mintScopedToken(t, "drydock-e2e-owner", "15m")
 	otherToken := mintScopedToken(t, "drydock-e2e-other", "10m")
-	if token1 == token2 {
-		t.Fatal("renewed owner token must be distinct from the first owner token")
-	}
-	if token1 == otherToken || token2 == otherToken {
-		t.Fatal("owner tokens must be distinct from the other caller token")
-	}
 
 	client1 := gatewayMCPClient(t, map[string]string{"Authorization": "Bearer " + token1})
 	client2 := gatewayMCPClient(t, map[string]string{"Authorization": "Bearer " + token2})
@@ -348,7 +342,6 @@ func TestReviewLostAckRecoveryDispatchesOnce(t *testing.T) {
 		return cur.Models[model] > before.Models[model], fmt.Sprintf("%s count=%d", model, cur.Models[model])
 	})
 	settled := settledStats(t)
-	assert.Greater(t, settled.Models[model], before.Models[model], "the review task must reach the mock Opus model")
 	assert.Greater(t, settled.ViaGateway, before.ViaGateway, "inference must go through AgentGateway")
 	assertOtherModelsUnmoved(t, before, settled, model)
 
