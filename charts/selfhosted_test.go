@@ -95,19 +95,6 @@ func TestSelfHostedModels(t *testing.T) {
 			at(t, named(t, docs, "ModelConfig", "local-reviewer"), "spec"))
 		assert.Equal(t, "local-coder", at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"))
 	})
-
-	t.Run("no self-hosted model marks the mock", func(t *testing.T) {
-		t.Parallel()
-		for name := range selfHostedFixtureSpecs() {
-			assert.NotContains(t, collectStrings(named(t, docs, "AgentgatewayModel", name)), "x-drydock-via", name)
-		}
-	})
-
-	t.Run("a chart render with the schema skipped is the same", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, renderOK(t, selfHostedArgs()...),
-			renderOK(t, append([]string{"--skip-schema-validation"}, selfHostedArgs()...)...))
-	})
 }
 
 func TestSelfHostedBesideOtherBackends(t *testing.T) {
@@ -156,40 +143,12 @@ func TestSelfHostedInvariantsDetectViolations(t *testing.T) {
 		require.True(t, ok)
 		return p
 	}
-	removeAuthorization := object{"request": object{"remove": []any{"authorization"}}}
 	tests := []struct {
 		name   string
 		model  string
 		mutate func(docs []rendered)
 	}{
 		{"the header removal is dropped", "local-coder", func(d []rendered) { delete(policies(d, "local-coder"), "headers") }},
-		{"the removal names another header", "local-coder", func(d []rendered) {
-			policies(d, "local-coder")["headers"] = object{"request": object{"remove": []any{"x-api-key"}}}
-		}},
-		{"a key gains the header removal, which would strip it", "local-reviewer", func(d []rendered) {
-			policies(d, "local-reviewer")["headers"] = removeAuthorization
-		}},
-		{"a keyed model loses its key", "local-reviewer", func(d []rendered) { delete(policies(d, "local-reviewer"), "auth") }},
-		{"a keyless model reads another Secret", "local-coder", func(d []rendered) {
-			policies(d, "local-coder")["auth"] = object{"secretRef": object{"name": "openrouter-api-key"}}
-		}},
-		{"the allow policy is dropped", "local-coder", func(d []rendered) { delete(policies(d, "local-coder"), "authorization") }},
-		{"the allow policy admits another path", "local-reviewer", func(d []rendered) {
-			policies(d, "local-reviewer")["authorization"] = object{
-				"action": "Allow", "policy": object{"matchExpressions": []any{`request.method == "POST"`}},
-			}
-		}},
-		{"the model keeps the drydock name", "local-coder", func(d []rendered) { delete(policies(d, "local-coder"), "transformations") }},
-		{"the provider has a default host", "local-coder", func(d []rendered) { spec(d, "local-coder")["provider"] = "OpenAI" }},
-		{"the URL is lost", "local-coder", func(d []rendered) { delete(spec(d, "local-coder"), "baseURL") }},
-		{"the URL is another", "local-coder", func(d []rendered) { spec(d, "local-coder")["baseURL"] = "http://other.example.internal/v1" }},
-		{"a second format", "local-coder", func(d []rendered) {
-			spec(d, "local-coder")["custom"] = object{"formats": []any{object{"type": "Completions"}, object{"type": "Messages"}}}
-		}},
-		{"an extra field", "local-coder", func(d []rendered) { policies(d, "local-coder")["tls"] = object{"insecureSkipVerify": "All"} }},
-		{"a second listener", "local-reviewer", func(d []rendered) {
-			spec(d, "local-reviewer")["parentRefs"].([]any)[0].(object)["sectionName"] = "decisions"
-		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

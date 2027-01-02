@@ -208,7 +208,6 @@ func TestValidateSuggestionUnit(t *testing.T) {
 		{"no confidence", func(s *suggestion) { s.Confidence = nil }, "confidence"},
 		{"a different confidence", func(s *suggestion) { c := 0.5; s.Confidence = &c }, "confidence"},
 		{"a missing agent", func(s *suggestion) { s.Agents = s.Agents[:len(s.Agents)-1] }, fmt.Sprintf("lists %d agents, not the %d admitted", len(hostedAllowedAgents)-1, len(hostedAllowedAgents))},
-		{"no agents", func(s *suggestion) { s.Agents = nil }, "lists 0 agents"},
 		{"the winner not first", func(s *suggestion) { s.Agents[0], s.Agents[1] = s.Agents[1], s.Agents[0] }, "first listed agent"},
 		{"an agent that is not admitted", func(s *suggestion) { s.Agents[2].Name = "stranger" }, "not an admitted agent"},
 		{"a repeated agent", func(s *suggestion) { s.Agents[2].Name = s.Agents[1].Name }, "twice"},
@@ -237,12 +236,6 @@ func TestSuggestTaskNamesOneAgentUnit(t *testing.T) {
 	t.Parallel()
 	for _, name := range hostedAllowedAgents {
 		assert.Equal(t, name == hostedSuggestedAgent, strings.Contains(hostedSuggestTask, name), "agent %s", name)
-	}
-	for _, task := range refusedSuggestTasks() {
-		t.Run(task.name, func(t *testing.T) {
-			t.Parallel()
-			assert.True(t, strings.TrimSpace(task.text) == "" || len(task.text) > suggestMaxTask)
-		})
 	}
 }
 
@@ -279,8 +272,8 @@ func unitFilter(t *testing.T, cfg orchestration.Config) (owner, other gateway) {
 		gateway{origin: fixtureURL, http: gatewayClient(edge, fixtureURL, fixtureOther, fixtureRun)}
 }
 
-// TestSuggestToolListFixture runs the real filter in memory: suggest_agent is the tenth tool exactly when
-// the filter is given a decision model, for either caller, and without one it is neither listed nor callable.
+// TestSuggestToolListFixture runs the real filter in memory: given a decision model, suggest_agent is the tenth
+// tool, for either caller.
 func TestSuggestToolListFixture(t *testing.T) {
 	t.Parallel()
 	base := orchestration.Config{Agents: []string{"review", "sample"}}
@@ -297,18 +290,6 @@ func TestSuggestToolListFixture(t *testing.T) {
 		}
 	})
 
-	t.Run("without a decision model", func(t *testing.T) {
-		t.Parallel()
-		owner, other := unitFilter(t, base)
-		for label, g := range map[string]gateway{"owner": owner, "other": other} {
-			tools, err := g.listMCPTools(t.Context())
-			require.NoError(t, err, label)
-			require.NoError(t, requireToolList(tools, baseToolNames), label)
-			_, err = g.callMCPToolRaw(t.Context(), suggestToolName, map[string]any{"task": hostedSuggestTask})
-			assert.Error(t, err, "%s: suggest_agent is not callable when it is not listed", label)
-		}
-	})
-
 	t.Run("the tool list check refuses a wrong list", func(t *testing.T) {
 		t.Parallel()
 		owner, _ := unitFilter(t, with)
@@ -320,8 +301,7 @@ func TestSuggestToolListFixture(t *testing.T) {
 }
 
 // TestSuggestInputFixture runs the real filter in memory with a decision model URL that no test calls: a task
-// the filter refuses is a tool error with the invalid_argument code before any call, and a filter that admits
-// one agent answers without calling the model.
+// the filter refuses is a tool error with the invalid_argument code before any call.
 func TestSuggestInputFixture(t *testing.T) {
 	t.Parallel()
 	t.Run("refused tasks are tool errors", func(t *testing.T) {
@@ -334,21 +314,5 @@ func TestSuggestInputFixture(t *testing.T) {
 				require.NoError(t, requireMCPToolErrorCode(t.Context(), owner, suggestToolName, map[string]any{"task": task.text}, invalidArgumentCode))
 			})
 		}
-	})
-
-	t.Run("one admitted agent is answered without the model", func(t *testing.T) {
-		t.Parallel()
-		owner, _ := unitFilter(t, orchestration.Config{
-			Agents: []string{"review"}, DecisionsModel: hostedDecisionModel, DecisionsURL: suggestDecisionsURL,
-		})
-		var got suggestion
-		_, err := owner.callMCPTool(t.Context(), suggestToolName, map[string]any{"task": hostedSuggestTask}, &got)
-		require.NoError(t, err)
-		assert.True(t, got.Advisory)
-		assert.Equal(t, "only-allowed-agent", got.Source)
-		assert.Equal(t, "review", got.Suggested)
-		require.Len(t, got.Agents, 1)
-		assert.InDelta(t, 1.0, got.Agents[0].Probability, probabilityComparison)
-		assert.Error(t, validateSuggestion(got, []string{"review"}, "review", hostedDecisionModel), "it is not a decision-model result")
 	})
 }

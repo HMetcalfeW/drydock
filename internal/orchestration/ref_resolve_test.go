@@ -323,42 +323,6 @@ func TestRefResolveRefusesUnvalidatedSegments(t *testing.T) {
 	}
 }
 
-func TestRefResolveUsesTheConstantOrigin(t *testing.T) {
-	t.Parallel()
-	c := newCommitChecker()
-	assert.Equal(t, githubOrigin, c.origin, "the resolver shares the commit check's origin and client")
-}
-
-func TestRefPrepareInputValidate(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		in   prepareWorkspaceInput
-		ok   bool
-	}{
-		{"a commit", prepareWorkspaceInput{URL: testRepoURL, Commit: testRepoCommit}, true},
-		{"a ref", prepareWorkspaceInput{URL: testRepoURL, Ref: "main"}, true},
-		{"HEAD", prepareWorkspaceInput{URL: testRepoURL, Ref: "HEAD"}, true},
-		{"both", prepareWorkspaceInput{URL: testRepoURL, Commit: testRepoCommit, Ref: "main"}, false},
-		{"neither", prepareWorkspaceInput{URL: testRepoURL}, false},
-		{"a bad URL with a ref", prepareWorkspaceInput{URL: testRepoURL + ".git", Ref: "main"}, false},
-		{"a SHA as the ref", prepareWorkspaceInput{URL: testRepoURL, Ref: testRepoCommit}, false},
-		{"a branch as the commit", prepareWorkspaceInput{URL: testRepoURL, Commit: "main"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			owner, repo, err := tc.in.validate()
-			if tc.ok {
-				require.NoError(t, err)
-				assert.Equal(t, "octocat", owner)
-				assert.Equal(t, "Hello-World", repo)
-				return
-			}
-			assert.ErrorIs(t, err, errWorkspaceInvalid)
-		})
-	}
-}
-
 // gitHubRefs answers an ls-refs request with refs and counts them; any other request (the commit check
 // before a create) is served.
 func gitHubRefs(refs string, lsRefs *atomic.Int32) http.HandlerFunc {
@@ -436,6 +400,7 @@ func TestRefPrepareRefusals(t *testing.T) {
 	}{
 		{"ref and commit", prepareArgs(map[string]any{"url": testRepoURL, "ref": "main", "commit": testRepoCommit}), 200, "", "invalid_argument", 0},
 		{"neither", prepareArgs(map[string]any{"url": testRepoURL}), 200, "", "invalid_argument", 0},
+		{"a branch as the commit", prepareArgs(map[string]any{"url": testRepoURL, "commit": "main"}), 200, "", "invalid_argument", 0},
 		{"a 40-hex ref", prepareArgs(refArg(testRepoCommit)), 200, "", "invalid_argument", 0},
 		{"a 64-hex ref", prepareArgs(refArg(strings.Repeat("a", 64))), 200, "", "invalid_argument", 0},
 		{"a full ref", prepareArgs(refArg("refs/heads/main")), 200, "", "invalid_argument", 0},

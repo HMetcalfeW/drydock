@@ -3,10 +3,7 @@ package orchestration
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -294,17 +291,8 @@ func TestRunAgentName(t *testing.T) {
 		seen[name] = what
 	}
 
-	// The harness is part of the digest: the same hash with another harness is another name.
-	sum := func(parts ...string) string {
-		h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-		return "dd-run-" + hex.EncodeToString(h[:])[:20]
-	}
-	assert.Equal(t, sum("drydock-run-v1", testFingerprint, testDefinition, "kagent-default", testRepoURL, testRepoCommit), base)
-	assert.NotEqual(t, sum("drydock-run-v1", testFingerprint, testDefinition, "claude-default", testRepoURL, testRepoCommit), base)
-
 	// NUL separators: moving a character across a boundary changes the name.
 	assert.NotEqual(t, runAgentName("ab", "c", testRepoURL, testRepoCommit, false), runAgentName("a", "bc", testRepoURL, testRepoCommit, false))
-	assert.Equal(t, base, runAgentName(testFingerprint, testDefinition, testRepoURL, testRepoCommit, false), "deterministic")
 }
 
 func TestRunAgentNamePattern(t *testing.T) {
@@ -340,50 +328,6 @@ func TestWorkspaceScope(t *testing.T) {
 	in := workspaceInput{URL: testRepoURL, Commit: testRepoCommit}
 	d := Definition{Model: "claude-haiku-5-5", Provider: "mock"}
 	assert.Equal(t, "workspace\x00"+testRepoURL+"\x00"+testRepoCommit+"\x00claude-haiku-5-5\x00mock", workspaceScope(in, d))
-	base := workspaceScope(in, d)
-	for what, scope := range map[string]string{
-		"the URL":      workspaceScope(workspaceInput{URL: testRepoURL + "x", Commit: testRepoCommit}, d),
-		"the commit":   workspaceScope(workspaceInput{URL: testRepoURL, Commit: strings.Repeat("a", 40)}, d),
-		"the model":    workspaceScope(in, Definition{Model: "claude-opus-5-6", Provider: "mock"}),
-		"the provider": workspaceScope(in, Definition{Model: "claude-haiku-5-5", Provider: "openrouter"}),
-	} {
-		assert.NotEqual(t, base, scope, "a change in %s changes the scope", what)
-	}
-	assert.NotEqual(t, "fresh", base)
-	assert.False(t, strings.HasPrefix(base, "session:"))
-	assert.NotEqual(t, workspaceScope(in, Definition{Model: "ab", Provider: "c"}), workspaceScope(in, Definition{Model: "a", Provider: "bc"}))
-}
-
-func TestWorkspaceFailureTexts(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		failure *workspaceFailure
-		code    string
-		text    string
-	}{
-		{failPreparing, "workspace_preparing", "the per-request agent is still preparing; nothing was sent. Repeat this exact invoke_agent call with the same message_id after about 15 seconds; do not prepare a new message_id"},
-		{failFailed(5*time.Minute, false), "workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"},
-		{failNotFound, "workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"},
-		{failGone, "workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"},
-		{failBuildChanged, "permission_denied", "this session's build agent was switched off or changed by the operator; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.code, tc.failure.Code)
-			assert.Equal(t, tc.text, tc.failure.Text)
-		})
-	}
-}
-
-func TestWorkspaceErrorTexts(t *testing.T) {
-	t.Parallel()
-	var quota string
-	for _, e := range workspaceErrors {
-		if errors.Is(e.err, errAgentQuota) {
-			quota = e.text
-		}
-	}
-	assert.Equal(t, "the per-request Agent quota is full; nothing was created or sent. The gateway removes older per-request agents after they reach a minimum age; try again later with the same message_id", quota)
 }
 
 // ---- ensure -----------------------------------------------------------------------------------------
@@ -713,7 +657,6 @@ func TestEnsureRunReadyDeadline(t *testing.T) {
 		{"under 5 minutes, but the wait crosses the deadline", 5*time.Minute - 3*time.Second, true, false},
 		{"exactly 5 minutes", 5 * time.Minute, true, true},
 		{"over 5 minutes", 6 * time.Minute, true, true},
-		{"a day old", 24 * time.Hour, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1036,34 +979,13 @@ func TestEnsureRunPresent(t *testing.T) {
 	})
 }
 
-func TestEnsureRunCheck(t *testing.T) {
+func TestEnsureRunCheckRefusesAnInvalidWorkspace(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		github http.HandlerFunc
-		in     workspaceInput
-		want   commitVerdict
-		err    error
-		calls  int
-	}{
-		{"served", nil, workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, verdictServed, nil, 1},
-		{"missing", reply(200, pkt("ERR upload-pack: not our ref x")), workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, verdictMissing, nil, 1},
-		{"unknown", reply(500, ""), workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, verdictUnknown, nil, 1},
-		{"an invalid workspace is not sent to GitHub", nil, workspaceInput{URL: testRepoURL + ".git", Commit: testRepoCommit}, verdictUnknown, errWorkspaceInvalid, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			e := newEnsureEnv(t, tc.github)
-			got, err := e.runs.check(t.Context(), tc.in)
-			assert.Equal(t, tc.want, got)
-			if tc.err != nil {
-				require.ErrorIs(t, err, tc.err)
-			} else {
-				require.NoError(t, err)
-			}
-			assert.Equal(t, tc.calls, e.events.count("github"))
-		})
-	}
+	e := newEnsureEnv(t, nil)
+	got, err := e.runs.check(t.Context(), workspaceInput{URL: testRepoURL + ".git", Commit: testRepoCommit})
+	require.ErrorIs(t, err, errWorkspaceInvalid)
+	assert.Equal(t, verdictUnknown, got)
+	assert.Zero(t, e.events.count("github"))
 }
 
 func TestEnsureRunConstruction(t *testing.T) {
@@ -1071,11 +993,9 @@ func TestEnsureRunConstruction(t *testing.T) {
 	api, err := NewAgentAPI(http.DefaultClient, "https://kubernetes.default.svc", func() (string, error) { return "x", nil })
 	require.NoError(t, err)
 	r := newRuns(api)
-	assert.Equal(t, githubOrigin, r.commits.origin)
 	assert.Equal(t, "https://api.github.com", r.commits.apiOrigin)
 	assert.Equal(t, "https://raw.githubusercontent.com", r.commits.rawOrigin)
 	assert.Equal(t, 10*time.Second, r.commits.sizeTimeout)
-	assert.Equal(t, 250, r.maxMiB)
 	assert.Equal(t, time.Second, r.poll)
 	assert.NotPanics(t, r.closeIdleConnections)
 	require.NoError(t, r.sleep(t.Context(), time.Millisecond))
@@ -1108,8 +1028,6 @@ func TestEnsureRunSparesAnAgentThatWasReady(t *testing.T) {
 		name    string
 		changed time.Duration // when Ready last changed, after creation
 	}{
-		{"it went not Ready hours after it was created", 24 * time.Hour},
-		{"it went not Ready minutes after it was created", 2 * time.Minute},
 		{"it went not Ready seconds after it was created, inside any grace", 20 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

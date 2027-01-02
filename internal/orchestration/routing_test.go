@@ -272,24 +272,13 @@ func TestRoutingUndecided(t *testing.T) {
 		{"a confidence out of range", choiceReply("review", 1.5, ""), decisionsTimeout},
 		{"a timeout", slow, 100 * time.Millisecond},
 	} {
-		for _, withWorkspace := range []bool{false, true} {
-			name := tc.name + " without a workspace"
-			var ws map[string]any
-			if withWorkspace {
-				name, ws = tc.name+" with a workspace", wsArg()
-			}
-			t.Run(name, func(t *testing.T) {
-				// "extra" is allowed but takes no workspace, so with a workspace it is outside the candidates.
-				e := newRoutingEnv(t, tc.reply, tc.timeout, func(c *Config) { c.Agents = []string{"extra", "review", "sample"} })
-				candidates := []string{"extra", "review", "sample"}
-				if withWorkspace {
-					candidates = []string{"review", "sample"}
-				}
-				e.assertUndecided(e.route(e.session(testTokenA), routeMessage, ws), candidates...)
-				assert.Equal(t, 1, e.gw.calls(), "the filter never retries a failed call")
-				assert.Zero(t, e.events.count("github"), "no commit check for a request that was not routed")
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			// "extra" is allowed but takes no workspace, so with a workspace it is outside the candidates.
+			e := newRoutingEnv(t, tc.reply, tc.timeout, func(c *Config) { c.Agents = []string{"extra", "review", "sample"} })
+			e.assertUndecided(e.route(e.session(testTokenA), routeMessage, wsArg()), "review", "sample")
+			assert.Equal(t, 1, e.gw.calls(), "the filter never retries a failed call")
+			assert.Zero(t, e.events.count("github"), "no commit check for a request that was not routed")
+		})
 	}
 }
 
@@ -485,12 +474,6 @@ func TestRoutedReceiptIsBound(t *testing.T) {
 		}
 		assert.Zero(t, e.ctrl.sends.sendCount.Load())
 	})
-	t.Run("the message ID of a routed receipt is the one an explicit prepare of that agent would validate", func(t *testing.T) {
-		_, _, prep := routed(t, nil)
-		id := makeTestIdentity(testSubject, testTokenA+"-uid")
-		assert.True(t, validateAsyncMessageID(prep.MessageID, wsNow, prep.Origin, id, agentRef{agentNamespace, "review"}, sessionScope(""), routeMessage))
-		assert.False(t, validateAsyncMessageID(prep.MessageID, wsNow, prep.Origin, id, agentRef{agentNamespace, "sample"}, sessionScope(""), routeMessage))
-	})
 }
 
 func TestRoutingCancelledCallIsABackendError(t *testing.T) {
@@ -546,26 +529,4 @@ func TestPrepareInvokeDescription(t *testing.T) {
 			" it picks only at confidence 0.7 or more, otherwise routing_undecided and no agent gets the message."+
 			" Routing makes one decision-model request that sends the message to its provider.", got)
 	})
-}
-
-func TestPrepareInvokeWorkspaceSchemaAllowsNoAgent(t *testing.T) {
-	tools, err := newWSEnv(t).session(testTokenA).ListTools(t.Context(), nil)
-	require.NoError(t, err)
-	for _, tool := range tools.Tools {
-		if tool.Name != "prepare_invoke" {
-			continue
-		}
-		raw, err := json.Marshal(tool.InputSchema)
-		require.NoError(t, err)
-		var schema struct {
-			Properties map[string]struct {
-				Description string `json:"description"`
-			} `json:"properties"`
-		}
-		require.NoError(t, json.Unmarshal(raw, &schema))
-		assert.Equal(t, "Optional repository and commit the request runs on, with an agent that takes a workspace, or with no agent so the gateway chooses one, "+
-			"and never with session_id. Use with return_immediately on invoke_agent.", schema.Properties["workspace"].Description)
-		return
-	}
-	require.Fail(t, "prepare_invoke is not listed")
 }

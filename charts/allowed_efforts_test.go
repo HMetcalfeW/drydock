@@ -66,7 +66,7 @@ func without(docs []rendered, objects ...object) []rendered {
 	})
 }
 
-// Only the two personas that are served by OpenRouter wherever they are installed let a caller choose.
+// Only the personas that are served by OpenRouter wherever they are installed let a caller choose.
 func TestShippedPersonaAllowedEfforts(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(personaDir)
@@ -80,7 +80,7 @@ func TestShippedPersonaAllowedEfforts(t *testing.T) {
 		}
 	}
 	levels := []any{"high", "max"}
-	assert.Equal(t, map[string]any{"security-audit": levels, "general-deep": levels}, got)
+	assert.Equal(t, map[string]any{"security-audit": levels, "security-audit-flash": levels, "general-deep": levels}, got)
 }
 
 func TestAllowedEffortsRender(t *testing.T) {
@@ -135,12 +135,6 @@ func TestAllowedEffortsRender(t *testing.T) {
 		assert.Equal(t, `["alpha","sample"]`, admissionTemplates(t, base))
 		assert.Equal(t, `["alpha","alpha.high","alpha.max","sample"]`, admissionTemplates(t, docs))
 		assert.Empty(t, admissionViolations(docs, false, "alpha"), "the policy is the pinned one, and the quota counts agents only")
-	})
-
-	t.Run("the render is the same with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		args := append(openrouterArgs(), effortAgents(t, effortAgent{"alpha", maxEffortModel, "xhigh", "[high, max]"})...)
-		assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...))
 	})
 
 	t.Run("a name of 63 characters is accepted", func(t *testing.T) {

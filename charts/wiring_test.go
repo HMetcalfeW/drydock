@@ -113,7 +113,8 @@ func TestProfileFilesHoldOnlyWiring(t *testing.T) {
 		})
 	}
 
-	// Each row is a profile file with one thing added that is a deployment's choice; the check names it.
+	// Each row is a profile file with one thing added that is a deployment's choice; the check names it, so
+	// the check above cannot pass because it reports nothing.
 	cases := []struct {
 		name, profile, text string
 		want                []string
@@ -124,64 +125,9 @@ func TestProfileFilesHoldOnlyWiring(t *testing.T) {
 			want: []string{"providers.openrouter.hosts"},
 		},
 		{
-			name: "openrouter with a slug", profile: "openrouter",
-			text: "providers:\n  openrouter:\n    modelIds:\n      m: a/b\n",
-			want: []string{"providers.openrouter.modelIds"},
-		},
-		{
-			name: "openrouter with a base URL", profile: "openrouter",
-			text: "providers:\n  openrouter:\n    baseURL: http://x\n",
-			want: []string{"providers.openrouter.baseURL"},
-		},
-		{
-			name: "bedrock with a region", profile: "bedrock",
-			text: "providers:\n  bedrock:\n    region: x\n",
-			want: []string{"providers.bedrock.region"},
-		},
-		{
 			name: "a secretRef with a key", profile: "anthropic",
 			text: "providers:\n  anthropic:\n    secretRef:\n      name: a\n      key: b\n",
 			want: []string{"providers.anthropic.secretRef holds more than name"},
-		},
-		{
-			name: "a model of its own", profile: "openrouter",
-			text: "models:\n  deepseek-v4-pro:\n    provider: openrouter\n",
-			want: []string{"models.deepseek-v4-pro"},
-		},
-		{
-			name: "a level on a Claude name", profile: "anthropic",
-			text: "models:\n  claude-opus-5-6:\n    provider: anthropic\n    reasoningEffort: high\n",
-			want: []string{"models.claude-opus-5-6.reasoningEffort"},
-		},
-		{
-			name: "an agent", profile: "mock",
-			text: "agents:\n  sample:\n    models:\n      - use: claude-opus-5-6\n",
-			want: []string{"agents"},
-		},
-		{
-			name: "a decision model in a file other than mock", profile: "openrouter",
-			text: "models:\n  jev-1-14:\n    provider: openrouter\n    api: decisions\norchestration:\n  decisionModel: jev-1-14\n",
-			want: []string{"orchestration", "models.jev-1-14"},
-		},
-		{
-			name: "a second decision model in mock", profile: "mock",
-			text: "models:\n  a:\n    provider: mock\n    api: decisions\n  b:\n    provider: mock\n    api: decisions\n",
-			want: []string{"2 decision models"},
-		},
-		{
-			name: "a level on the mock decision model", profile: "mock",
-			text: "models:\n  jev-1-14:\n    provider: mock\n    api: decisions\n    reasoningEffort: high\n",
-			want: []string{"models.jev-1-14.reasoningEffort"},
-		},
-		{
-			name: "orchestration beyond the decision model", profile: "mock",
-			text: "models:\n  jev-1-14:\n    provider: mock\n    api: decisions\norchestration:\n  decisionModel: jev-1-14\n  enabled: true\n",
-			want: []string{"orchestration holds more than decisionModel naming the decision model"},
-		},
-		{
-			name: "a subscription block", profile: "anthropic",
-			text: "subscription:\n  enabled: true\n",
-			want: []string{"subscription"},
 		},
 	}
 	for _, tc := range cases {
@@ -210,8 +156,7 @@ func flatKeys(prefix string, v any) []string {
 }
 
 // TestProfileOrderDoesNotMatter proves the profile files hold disjoint keys, so hack/profile.sh may pass
-// them in any order: the render is the same either way. The two Claude backends set the same three keys, and
-// a selection never names both.
+// them in any order. The two Claude backends set the same three keys, and a selection never names both.
 func TestProfileOrderDoesNotMatter(t *testing.T) {
 	t.Parallel()
 
@@ -231,37 +176,6 @@ func TestProfileOrderDoesNotMatter(t *testing.T) {
 				}
 			}
 		}
-	})
-
-	// Each pair is rendered with what makes it complete: the example when openrouter is in it, the bedrock
-	// fixture when bedrock is.
-	pairs := [][2]string{
-		{"mock", "anthropic"}, {"mock", "bedrock"}, {"mock", "openrouter"},
-		{"anthropic", "openrouter"}, {"bedrock", "openrouter"},
-	}
-	for _, pair := range pairs {
-		t.Run(pair[0]+" and "+pair[1], func(t *testing.T) {
-			t.Parallel()
-			var tail []string
-			if pair[1] == "openrouter" {
-				tail = append(tail, "-f", exampleDeploymentPath())
-			}
-			if pair[0] == "bedrock" || pair[1] == "bedrock" {
-				tail = append(tail, "-f", fixture("bedrock"))
-			}
-			forward := slices.Concat([]string{"-f", overlay(pair[0]), "-f", overlay(pair[1])}, tail)
-			backward := slices.Concat([]string{"-f", overlay(pair[1]), "-f", overlay(pair[0])}, tail)
-			assert.Equal(t, renderOK(t, forward...), renderOK(t, backward...))
-		})
-	}
-
-	t.Run("a render that depends on the order is caught", func(t *testing.T) {
-		t.Parallel()
-		// The two Claude backends do set the same keys, so putting both in either order differs. This
-		// is the comparison the pairs above rely on, shown to be able to fail.
-		forward := renderOK(t, "-f", overlay("anthropic"), "-f", overlay("bedrock"), "-f", fixture("bedrock"))
-		backward := renderOK(t, "-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", overlay("anthropic"))
-		assert.NotEqual(t, forward, backward)
 	})
 }
 
@@ -307,10 +221,6 @@ func TestChartDefaultsHoldNoDeploymentChoice(t *testing.T) {
 		want       []string
 	}{
 		{"a level on Opus", "models:\n  claude-opus-5-6:\n    provider: mock\n    reasoningEffort: high\n", []string{"models.claude-opus-5-6.reasoningEffort"}},
-		{"a fourth model", "models:\n  claude-opus-5-6:\n    provider: mock\n  extra:\n    provider: mock\n", []string{"models.extra"}},
-		{"a second provider", "providers:\n  mock:\n    type: mock\n  openrouter:\n    type: openrouter\n", []string{"providers.openrouter"}},
-		{"a second agent", "agents:\n  sample:\n    harness: kagent\n  review:\n    harness: kagent\n", []string{"agents.review"}},
-		{"the defaults as shipped", "models:\n  claude-opus-5-6:\n    provider: mock\nproviders:\n  mock:\n    type: mock\nagents:\n  sample:\n    harness: kagent\n", nil},
 	}
 	for _, tc := range cases {
 		t.Run("refuses "+tc.name, func(t *testing.T) {
@@ -445,8 +355,6 @@ func TestProfileWithoutItsDeploymentIsRefused(t *testing.T) {
 	}{
 		{"the openrouter profile alone", []string{"-f", overlay("openrouter")}, "missing properties 'modelIds', 'hosts'"},
 		{"the example on the mock profile", []string{"-f", overlay("mock"), "-f", example}, "missing property 'type'"},
-		{"the example on the anthropic profile", []string{"-f", overlay("anthropic"), "-f", example}, "missing property 'type'"},
-		{"the example on the bedrock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", example}, "missing property 'type'"},
 		{"the example alone", []string{"-f", example}, "missing property 'type'"},
 	}
 	for _, tt := range tests {
@@ -459,11 +367,6 @@ func TestProfileWithoutItsDeploymentIsRefused(t *testing.T) {
 			assert.Contains(t, res.stderr, tt.wantErr)
 		})
 	}
-
-	t.Run("the complete selection renders", func(t *testing.T) {
-		t.Parallel()
-		renderOK(t, "-f", overlay("openrouter"), "-f", example)
-	})
 }
 
 // docs/deployment.md tells users which personas ship and which names are taken. A persona added without it

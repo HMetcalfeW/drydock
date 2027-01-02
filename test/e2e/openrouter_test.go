@@ -231,7 +231,7 @@ func testOpenRouterObjects(t *testing.T, fx openrouterFixture) {
 	}
 	// What profile.sh installed carries the levels the example sets: every OpenRouter alias and each Claude name
 	// reads back the example's level, empty where it has none. Opus's level comes from the example alone (the
-	// chart's defaults give none, see TestReasoningEffortReachesTheModel), so this is where it is installed.
+	// chart's defaults give none, see TestAgentTaskPerModelConfig), so this is where it is installed.
 	for _, name := range append(slices.Clone(fx.aliases), models...) {
 		assertInstalledEffort(t, name, fx.effort(name))
 	}
@@ -605,8 +605,8 @@ func testOpenRouterUnknownModel(t *testing.T) {
 }
 
 // testOpenRouterUnauthorised sends a request straight to the mock's OpenRouter route with no
-// Authorization header. The API server's proxy removes an Authorization header from what it forwards
-// (see testUnsigned), so a wrong one cannot be sent this way; the mock's own tests cover that shape.
+// Authorization header. The API server's proxy removes an Authorization header from what it forwards, so a
+// wrong one cannot be sent this way; the mock's own tests cover that shape.
 func testOpenRouterUnauthorised(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	beforeChat, before := readOpenRouter(t)

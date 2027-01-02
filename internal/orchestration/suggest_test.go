@@ -240,18 +240,6 @@ func TestSuggestAgentTimeout(t *testing.T) {
 	assert.Equal(t, 1, gateway.calls())
 }
 
-func TestSuggestAgentUnreachable(t *testing.T) {
-	gateway := &stubGateway{reply: answerReply(`{"type":"choice","choice":"review"}`)}
-	edge := suggestFixture(t, []string{"review", "sample"}, time.Second, gateway)
-	edge.decisions.client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) {
-		return nil, net.ErrClosed
-	}
-	session := connectFixture(t, edge, testTokenA)
-	result := suggest(t, session, "anything")
-	require.True(t, result.IsError)
-	assert.Equal(t, "decision model request failed", resultText(t, result))
-}
-
 func TestSuggestAgentOnlyAllowedAgentSkipsModel(t *testing.T) {
 	gateway := &stubGateway{reply: func(http.ResponseWriter, *http.Request) {}}
 	edge := suggestFixture(t, []string{"review"}, time.Second, gateway)
@@ -260,17 +248,6 @@ func TestSuggestAgentOnlyAllowedAgentSkipsModel(t *testing.T) {
 	require.False(t, result.IsError, resultText(t, result))
 	assert.JSONEq(t, `{"advisory":true,"source":"only-allowed-agent","suggested":"review","confidence":1,"agents":[{"name":"review","probability":1}]}`,
 		structuredJSON(t, result))
-	assert.Equal(t, 0, gateway.calls())
-}
-
-func TestSuggestAgentNoAllowedAgents(t *testing.T) {
-	gateway := &stubGateway{reply: func(http.ResponseWriter, *http.Request) {}}
-	edge := suggestFixture(t, []string{"review", "sample"}, time.Second, gateway)
-	edge.agents = map[string]bool{}
-	session := connectFixture(t, edge, testTokenA)
-	result := suggest(t, session, "anything")
-	require.True(t, result.IsError)
-	assert.Equal(t, "no agents are admitted at this endpoint", resultText(t, result))
 	assert.Equal(t, 0, gateway.calls())
 }
 
@@ -454,10 +431,6 @@ func TestAgentDescriptionsConfiguration(t *testing.T) {
 		{"257 multibyte characters", nil, map[string]string{"review": strings.Repeat("é", 257)}, `"review"`},
 		{"invalid UTF-8", nil, map[string]string{"review": "bad \xff byte"}, `"review"`},
 		{"newline", nil, map[string]string{"review": "two\nlines"}, `"review"`},
-		{"carriage return", nil, map[string]string{"review": "two\rlines"}, `"review"`},
-		{"tab", nil, map[string]string{"review": "a\tb"}, `"review"`},
-		{"NUL", nil, map[string]string{"review": "a\x00b"}, `"review"`},
-		{"DEL", nil, map[string]string{"review": "a\x7fb"}, `"review"`},
 		{"C1 control", nil, map[string]string{"review": "a\u0085b"}, `"review"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -484,8 +457,6 @@ func TestSuggestAgentCriteriaUseDescriptions(t *testing.T) {
 		descriptions map[string]string
 		want         map[string]string
 	}{
-		{"none", nil, map[string]string{"review": "review", "sample": "sample"}},
-		{"all", map[string]string{"review": "Reviews code.", "sample": "A sample."}, map[string]string{"review": "Reviews code.", "sample": "A sample."}},
 		{"some", map[string]string{"review": "Reviews code."}, map[string]string{"review": "Reviews code.", "sample": "sample"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

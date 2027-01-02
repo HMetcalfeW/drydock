@@ -99,7 +99,6 @@ func TestCrashedRunEndsFailed(t *testing.T) {
 	first := startWorkspaceRun(ctx, t, c, "list the files of this repository")
 	session := first.task.SessionID
 
-	// Step 2.
 	pods := workerPods(t)
 	require.Len(t, pods, 1, "step 2: exactly one worker pod: %+v", pods)
 	require.True(t, pods[0].ready, "step 2: the worker pod is Ready: %+v", pods)
@@ -119,7 +118,6 @@ func TestCrashedRunEndsFailed(t *testing.T) {
 	})
 	inFlight := time.Now()
 
-	// Step 4.
 	get := map[string]any{"session_id": session, "task_id": crashed.TaskID}
 	state := decodeSuccess[taskState](t, c.call(ctx, "get_task", get)).State
 	require.Contains(t, []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}, state, "step 4: the turn is still open")
@@ -127,12 +125,10 @@ func TestCrashedRunEndsFailed(t *testing.T) {
 	// The tests that run after this one need a worker, however this one ends.
 	t.Cleanup(func() { awaitWorker(t, "cleanup: a worker pod is Ready again", "") })
 
-	// Step 5.
 	kubectl(t, "-n", nsKagent, "delete", "pod", old.name, "--grace-period=0", "--force")
 	killed := time.Now()
 	t.Logf("step 5: deleted worker %s (uid %s) %s after its model call was seen", old.name, old.uid, killed.Sub(inFlight).Round(time.Millisecond))
 
-	// Step 6.
 	var ended string
 	eventually(t, 4*time.Minute, 3*time.Second, "step 6: the interrupted turn ends as failed", func() (bool, string) {
 		res, err := c.try(ctx, "get_task", get)
@@ -160,7 +156,6 @@ func TestCrashedRunEndsFailed(t *testing.T) {
 	assert.Equal(t, crashed.TaskID, found.TaskID, "step 7: find_invocation names the interrupted turn")
 	assert.Equal(t, "TASK_STATE_FAILED", found.State, "step 7")
 
-	// Step 8.
 	awaitWorker(t, "step 8: a new worker pod is Ready", old.uid)
 
 	// Still step 7, now that a runtime could take the input again: the same message ID is the same turn.
@@ -180,7 +175,6 @@ func TestCrashedRunEndsFailed(t *testing.T) {
 	assert.Contains(t, c.awaitCompleted(ctx, after), fmt.Sprintf(markerFmt, workspaceModel), "step 9: the next turn answers")
 	assert.Equal(t, 1, modelCalls(restored, settledStats(t)), "step 9: the new message is exactly one model call")
 
-	// Step 10.
 	listed := decodeSuccess[struct {
 		Tasks []struct {
 			TaskID string `json:"task_id"`

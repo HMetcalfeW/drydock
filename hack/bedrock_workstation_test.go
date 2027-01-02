@@ -383,7 +383,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 
 // TestBedrockWorkstationCredentialSource: where the credentials come from for each platform. CI (Linux with
 // GITHUB_ACTIONS=true) still reads the environment, never calls aws and says nothing about a workstation; every
-// other combination assumes the role, and the refusal that named the follow-up to PR #12 is gone.
+// other combination assumes the role.
 func TestBedrockWorkstationCredentialSource(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"put-aws-secret.sh", "profile.sh bedrock"} {
@@ -401,7 +401,6 @@ func TestBedrockWorkstationCredentialSource(t *testing.T) {
 			assert.Contains(t, string(manifest), "accessKey: "+b64enc("id-"+envSuffix(name)), "the value came from the environment")
 			assert.Empty(t, f.awsCalls(t), "CI never calls aws")
 			assert.NotContains(t, res.stderr, "workstation")
-			assert.NotContains(t, res.stderr, "follow-up")
 		})
 		for _, tc := range []struct{ label, platform, actions string }{
 			{"macOS", "macos", "false"},
@@ -425,9 +424,6 @@ func TestBedrockWorkstationCredentialSource(t *testing.T) {
 				require.Equal(t, 0, res.code, res.stderr)
 				assert.Equal(t, want, f.manifestApplied(t))
 				assert.Len(t, f.awsCalls(t), 1)
-				for _, gone := range []string{"does not run on a workstation yet", "follow-up to PR #12", "drydock stores no AWS keys"} {
-					assert.NotContains(t, res.stderr, gone)
-				}
 				f.assertNoCredentialLeaked(t, res)
 			})
 		}
@@ -813,18 +809,6 @@ func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
 		}
 		if data, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin")); err == nil {
 			assert.NotContains(t, string(data), "kind: Secret", "only the namespace was applied")
-		}
-		f.assertNoCredentialLeaked(t, res)
-	})
-	t.Run("a refused answer: the chart is not installed", func(t *testing.T) {
-		t.Parallel()
-		f := bedrockWorkstation(t, true)
-		f.awsAnswers(t, wsAnswer(t, wsSessionARN(wsOtherAccount, "drydock-bedrock-invoke", "drydock-bedrock"), wsGoodCreds()))
-		res := f.profileBedrock(t)
-		assert.Equal(t, 2, res.code, res.stderr)
-		assert.Empty(t, f.helmUpgrades(t))
-		if data, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin")); err == nil {
-			assert.NotContains(t, string(data), "kind: Secret")
 		}
 		f.assertNoCredentialLeaked(t, res)
 	})

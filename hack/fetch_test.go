@@ -280,5 +280,5 @@ func TestOnlyGetsAreRetried(t *testing.T) {
 			assert.NotRegexp(t, sends, trimmed, "%s", filepath.Base(path))
 		}
 	}
-	assert.Equal(t, []string{"aws.sh", "drift.sh", "lib.sh"}, callers)
+	assert.Equal(t, []string{"aws.sh", "crd-schemas.sh", "drift.sh", "lib.sh"}, callers)
 }

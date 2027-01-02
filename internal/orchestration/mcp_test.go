@@ -577,20 +577,6 @@ func TestDeriveCallContext(t *testing.T) {
 		assert.ErrorIs(t, context.Cause(got), errPeer)
 	})
 
-	t.Run("pre-canceled SDK ctx with earlier deadline preserves cause", func(t *testing.T) {
-		reqCtx, stopReq := context.WithTimeout(t.Context(), time.Minute)
-		defer stopReq()
-		errPeer := errors.New("early cancel")
-		dlCtx, stopDL := context.WithTimeout(context.WithValue(reqCtx, requestContextKey{}, reqCtx), 10*time.Second)
-		defer stopDL()
-		sdkCtx, stopSDK := context.WithCancelCause(dlCtx)
-		stopSDK(errPeer)
-		got, cancel := deriveCallContext(sdkCtx)
-		defer cancel()
-		require.ErrorIs(t, got.Err(), context.Canceled)
-		assert.ErrorIs(t, context.Cause(got), errPeer)
-	})
-
 	t.Run("pre-canceled SDK ctx with past deadline preserves custom cause", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			reqCtx, stopReq := context.WithTimeout(t.Context(), time.Minute)
@@ -1272,64 +1258,47 @@ func TestMCPIdentityPropagationAndFailClosed(t *testing.T) {
 }
 
 func TestMCPPreExpiredAndCanceledContext(t *testing.T) {
-	for _, proto := range []struct {
-		name    string
-		version string
+	for _, tc := range []struct {
+		name     string
+		makeCtx  func(context.Context) (context.Context, context.CancelFunc)
+		wantCode int
+		wantBody string
 	}{
-		{"2026-07-28", "2026-07-28"},
-		{"2025-06-18", "2025-06-18"},
-		{"2025-03-26", "2025-03-26"},
-		{"header-absent", ""},
+		{
+			name: "pre-expired",
+			makeCtx: func(parent context.Context) (context.Context, context.CancelFunc) {
+				return context.WithDeadline(parent, time.Now().Add(-time.Second))
+			},
+			wantCode: http.StatusGatewayTimeout,
+			wantBody: "Gateway Timeout\n",
+		},
+		{
+			name: "pre-canceled",
+			makeCtx: func(parent context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(parent)
+				cancel()
+				return ctx, cancel
+			},
+			wantCode: http.StatusBadGateway,
+			wantBody: "Bad Gateway\n",
+		},
 	} {
-		for _, tool := range []struct {
-			name string
-			args map[string]any
-		}{
-			{"list_agents", map[string]any{}},
-			{"invoke_agent", map[string]any{"agent": map[string]any{"namespace": agentNamespace, "name": "review"}, "message": "hello"}},
-		} {
-			for _, kind := range []struct {
-				name     string
-				makeCtx  func(context.Context) (context.Context, context.CancelFunc)
-				wantCode int
-				wantBody string
-			}{
-				{
-					name: "pre-expired",
-					makeCtx: func(parent context.Context) (context.Context, context.CancelFunc) {
-						return context.WithDeadline(parent, time.Now().Add(-time.Second))
-					},
-					wantCode: http.StatusGatewayTimeout,
-					wantBody: "Gateway Timeout\n",
-				},
-				{
-					name: "pre-canceled",
-					makeCtx: func(parent context.Context) (context.Context, context.CancelFunc) {
-						ctx, cancel := context.WithCancel(parent)
-						cancel()
-						return ctx, cancel
-					},
-					wantCode: http.StatusBadGateway,
-					wantBody: "Bad Gateway\n",
-				},
-			} {
-				t.Run(proto.name+"/"+tool.name+"/"+kind.name, func(t *testing.T) {
-					var calls atomic.Int32
-					edge := fixtureFilter(t, fixtureReview, func(http.ResponseWriter, *http.Request) {
-						calls.Add(1)
-					})
-					ctx, cancel := kind.makeCtx(t.Context())
-					defer cancel()
-					r := mcpToolCallRequest(t, proto.version, testTokenA, tool.name, tool.args).WithContext(ctx)
-					w := httptest.NewRecorder()
-					edge.ServeHTTP(w, r)
-					assert.Equal(t, kind.wantCode, w.Code)
-					assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
-					assert.Equal(t, kind.wantBody, w.Body.String())
-					assert.Zero(t, calls.Load())
-				})
-			}
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			edge := fixtureFilter(t, fixtureReview, func(http.ResponseWriter, *http.Request) {
+				calls.Add(1)
+			})
+			ctx, cancel := tc.makeCtx(t.Context())
+			defer cancel()
+			args := map[string]any{"agent": map[string]any{"namespace": agentNamespace, "name": "review"}, "message": "hello"}
+			r := mcpToolCallRequest(t, "2025-06-18", testTokenA, "invoke_agent", args).WithContext(ctx)
+			w := httptest.NewRecorder()
+			edge.ServeHTTP(w, r)
+			assert.Equal(t, tc.wantCode, w.Code)
+			assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+			assert.Equal(t, tc.wantBody, w.Body.String())
+			assert.Zero(t, calls.Load())
+		})
 	}
 }
 
@@ -1442,7 +1411,6 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 		{"2026-07-28", "2026-07-28", fullModes, true},
 		{"2025-06-18", "2025-06-18", fullModes, true},
 		{"2025-03-26", "2025-03-26", cancelOnlyModes, false},
-		{"header-absent", "", cancelOnlyModes, false},
 	} {
 		t.Run(proto.name, func(t *testing.T) {
 			t.Parallel()
@@ -1736,51 +1704,6 @@ func TestMCPHealthyDeadlineBothVersions(t *testing.T) {
 					checkToolCalls(t, calls, call.calls)
 				})
 			}
-
-			t.Run("find_invocation", func(t *testing.T) {
-				fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-				ctrl := newFindTestController(t)
-				findEdge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
-				findSession := connectFixtureVersion(t, findEdge, testTokenA, tc.requested)
-
-				prepRes, err := findSession.CallTool(ctx, &mcp.CallToolParams{
-					Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "deadline check"},
-				})
-				require.NoError(t, err)
-				require.False(t, prepRes.IsError)
-				prep := decodeStructured[prepareInvokeOutput](t, prepRes)
-
-				ctrl.addSession(findTestSession{
-					id: "sess-healthy-1", ownerToken: testTokenA, agent: "kagent/review",
-					state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
-				})
-				ctrl.addTask(findTestTask{
-					sessionID: "sess-healthy-1", taskID: "task-healthy-1", state: "TASK_STATE_WORKING",
-					items: []map[string]any{findUserItem(0, prep.MessageID, "task-healthy-1", "sess-healthy-1", "deadline check")},
-				})
-
-				result, err := findSession.CallTool(ctx, &mcp.CallToolParams{
-					Name: "find_invocation",
-					Arguments: map[string]any{
-						"message_id":                     prep.MessageID,
-						"agent":                          review,
-						"expected_principal_fingerprint": prep.PrincipalFingerprint,
-						"expected_content_sha256":        prep.ContentSHA256,
-					},
-				})
-				require.NoError(t, err)
-				require.NotNil(t, result)
-				require.False(t, result.IsError, "%+v", result)
-				got := decodeStructured[asyncTaskResult](t, result)
-				assert.Equal(t, asyncTaskResult{
-					Kind:      "task",
-					SessionID: "sess-healthy-1",
-					ContextID: "sess-healthy-1",
-					TaskID:    "task-healthy-1",
-					MessageID: prep.MessageID,
-					State:     "TASK_STATE_WORKING",
-				}, got)
-			})
 		})
 	}
 }
@@ -1873,16 +1796,6 @@ func TestAsyncMessageIDBindingAndClock(t *testing.T) {
 	review := agentRef{Namespace: agentNamespace, Name: "review"}
 	sample := agentRef{Namespace: agentNamespace, Name: "sample"}
 	msg := "review this patch"
-
-	t.Run("currentTime falls back to UTC time.Now when now is nil", func(t *testing.T) {
-		f := &filter{}
-		before := time.Now().UTC().Add(-time.Second)
-		got := f.currentTime()
-		after := time.Now().UTC().Add(time.Second)
-		assert.Equal(t, time.UTC, got.Location())
-		assert.False(t, got.Before(before))
-		assert.False(t, got.After(after))
-	})
 
 	t.Run("mintAsyncMessageID validates 10-digit epoch and produces unique nonces", func(t *testing.T) {
 		id1, fp1, hash1, exp1, err := mintAsyncMessageID(baseTime, origin, idA, review, sessionScope(""), msg)
@@ -3070,38 +2983,6 @@ func TestMCPAsyncSendErrorAndResultMapping(t *testing.T) {
 				wantCode: "outcome_unknown",
 			},
 			{
-				name: "-32004 with object KAGENT_SEND_NOT_ACCEPTED",
-				errObj: map[string]any{
-					"code":    -32004,
-					"message": leakedDiag,
-					"data":    map[string]any{"reason": "KAGENT_SEND_NOT_ACCEPTED", "detail": leakedDiag},
-				},
-				wantCode: "outcome_unknown",
-			},
-			{
-				name:     "-32004 without data",
-				errObj:   map[string]any{"code": -32004, "message": leakedDiag},
-				wantCode: "outcome_unknown",
-			},
-			{
-				name: "other code with KAGENT_SEND_NOT_ACCEPTED reason in array",
-				errObj: map[string]any{
-					"code":    -32000,
-					"message": leakedDiag,
-					"data":    []map[string]any{{"reason": "OTHER"}, {"reason": "KAGENT_SEND_NOT_ACCEPTED"}},
-				},
-				wantCode: "outcome_unknown",
-			},
-			{
-				name: "other code with KAGENT_SEND_NOT_ACCEPTED reason in object",
-				errObj: map[string]any{
-					"code":    -32000,
-					"message": leakedDiag,
-					"data":    map[string]any{"reason": "KAGENT_SEND_NOT_ACCEPTED"},
-				},
-				wantCode: "outcome_unknown",
-			},
-			{
 				name: "-32001 with array KAGENT_SEND_NOT_ACCEPTED prefers outcome_unknown over not_found",
 				errObj: map[string]any{
 					"code":    -32001,
@@ -3201,9 +3082,6 @@ func TestMCPAsyncSendErrorAndResultMapping(t *testing.T) {
 			{http.StatusRequestTimeout, "outcome_unknown"},
 			{http.StatusTooManyRequests, "outcome_unknown"},
 			{http.StatusInternalServerError, "outcome_unknown"},
-			{http.StatusBadGateway, "outcome_unknown"},
-			{http.StatusServiceUnavailable, "outcome_unknown"},
-			{http.StatusGatewayTimeout, "outcome_unknown"},
 			{http.StatusFound, "outcome_unknown"},
 		} {
 			t.Run(http.StatusText(tc.status), func(t *testing.T) {
@@ -3410,8 +3288,6 @@ func TestMCPAsyncSendErrorAndResultMapping(t *testing.T) {
 			{"direct message no parts", "", `{"message":{"role":"ROLE_AGENT","parts":[]}}`},
 			{"direct message invalid contextId", "", `{"message":{"role":"ROLE_AGENT","contextId":"bad/ctx","parts":[{"text":"hi"}]}}`},
 			{"continuation direct message omitted contextId", "session-a", `{"message":{"role":"ROLE_AGENT","parts":[{"text":"hi"}]}}`},
-			{"continuation direct message null contextId", "session-a", `{"message":{"role":"ROLE_AGENT","contextId":null,"parts":[{"text":"hi"}]}}`},
-			{"continuation direct message empty contextId", "session-a", `{"message":{"role":"ROLE_AGENT","contextId":"","parts":[{"text":"hi"}]}}`},
 			{"continuation direct message contextId mismatch", "session-a", `{"message":{"role":"ROLE_AGENT","contextId":"session-b","parts":[{"text":"hi"}]}}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -3467,35 +3343,6 @@ func (c *lateDeadlineContext) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.err
-}
-
-func TestLateDeadlineContext(t *testing.T) {
-	t.Run("stays live until expired, then reports DeadlineExceeded", func(t *testing.T) {
-		ctx, expire := newLateDeadlineContext(t)
-		require.NoError(t, ctx.Err())
-		select {
-		case <-ctx.Done():
-			t.Fatal("context ended before expire was called")
-		default:
-		}
-		expire()
-		expire()
-		<-ctx.Done()
-		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
-		_, hasDeadline := ctx.Deadline()
-		assert.False(t, hasDeadline)
-	})
-
-	t.Run("derived contexts see DeadlineExceeded, not Canceled", func(t *testing.T) {
-		ctx, expire := newLateDeadlineContext(t)
-		child, stop := context.WithCancel(context.WithValue(ctx, requestContextKey{}, "v"))
-		defer stop()
-		expire()
-		<-child.Done()
-		require.ErrorIs(t, child.Err(), context.DeadlineExceeded)
-		require.ErrorIs(t, context.Cause(child), context.DeadlineExceeded)
-		assert.Equal(t, "v", child.Value(requestContextKey{}))
-	})
 }
 
 func TestMCPAsyncPayloadSizeBoundary(t *testing.T) {

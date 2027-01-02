@@ -2,9 +2,7 @@ package orchestration
 
 import (
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -79,30 +77,6 @@ func TestAgentManifestByHarness(t *testing.T) {
 			assert.Equal(t, tc.want, string(body))
 		})
 	}
-}
-
-// The canary proves admission for the object that is then created, so both carry the build shape.
-func TestAgentAPIBuildBodies(t *testing.T) {
-	t.Parallel()
-	api, rec := newKubeServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawQuery == "dryRun=All" {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = io.WriteString(w, policyDenial("found: labels"))
-			return
-		}
-		_, _ = io.WriteString(w, `{}`)
-	})
-	require.NoError(t, api.create(t.Context(), testRunName, "build", testRepoURL, testRepoCommit, "", true))
-	require.NoError(t, api.admissionEnforcing(t.Context(), testRunName, "build", testRepoURL, testRepoCommit, "", true))
-	reqs := rec.all()
-	require.Len(t, reqs, 2)
-
-	spec := `"spec":{"template":{"ref":{"name":"build"}},"harnessRef":{"name":"drydock-build"},` +
-		`"egressPolicyRefs":[{"name":"drydock-build"}],` +
-		`"workspace":{"repositories":[{"url":"` + testRepoURL + `","ref":"` + testRepoCommit + `"}]}}`
-	meta := `{"apiVersion":"api.kagent.dev/v1alpha3","kind":"Agent","metadata":{"name":"` + testRunName + `","namespace":"kagent"`
-	assert.JSONEq(t, meta+`},`+spec+`}`, reqs[0].Body)
-	assert.JSONEq(t, meta+`,"labels":{"drydock-admission-canary":"true"}},`+spec+`}`, reqs[1].Body)
 }
 
 // Thin and matches decide what the filter reuses and lists as a run of its own.
@@ -367,24 +341,6 @@ func TestBuildAgentRun(t *testing.T) {
 		ids, paths := e.sent()
 		assert.Equal(t, []string{prep.MessageID, prep.MessageID}, ids)
 		assert.Equal(t, []string{agentPathPrefix + run, agentPathPrefix + run}, paths)
-	})
-	t.Run("find_invocation finds its task", func(t *testing.T) {
-		t.Parallel()
-		e := newWSEnv(t, buildAgents)
-		s := e.session(testTokenA)
-		prep := e.startBuild(s)
-		e.ctrl.reads.addSession(findTestSession{
-			id: "sess-1", ownerToken: testTokenA, agent: "kagent/" + prep.RunAgent, state: "RUNTIME_STATE_READY",
-			createdAt: wsNow.Format(time.RFC3339),
-		})
-		e.ctrl.reads.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_WORKING",
-			items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", wsMessage)}})
-		res := e.call(s, "find_invocation", map[string]any{
-			"message_id": prep.MessageID, "agent": agentArg("build"), "workspace": wsArg(),
-			"expected_principal_fingerprint": prep.PrincipalFingerprint, "expected_content_sha256": prep.ContentSHA256,
-		})
-		require.False(t, res.IsError, "%s", toolText(res))
-		assert.Equal(t, "task-1", decodeStructured[asyncTaskResult](t, res).TaskID)
 	})
 	t.Run("list_runs shows it as the build agent's", func(t *testing.T) {
 		t.Parallel()

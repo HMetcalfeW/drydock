@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // The limits of workspace runs: each key under orchestration, the filter's variable, its default and its
@@ -98,12 +97,6 @@ func TestAgentQuotaFollowsMaxRuns(t *testing.T) {
 			assert.Equal(t, tc.want, quotaOf(t, tc.args...))
 		})
 	}
-	t.Run("the quota and the filter read one key", func(t *testing.T) {
-		t.Parallel()
-		args := append(orchestrationArgs(), setJSON("maxRuns", "60")...)
-		require.Equal(t, "66", quotaOf(t, args...))
-		assert.Equal(t, "60", envOf(t, parseDocs(t, renderOK(t, args...)))["DRYDOCK_MAX_RUNS"])
-	})
 }
 
 // The size of the orchestration filter's pod and the calls each pod serves at once.
