@@ -85,7 +85,8 @@ package's Actions settings.
 `scanned-…` tag behind. After all three jobs succeed, share the `repository@sha256:<digest>` references
 from their summaries, and add the three to
 [`install/published-images.txt`](../install/published-images.txt) in a pull request, so that the nightly
-scan covers them.
+scan covers them. Older images stay listed while people may still run them. Take one off when it has a
+Critical or High finding that the new release fixes.
 
 **Verify an image.** Cosign signs with the workflow's GitHub OIDC identity, without a key, and records
 signing information in Sigstore's public
