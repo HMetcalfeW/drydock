@@ -404,7 +404,7 @@ scan-published: ## Fail when a published image has a Critical or High finding th
 scan-built: ## Fail when the snapshot store image that this checkout builds has such a finding (needs Docker, network and 8 GB free; the nightly runs it, and so can you)
 	hack/image-scan.sh --built
 
-scan-platform: ## Report the Critical and High findings of the platform's upstream images; no finding fails it, and it fails when a scan did not complete or the list of images cannot be trusted (needs network and 8 GB free; the nightly runs it, and so can you)
+scan-platform: ## Scan the platform's upstream images: fails on a Critical finding not accepted in install/accepted-vulnerabilities.json, only counts High ones, and fails when a scan did not complete or the list of images cannot be trusted (needs network and 8 GB free; the nightly runs it, and so can you)
 	hack/image-scan.sh --platform
 
 # DRYDOCK_E2E_RUN and DRYDOCK_E2E_SKIP are go test's -run and -skip patterns, which CI's e2e shards set

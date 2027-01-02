@@ -570,9 +570,10 @@ jobs:
         timeout-minutes: 20
         run: make scan-built
 
-      # A finding in an upstream image is reported in the job summary and fails nothing: no bump of ours closes
-      # it. The step fails when a scan did not complete or the list is not usable. It runs also when the step
-      # before it failed, which would otherwise hide the report; the job still ends red.
+      # A Critical finding in an upstream image fails the step unless install/accepted-vulnerabilities.json accepts
+      # it; High findings are only counted in the job summary. It also fails when a scan did not complete or the
+      # list is not usable. It runs also when the step before it failed, which would otherwise hide the report; the
+      # job still ends red.
       - name: Scan the platform images
         if: ${{ !cancelled() }}
         timeout-minutes: 40

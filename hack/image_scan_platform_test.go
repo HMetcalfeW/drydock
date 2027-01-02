@@ -239,43 +239,146 @@ func TestImageScanPlatform(t *testing.T) {
 		}
 	})
 
-	t.Run("findings are counted for their image and platform and fail nothing", func(t *testing.T) {
+	critical := scanMatch{"CVE-2026-0002", "Critical", "busybox", "1.37.0-r1", "not-fixed"}
+	high := scanMatch{"GO-2026-7038", "High", "stdlib", "go1.27.4", "fixed"}
+	// pinned is the reference of the platform image of repository.
+	pinned := func(t *testing.T, repository string) string {
+		t.Helper()
+		i := slices.IndexFunc(images, func(s string) bool { return strings.HasPrefix(s, repository+"@") })
+		require.GreaterOrEqual(t, i, 0, repository)
+		return images[i]
+	}
+	const postgresName, registryName = "docker.io/library/postgres", "docker.io/library/registry"
+	// unaccepted is the line on stderr that names critical in the image of repository on platform.
+	unaccepted := func(t *testing.T, repository, platform string) string {
+		t.Helper()
+		return "image-scan.sh: error: " + pinned(t, repository) + " (" + platform +
+			"): unaccepted Critical finding: CVE-2026-0002 busybox 1.37.0-r1 fix:not-fixed\n"
+	}
+	unused := func(id, image string) string {
+		return "image-scan.sh: note: install/accepted-vulnerabilities.json: " + id + " for " + image + " matches no Critical or High finding\n"
+	}
+	entry := func(id, image string) map[string]any { return scanAcceptance(id, image, scanDay(30)) }
+
+	t.Run("an unaccepted Critical fails after the whole table and is named", func(t *testing.T) {
 		t.Parallel()
 		f := clean(t)
-		critical := scanMatch{"CVE-2026-0002", "Critical", "busybox", "1.37.0-r1", "not-fixed"}
-		high := scanMatch{"GO-2026-7038", "High", "stdlib", "go1.27.4", "fixed"}
 		answer(t, f, "out-postgres-arm64.json", grypeReport(critical, high, high,
 			scanMatch{"GO-2026-7038", "High", "golang.org/x/net", "v0.1.0", "fixed"},
 			scanMatch{"CVE-2026-0004", "Medium", "git", "2.54.1-r0", "fixed"}))
 		answer(t, f, "out-registry.json", grypeReport(critical))
 		res, summary := run(t, f)
-		require.Equal(t, 0, res.code, res.stderr)
+		require.Equal(t, 1, res.code, res.stderr)
 		want := platformTable(images, map[string]string{
-			"docker.io/library/postgres linux/arm64": "1 | 2",
-			"docker.io/library/registry linux/amd64": "1 | 0",
-			"docker.io/library/registry linux/arm64": "1 | 0",
+			postgresName + " linux/arm64": "1 | 2",
+			registryName + " linux/amd64": "1 | 0",
+			registryName + " linux/arm64": "1 | 0",
 		})
 		assert.Equal(t, want, res.stdout)
 		assert.Equal(t, want, summary)
+		assert.Equal(t, wantScans(images), platformScans(t, f), "a finding stops no scan")
+		assert.Equal(t, unaccepted(t, registryName, "linux/amd64")+unaccepted(t, registryName, "linux/arm64")+
+			unaccepted(t, postgresName, "linux/arm64"), res.stderr, "each Critical once, and no High")
 	})
 
-	t.Run("the accepted file has no say", func(t *testing.T) {
+	t.Run("High findings alone pass", func(t *testing.T) {
 		t.Parallel()
-		for name, accepted := range map[string]string{
-			"an expired acceptance": scanAccepted(scanAcceptance("GO-2026-7038", "mock-llm", scanDay(-1))),
-			"an acceptance":         scanAccepted(scanAcceptance("GO-2026-7038", "registry", scanDay(30))),
-			"a broken file":         "not JSON\n",
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				f := clean(t)
-				f.write(t, "install/accepted-vulnerabilities.json", accepted)
-				answer(t, f, "out-registry.json", grypeReport(scanMatch{"GO-2026-7038", "High", "stdlib", "go1.27.4", "fixed"}))
-				res, _ := run(t, f)
-				require.Equal(t, 0, res.code, res.stderr)
-				assert.Contains(t, res.stdout, " | linux/amd64 | 0 | 1 |\n")
-			})
-		}
+		f := clean(t)
+		answer(t, f, "out.json", grypeReport(high))
+		res, _ := run(t, f)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, platformTable(images, everyPlatformRow(images, "0 | 1")), res.stdout)
+		assert.Empty(t, res.stderr)
+	})
+
+	t.Run("a Critical that is accepted for its image passes and stays counted", func(t *testing.T) {
+		t.Parallel()
+		f := clean(t)
+		f.write(t, "install/accepted-vulnerabilities.json",
+			scanAccepted(entry(critical.id, postgresName), entry(critical.id, registryName)))
+		answer(t, f, "out-postgres-arm64.json", grypeReport(critical))
+		answer(t, f, "out-registry.json", grypeReport(critical))
+		res, _ := run(t, f)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, platformTable(images, map[string]string{
+			postgresName + " linux/arm64": "1 | 0",
+			registryName + " linux/amd64": "1 | 0",
+			registryName + " linux/arm64": "1 | 0",
+		}), res.stdout)
+		assert.Empty(t, res.stderr, "both entries matched")
+	})
+
+	// Critical in postgres alone, with an acceptance that is not one of that id for that image.
+	for _, tc := range []struct {
+		name, id, image, note string
+	}{
+		{name: "another platform image", id: critical.id, image: registryName, note: unused(critical.id, registryName)},
+		{name: "an image of drydock's with the same last name", id: critical.id, image: "postgres"},
+		{name: "the repository under another registry name", id: critical.id, image: "index.docker.io/library/postgres",
+			note: unused(critical.id, "index.docker.io/library/postgres")},
+		{name: "another id", id: "CVE-2026-0003", image: postgresName, note: unused("CVE-2026-0003", postgresName)},
+	} {
+		t.Run("an acceptance does not count when it is for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := clean(t)
+			f.write(t, "install/accepted-vulnerabilities.json", scanAccepted(entry(tc.id, tc.image)))
+			answer(t, f, "out-postgres.json", grypeReport(critical))
+			res, _ := run(t, f)
+			require.Equal(t, 1, res.code, res.stderr)
+			assert.Equal(t, unaccepted(t, postgresName, "linux/amd64")+unaccepted(t, postgresName, "linux/arm64")+tc.note, res.stderr)
+		})
+	}
+
+	t.Run("a platform entry that matches nothing is noted, and one of drydock's is not", func(t *testing.T) {
+		t.Parallel()
+		f := clean(t)
+		f.write(t, "install/accepted-vulnerabilities.json",
+			scanAccepted(entry(critical.id, postgresName), entry(high.id, "mock-llm")))
+		res, _ := run(t, f)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, unused(critical.id, postgresName), res.stderr)
+	})
+
+	for _, tc := range []struct{ name, image string }{{"a platform image", postgresName}, {"an image of drydock's", "mock-llm"}} {
+		t.Run("an expired acceptance of "+tc.name+" fails before any scan", func(t *testing.T) {
+			t.Parallel()
+			f := clean(t)
+			f.write(t, "install/accepted-vulnerabilities.json", scanAccepted(scanAcceptance(critical.id, tc.image, scanDay(-1))))
+			answer(t, f, "out-postgres.json", grypeReport(critical))
+			res, summary := run(t, f)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "the acceptance of "+critical.id+" for "+tc.image+" expired on "+scanDay(-1))
+			assert.Empty(t, res.stdout+summary)
+			assert.Empty(t, f.callsTo(t, "grype"))
+		})
+	}
+
+	for name, accepted := range map[string]string{
+		"a broken file":          "not JSON\n",
+		"an image named by tag":  scanAccepted(entry(critical.id, postgresName+":18.7-alpine")),
+		"an image by its digest": scanAccepted(entry(critical.id, postgresName+"@sha256:"+strings.Repeat("a", 64))),
+	} {
+		t.Run("an accepted file that breaks the rules is refused before any scan: "+name, func(t *testing.T) {
+			t.Parallel()
+			f := clean(t)
+			f.write(t, "install/accepted-vulnerabilities.json", accepted)
+			res, _ := run(t, f)
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "install/accepted-vulnerabilities.json: ")
+			assert.Empty(t, f.callsTo(t, "grype"))
+		})
+	}
+
+	t.Run("a scan that did not complete fails beside an unaccepted Critical, and notes no entry", func(t *testing.T) {
+		t.Parallel()
+		f := clean(t)
+		f.write(t, "install/accepted-vulnerabilities.json", scanAccepted(entry(high.id, postgresName)))
+		answer(t, f, "exit-postgres-amd64", "3")
+		answer(t, f, "out-registry.json", grypeReport(critical))
+		res, _ := run(t, f)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Equal(t, "image-scan.sh: error: the scan of "+pinned(t, postgresName)+" (linux/amd64) did not complete\n"+
+			unaccepted(t, registryName, "linux/amd64")+unaccepted(t, registryName, "linux/arm64"), res.stderr)
 	})
 
 	t.Run("the summary is appended to, and without one the table is only printed", func(t *testing.T) {
@@ -335,11 +438,14 @@ func TestImageScanPlatform(t *testing.T) {
 		}
 		answer(t, f, "out-registry.json", grypeReport(matches...))
 		res, _ := run(t, f)
-		require.Equal(t, 0, res.code, res.stderr)
+		require.Equal(t, 1, res.code, res.stderr)
 		assert.Equal(t, platformTable(images, map[string]string{
 			"docker.io/library/registry linux/amd64": "5 | 0",
 			"docker.io/library/registry linux/arm64": "5 | 0",
 		}), res.stdout)
+		for _, match := range matches {
+			assert.Contains(t, res.stderr, "unaccepted Critical finding: "+match.id+" git 1 fix:fixed\n")
+		}
 	})
 
 	t.Run("a summary that cannot be written exits 1 before any scan", func(t *testing.T) {

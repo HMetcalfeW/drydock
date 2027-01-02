@@ -110,6 +110,30 @@ check_postgres_image() {
     fail "POSTGRES_IMAGE '${POSTGRES_IMAGE:-<unset>}' is not <name>:<tag>@sha256:<64 lowercase hex> (versions.env)"
 }
 
+# The images that drydock runs in place of the Substrate chart's own defaults: each pin has a tag and a digest, and
+# install/values/substrate.yaml restates it as images.<key>.
+check_substrate_images() {
+  local rel=install/values/substrate.yaml pair var got
+  local re='^[^[:space:]@]+:[A-Za-z0-9_][A-Za-z0-9._-]*@sha256:[0123456789abcdef]{64}$'
+  [ -f "$ROOT/$rel" ] || {
+    fail "$rel is missing"
+    return 0
+  }
+  for pair in RUSTFS_IMAGE:rustfs AWSCLI_IMAGE:awsCli; do
+    var="${pair%:*}"
+    [[ "${!var:-}" =~ $re ]] ||
+      fail "$var '${!var:-<unset>}' is not <name>:<tag>@sha256:<64 lowercase hex> (versions.env)"
+    # Every such key of the images block, so that a second one, which Helm would take, cannot go unseen.
+    got="$(awk -v key="${pair#*:}:" '
+      /^images:/ { ins = 1; next }
+      ins && /^[^ #]/ { ins = 0 }
+      ins && /^  [^ #]/ && $1 == key { gsub(/"/, "", $2); print $2 }
+    ' "$ROOT/$rel")"
+    { [ -n "$got" ] && [ "$got" = "${!var:-}" ]; } ||
+      fail "$rel has images.${pair#*:} '${got:-<none>}', versions.env $var is '${!var:-<unset>}'"
+  done
+}
+
 # KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
 # Kubernetes version the kind node image runs: the tag vX.Y.Z of KIND_NODE_IMAGE.
 check_kubernetes_version() {
@@ -515,6 +539,7 @@ check_opentofu infra/aws/eks/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_postgres_image
 check_kagent_config install/kagent-config.yaml
 check_kagent_config install/kagent-config-eks.yaml
+check_substrate_images
 check_kubernetes_version
 check_kubernetes_patched_version
 check_eks_kubernetes_version

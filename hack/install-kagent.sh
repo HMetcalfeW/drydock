@@ -12,7 +12,8 @@
 #      key, config.kubernetes.watchNamespaces unset or [kagent], namespaceOverride unset, empty or kagent),
 #      and of the charts rendered with them that every image is named by digest.
 #   4. Only then reach the cluster (use_cluster_kubeconfig): apply the kagent Namespace and the controller's
-#      deny-all base NetworkPolicy, and install that exact snapshot.
+#      deny-all base NetworkPolicy, delete Substrate's Job ate-system/rustfs-bucket-init when its image is not
+#      the one of the rendered chart (a Job cannot be upgraded), and install that exact snapshot.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -708,6 +709,32 @@ pin_substrate_images() {
     die "unexpected shape of chart $1: its image lines cannot all be pinned by digest; nothing was installed. Adapt pin_substrate_images in hack/install-kagent.sh to this chart. Lines left: ${left:-<no image line found>}"
 }
 
+# replace_bucket_init_job MANIFEST: Substrate's chart 1.1.0 names its one-time bucket Job rustfs-bucket-init, with no
+# Helm hook or TTL, and a Job's spec.template cannot change, so an upgrade with another AWS CLI image stops at "field
+# is immutable" (kagent-dev/substrate#158). This deletes the cluster's Job when its image is not that of the same Job
+# in MANIFEST, the substrate chart rendered with the dry run's values; kagent install creates it again, and it creates
+# the bucket only if that is missing. Remove this once the pinned chart names the Job by a hash of its spec.
+replace_bucket_init_job() {
+  local job=rustfs-bucket-init want have
+  want="$(printf '%s\n' "$1" | awk -v job="$job" '
+    function end_doc() { if (is_job && named) print image; is_job = named = meta = 0; image = "" }
+    { gsub(/[\042\047]/, "") }
+    /^---/ { end_doc() }
+    /^[^[:space:]#]/ { meta = /^metadata:/ }
+    /^kind:[[:space:]]+Job[[:space:]]*$/ { is_job = 1 }
+    meta && $0 ~ ("^  name:[[:space:]]+" job "[[:space:]]*$") { named = 1 }
+    /^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]/ { image = image (image == "" ? "" : " ") $NF }
+    END { end_doc() }')"
+  [ -n "$want" ] || return 0
+  # A missing Job, or namespace, is empty output and exit 0; any other failure of the read is not.
+  have="$("$KUBECTL" -n ate-system get job "$job" --ignore-not-found -o 'jsonpath={.spec.template.spec.containers[*].image}')" ||
+    die "could not read the Job ate-system/$job; kagent was not installed. Fix the kubectl error above and run make install again"
+  [ -n "$have" ] && [ "$have" != "$want" ] || return 0
+  log "replacing the Job ate-system/$job: its image is $have, the chart's is $want, and a Job's template cannot be changed; the new Job creates the bucket only if it is missing"
+  "$KUBECTL" -n ate-system delete job "$job" --timeout=2m >/dev/null ||
+    die "could not delete the Job ate-system/$job; kagent was not installed. Fix the kubectl error above and run make install again"
+}
+
 # The controller's and the worker's image, by their recorded digests, as values.
 controller_digest="$(oci_digest "ghcr.io/kagent-dev/kagent/controller:$KAGENT_VERSION")"
 worker="ghcr.io/kagent-dev/substrate/ateworker-gvisor:v$SUBSTRATE_VERSION"
@@ -820,9 +847,11 @@ CHECK
 
 # An operator's values can name any image, or leave one by tag: render what the plan would install and read it.
 by_tag=""
+substrate_manifest=""
 for chart in kagent substrate substrate-atelet substrate-podcert; do
   rendered="$("$HELM" template "$chart" "$chart_dir/$chart" -f "$plan_dir/values/$chart.yaml" </dev/null)" ||
     die "could not render chart $chart with the values of the dry run; nothing was installed. Fix the helm error above and run make install again"
+  [ "$chart" != substrate ] || substrate_manifest="$rendered"
   images="$(printf '%s\n' "$rendered" |
     sed -E -n 's/^[[:space:]]*(-[[:space:]]+)?(image|workerImage|guestImage):[[:space:]]+//p' |
     sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//" -e '/^$/d' | LC_ALL=C sort -u)"
@@ -862,6 +891,8 @@ spec:
     - Ingress
   ingress: []
 BASE_POLICY
+
+replace_bucket_init_job "$substrate_manifest"
 
 # The CLI demands the variable even for Ollama; this value is a placeholder, not a credential.
 PATH="$bin_dir:$SYSTEM_PATH" OLLAMA_API_KEY=not-a-secret \

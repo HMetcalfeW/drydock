@@ -472,7 +472,9 @@ An object that kagent must see goes in `kagent`, because one anywhere else is ig
 **To update an existing stack,** wait until no run is in progress, because both commands restart parts
 that runs use. Run `make install`, then `make profile` with your usual `INFERENCE_PROFILE` and
 `DRYDOCK_VALUES`. You do not need to recreate the cluster. A live profile reads its key from the keyring
-again and shows its usual prompts. If `DRYDOCK_KAGENT_CONFIG` names your own kagent configuration, first
+again and shows its usual prompts. When a release changes the image of Substrate's one-time Job
+`ate-system/rustfs-bucket-init`, `make install` deletes that Job before it installs, because a Job cannot be
+updated. The new Job creates the snapshot bucket only if it is missing. If `DRYDOCK_KAGENT_CONFIG` names your own kagent configuration, first
 add `global.watchNamespaces: [kagent]`, `config.sessions.automaticRecovery: true` and `ui.enabled: false`
 to its values file. Before it contacts the cluster, `make install` refuses a configuration without that
 scope, or one that changes it through `rbac.namespaces`, `config.kubernetes.watchNamespaces` or
