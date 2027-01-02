@@ -38,6 +38,24 @@ this page applies to it: install it and run it under its own name, with
 - It is billed like any audit, and more reasoning tokens are expected on a run.
 - No agent run of it on a live model has been done.
 
+## The lighter variant: `security-audit-flash`
+
+`security-audit-flash` (`charts/drydock/personas/security-audit-flash.yaml`) is an opt-in agent with exactly the
+same prompt, harness and levels as `security-audit`, on `deepseek-v4-1-flash`, a smaller model than
+`deepseek-v4-pro`. Only the model and the description differ, so you can run both on one repository and compare
+them. Its description tells the routing step that it is lighter and cheaper and is for a request that asks for a
+quick, cheap or first-pass audit. The rest of this page applies to it: install it and run it under its own name,
+with `security-audit-flash.yaml` in place of `security-audit.yaml` and `deepseek-v4-1-flash` in place of
+`deepseek-v4-pro`. All three audit agents can be installed at once.
+
+- It runs at `xhigh`, and a caller can ask for `high` or `max` on a repository run
+  ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)).
+- OpenRouter does not list `xhigh` for this model, and a small check found no measurable effect from it
+  ([Reasoning effort](openrouter.md#reasoning-effort)). The one check of `max` used `deepseek-v4-pro`, not
+  this model ([live check, 2026-12-21](openrouter.md#live-check-2026-12-21)).
+- It is billed like any audit.
+- No live audit has been run on it. Nothing here says how well it finds weaknesses or what a run costs.
+
 ## What it does and does not do
 
 - **It reads, and it has no shell.** It runs on the `kagent-default` harness, which offers `read_file`,
@@ -92,9 +110,10 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
   your deployment file lists, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
   repository may be public or [a private one you listed](private-repos.md), and either can hold a credential someone
   committed by mistake. A private repository's code goes to the model provider.
-- **The persona file sets the reasoning level.** `security-audit` states `xhigh` and `security-audit-max`
-  states `max`, whatever level your file puts on the model. Reasoning tokens count against the reply's token
-  limit, so a reply that is cut off, with a broken last line or no end line, can mean the level is too high (see
+- **The persona file sets the reasoning level.** `security-audit` and `security-audit-flash` state `xhigh`,
+  and `security-audit-max` states `max`, whatever level your file puts on the model. Reasoning tokens count
+  against the reply's token limit, so a reply that is cut off, with a broken last line or no end line, can mean
+  the level is too high (see
   [`openrouter.md`](openrouter.md#an-agents-level)).
 - **Each call needs the operator's approval** over MCP
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
@@ -146,7 +165,8 @@ Then wait for the agent and check its model:
 ```
 
 Expect `deepseek-v4-pro.xhigh`, the model and the persona's level (`deepseek-v4-pro.max` for
-`security-audit-max`). These commands send no task. If the agent does not become ready, run `make diag`.
+`security-audit-max`, `deepseek-v4-1-flash.xhigh` for `security-audit-flash`). These commands send no task.
+If the agent does not become ready, run `make diag`.
 
 ## Admit the agent for task submission
 
@@ -156,7 +176,7 @@ release declares, so the run that installs `security-audit` admits it, and there
 kubeconfig (see [`orchestrator.md`](orchestrator.md)).
 
 The agent must be installed: the gateway gives a workspace only to an agent declared under `agents` with
-`workspace: true`, as both audit overlays are.
+`workspace: true`, as all three audit overlays are.
 
 ## Run it on a repository
 
@@ -450,7 +470,9 @@ with `evidence`, as for the audit.
 |---|---|
 | The overlay adds exactly one agent on `deepseek-v4-pro`, with its description and prompt, under `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
 | Profiles without `deepseek-v4-pro` refuse it with the chart's message and render nothing | chart tests |
-| `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
+| `security-audit` and `security-audit-flash` run at `xhigh`, `security-audit-max` at `max`, and the three prompts are the same | chart tests |
+| The `security-audit-flash` overlay adds only its own agent on `deepseek-v4-1-flash`, with its levels `high` and `max`, under the same three selections, and is refused with the chart's message where that model is set to null | chart tests |
+| Installed beside the other two audits, `security-audit-flash` has a route, a definition, a place on the filter's workspace list, its levels and a description that differs from theirs | chart tests |
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
 | The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
@@ -471,6 +493,8 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 
 CI installs no `finding-check` and sends it no task.
 
-CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
+CI installs no `security-audit` or `security-audit-flash` and sends them no task. Its OpenRouter run against
+the mock installs
 `security-audit-max` and sends one short task, to check the level on the request. The mock answers every
-prompt with a fixed marker, so that run says nothing about what the prompt does.
+prompt with a fixed marker, so that run says nothing about what the prompt does. No live audit has been run on
+`security-audit-flash`.

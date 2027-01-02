@@ -8,36 +8,32 @@
 # (examples/openrouter-deployment.yaml): once with it, then once with each fixture after it. This is the one
 # script that names examples/: nothing a user runs may default to it (TestNothingDefaultsToExamples).
 # A selfhosted provider has no profile file, so its fixture is linted once, over the mock profile.
-# Custom resources are validated against install/crd-schemas (hack/crd-schemas.sh regenerates them), so a
-# kind with no schema fails instead of being skipped. charts/testdata/golden and test/e2e/testdata get the
-# same check.
+# Custom resources are validated against install/crd-schemas and core Kubernetes ones against
+# install/core-schemas, so a kind with no schema fails instead of being skipped. charts/testdata/golden and
+# test/e2e/testdata get the same check. hack/crd-schemas.sh regenerates both directories; this script needs
+# no network. It fails when install/core-schemas/SOURCE records another KUBERNETES_VERSION or
+# KUBERNETES_JSON_SCHEMA_REF than install/versions.env pins.
 #
-# Needs network access to raw.githubusercontent.com: the core Kubernetes schemas come from
-# yannh/kubernetes-json-schema at the commit KUBERNETES_JSON_SCHEMA_REF in install/versions.env.
-#
-# Overrides, for the tests: LINT_CHART_DIR (chart directory), KUBECONFORM (kubeconform command; the
-# default is the pinned `go tool kubeconform`), KUBECONFORM_CACHE (schema cache directory; defaults to
-# an ephemeral temp directory removed on exit so core schemas are fetched once per run without
-# persisting unauthenticated files across runs).
+# Overrides, for the tests: LINT_CHART_DIR (chart directory) and KUBECONFORM (kubeconform command; the
+# default is the pinned `go tool kubeconform`).
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 CHART="${LINT_CHART_DIR:-$ROOT/charts/drydock}"
 SCHEMAS="$ROOT/install/crd-schemas"
+CORE_SCHEMAS="$ROOT/install/core-schemas"
 FIXTURES="$ROOT/charts/testdata/overlay"
 GOLDEN="$ROOT/charts/testdata/golden"
 OPENROUTER_EXAMPLE="$ROOT/examples/openrouter-deployment.yaml"
 E2E_DATA="$ROOT/test/e2e/testdata"
 # Any digest-pinned reference satisfies the schema; nothing pulls it.
 SUBSCRIPTION_IMAGE="registry.test:5000/drydock/claude-subscription@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-TMP_KUBECONFORM_CACHE=""
 
 kubeconform() {
   local args=(
     -strict -summary -kubernetes-version "$KUBERNETES_VERSION"
-    -cache "$KUBECONFORM_CACHE"
     -schema-location "$SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
-    -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$KUBERNETES_JSON_SCHEMA_REF/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
+    -schema-location "$CORE_SCHEMAS/{{.ResourceKind}}{{.KindSuffix}}.json"
   )
   "$KUBECONFORM" "${args[@]}" "$@"
 }
@@ -84,17 +80,12 @@ main() {
   [ -d "$SCHEMAS" ] || die "$SCHEMAS is missing; run hack/crd-schemas.sh --update"
   [ -n "${KUBERNETES_VERSION:-}" ] || die "KUBERNETES_VERSION is not set in install/versions.env"
   [ -n "${KUBERNETES_JSON_SCHEMA_REF:-}" ] || die "KUBERNETES_JSON_SCHEMA_REF is not set in install/versions.env"
+  [ -f "$CORE_SCHEMAS/SOURCE" ] || die "$CORE_SCHEMAS/SOURCE is missing; run hack/crd-schemas.sh --update"
+  [ "$(<"$CORE_SCHEMAS/SOURCE")" = "KUBERNETES_VERSION=$KUBERNETES_VERSION"$'\n'"KUBERNETES_JSON_SCHEMA_REF=$KUBERNETES_JSON_SCHEMA_REF" ] ||
+    die "install/core-schemas were not made from KUBERNETES_VERSION $KUBERNETES_VERSION at KUBERNETES_JSON_SCHEMA_REF $KUBERNETES_JSON_SCHEMA_REF, which install/versions.env pins; run hack/crd-schemas.sh --update"
   if [ -z "${KUBECONFORM:-}" ]; then
     KUBECONFORM="$(cd "$ROOT" && go tool -n kubeconform)" || die "could not locate go tool kubeconform"
     [ -n "$KUBECONFORM" ] || die "could not locate go tool kubeconform"
-  fi
-  if [ -z "${KUBECONFORM_CACHE:-}" ]; then
-    local tmp_base="${TMPDIR:-/tmp}"
-    TMP_KUBECONFORM_CACHE="$(mktemp -d "${tmp_base%/}/drydock-kubeconform.XXXXXX")"
-    trap 'rm -rf "$TMP_KUBECONFORM_CACHE"' EXIT
-    KUBECONFORM_CACHE="$TMP_KUBECONFORM_CACHE"
-  else
-    mkdir -p "$KUBECONFORM_CACHE"
   fi
 
   lint_set "defaults"

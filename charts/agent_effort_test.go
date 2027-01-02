@@ -325,19 +325,20 @@ func TestAgentReasoningEffortEnumMatchesKagent(t *testing.T) {
 func TestShippedPersonaLevels(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
-		"security-audit-max": "max",
-		"security-audit":     "xhigh",
-		"general-deep":       "xhigh",
-		"general-fast":       "xhigh",
-		"review":             "high",
-		"security-review":    "high",
-		"security-verify":    "high",
-		"triage":             "",
-		"test-gaps":          "",
-		"docs-check":         "xhigh",
-		"finding-check":      "high",
-		"threat-model":       "high",
-		"build":              "",
+		"security-audit-max":   "max",
+		"security-audit":       "xhigh",
+		"security-audit-flash": "xhigh",
+		"general-deep":         "xhigh",
+		"general-fast":         "xhigh",
+		"review":               "high",
+		"security-review":      "high",
+		"security-verify":      "high",
+		"triage":               "",
+		"test-gaps":            "",
+		"docs-check":           "xhigh",
+		"finding-check":        "high",
+		"threat-model":         "high",
+		"build":                "",
 	}
 	entries, err := os.ReadDir(personaDir)
 	require.NoError(t, err)
