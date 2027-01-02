@@ -163,8 +163,8 @@ checksum_for() {
 copy_from_main() {
   local asset="$1" dest="$2" want="$3" text="" nl=$'\n' src tmp
   [ -f "$ROOT/.git" ] && [ ! -L "$ROOT/.git" ] || return 1
-  # read stops at a NUL or at the end of the file, and returns 1 at the end.
-  IFS= read -r -d '' text <"$ROOT/.git" || :
+  # read returns 1 at the end of the file, and 0 at a NUL, which git never writes.
+  ! IFS= read -r -d '' text <"$ROOT/.git" || return 1
   text="${text%"$nl"}"
   [[ "$text" == "gitdir: /"*"/.git/worktrees/"?* && "$text" != *"$nl"* && "${text##*/.git/worktrees/}" != */* ]] || return 1
   text="${text#gitdir: }"
@@ -179,10 +179,11 @@ copy_from_main() {
   return 1
 }
 
-# Puts ASSET into .cache/ unless a regular file with the pinned digest is already there: copied from the main
-# checkout, else downloaded.
+# Puts ASSET into .cache/ unless a regular file with the pinned digest is already there: a download, or with
+# a fourth argument "or-copy" the main checkout's file when it has one. Only an install asks for that. The
+# modes for a version bump must request the URL, which a copy of the old version would hide.
 fetch_cached() {
-  local asset="$1" url="$2" want="$3" dest="$ROOT/.cache/$1"
+  local asset="$1" url="$2" want="$3" copy="${4:-}" dest="$ROOT/.cache/$1"
   if [ -d "$dest" ]; then
     die "refusing directory destination: $dest"
   fi
@@ -190,7 +191,7 @@ fetch_cached() {
     log "cached $asset"
     return 0
   fi
-  if copy_from_main "$asset" "$dest" "$want"; then
+  if [ "$copy" = or-copy ] && copy_from_main "$asset" "$dest" "$want"; then
     return 0
   fi
   log "downloading $asset"
@@ -342,7 +343,7 @@ install_all() {
     fi
     resolve "$tool" "$plat"
     want="$(checksum_for "$ASSET")"
-    fetch_cached "$ASSET" "$URL" "$want"
+    fetch_cached "$ASSET" "$URL" "$want" or-copy
     install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
     installed "$tool" "$plat" || die ".bin/$tool is not the binary install/binaries.sha256 tracks for $plat/$tool"
     log "installed $tool -> .bin/$tool"

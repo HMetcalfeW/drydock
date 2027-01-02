@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -583,6 +584,16 @@ func (tf *toolsFixture) mainCheckout(t *testing.T, tools ...string) string {
 	return main
 }
 
+// stubCopy makes cp write other bytes and then run end when it copies out of the directory of src. The curl
+// stub runs cp too, and that copy works.
+func (tf *toolsFixture) stubCopy(t *testing.T, src, end string) {
+	t.Helper()
+	tf.stub(t, "cp", `case "$1" in
+  '`+filepath.Dir(src)+`'/*) echo partial >"$2"; `+end+` ;;
+esac
+exec '`+filepath.Join(tf.sys, "cp")+`' "$@"`)
+}
+
 // hostURLs are the downloads of a full install.
 func (tf *toolsFixture) hostURLs() []string {
 	var out []string
@@ -680,17 +691,39 @@ func TestToolsCopiesFromMainCheckout(t *testing.T) {
 			require.NoError(t, os.Remove(src))
 			require.NoError(t, os.Mkdir(src, 0o750))
 		}},
+		{name: "a named pipe", arrange: func(t *testing.T, _ *toolsFixture, src, content string) {
+			t.Helper()
+			require.NoError(t, os.Remove(src))
+			require.NoError(t, syscall.Mkfifo(src, 0o600))
+			// The right content waits for a reader, so a script that opens the pipe uses it and does not hang.
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if w, err := os.OpenFile(src, os.O_WRONLY, 0); err == nil { //nolint:gosec // the test's own pipe
+					_, _ = w.WriteString(content)
+					_ = w.Close()
+				}
+			}()
+			t.Cleanup(func() {
+				// With a reader the writer's open returns.
+				r, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // the same
+				if assert.NoError(t, err) {
+					<-done
+					_ = r.Close()
+				}
+			})
+		}},
 		{name: "an unreadable file", arrange: func(t *testing.T, _ *toolsFixture, src, _ string) {
 			t.Helper()
 			require.NoError(t, os.Chmod(src, 0))
 		}, skip: os.Geteuid() == 0},
 		{name: "a copy that fails part of the way", arrange: func(t *testing.T, tf *toolsFixture, src, _ string) {
 			t.Helper()
-			// The curl stub runs cp too, so only a copy out of the main checkout fails.
-			tf.stub(t, "cp", `case "$1" in
-  '`+filepath.Dir(src)+`'/*) echo partial >"$2"; echo "cp: no space left on device" >&2; exit 1 ;;
-esac
-exec '`+filepath.Join(tf.sys, "cp")+`' "$@"`)
+			tf.stubCopy(t, src, `echo "cp: no space left on device" >&2; exit 1`)
+		}},
+		{name: "a wrong copy of the right file", arrange: func(t *testing.T, tf *toolsFixture, src, _ string) {
+			t.Helper()
+			tf.stubCopy(t, src, "exit 0")
 		}},
 	}
 	for _, tc := range rejected {
@@ -729,19 +762,24 @@ exec '`+filepath.Join(tf.sys, "cp")+`' "$@"`)
 		assert.Empty(t, tf.urls(t), "no download")
 	})
 
-	t.Run("verify-all copies what the main checkout holds", func(t *testing.T) {
-		t.Parallel()
-		tf := newToolsFixture(t)
-		tf.mainCheckout(t, "kind")
+	// A copy of the old version would hide a bump that forgot install/checksums.txt.
+	for mode, code := range map[string]int{
+		"--verify-all":      0,
+		"--update-binaries": 0,
+		"--verify-binaries": 1, // the fixture tracks the binaries of the host's platform only
+	} {
+		t.Run(mode+" downloads all the same", func(t *testing.T) {
+			t.Parallel()
+			tf := newToolsFixture(t)
+			tf.mainCheckout(t, allTools...)
 
-		res := tf.run(t, "tools.sh", []string{"--verify-all"})
+			res := tf.run(t, "tools.sh", []string{mode})
 
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "verified 36 assets")
-		assert.Contains(t, res.stderr, "copied "+expectedAsset(tf.pins, "kind", tf.plat)+" from the main checkout")
-		assert.NotContains(t, tf.urls(t), expectedURL(tf.pins, "kind", tf.plat))
-		assert.Len(t, tf.urls(t), 35)
-	})
+			require.Equal(t, code, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, "copied ")
+			assert.Len(t, tf.urls(t), 36)
+		})
+	}
 }
 
 // TestToolsLooksOnlyFromALinkedWorktree: only a .git file of the one form names a main checkout. Each case
@@ -790,6 +828,7 @@ func TestToolsLooksOnlyFromALinkedWorktree(t *testing.T) {
 		{"more after the worktree name", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt/x\n" })},
 		{"no gitdir: prefix", gitFile(func(main string) string { return main + "/.git/worktrees/wt\n" })},
 		{"an empty file", gitFile(func(string) string { return "" })},
+		{"a NUL and more", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt\x00more\n" })},
 		{"several lines", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt\nmore\n" })},
 		{"a blank second line", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt\n\n" })},
 	}
