@@ -18,7 +18,7 @@ import (
 // macOS scans every newly written executable when it first runs, one at a time for the whole machine.
 // A hard link to a script that has run costs nothing, so the tests share equal scripts: writeFile keeps
 // one copy of each in sharedScripts and links it to where a test wants it. Every link is the same file,
-// so the shared copy has no write bit, writeFile replaces a path instead of writing into it, a test that
+// so the shared copy has no write bit, writeFile replaces a file instead of writing into it, a test that
 // changes a script in place takes a copy of its own first (ownScript), and TestMain fails the run if a
 // shared copy changed all the same.
 var sharedScripts scriptStore
@@ -142,10 +142,11 @@ func ownScript(t *testing.T, path string) {
 // another's, so that the stubs themselves are equal and shared.
 const stubEnvName = ".stub-env"
 
-// stubHead starts such a stub: it reads the file beside it. A stub started through a link
-// (install-kagent.sh links helm and kubectl into a directory of its own) reads the one beside the target.
+// stubHead starts such a stub: it reads the file beside it. A stub started through one
+// absolute link (install-kagent.sh links helm and kubectl into a directory of its own) reads the one beside
+// the target; a relative link or a link to a link is not followed.
 // It uses builtins and an absolute path only, as a stub must when a script runs it under env -i.
-// A stub with no such file was copied or moved from where it was written. It could not record that it ran,
+// A stub that finds no such file was copied, moved or linked from where it was written. It could not record that it ran,
 // and a test that expects no run would pass, so it names itself in strays, which fails the whole run.
 func stubHead(strays string) string {
 	return `#!/bin/sh
@@ -163,7 +164,7 @@ stub_vars="${stub_self%/*}/` + stubEnvName + `"
 func writeShared(t *testing.T, path, env, body string) string {
 	t.Helper()
 	envFile := filepath.Join(filepath.Dir(path), stubEnvName)
-	// Written once for a directory: a stub of it may be running.
+	// Left alone when it is the same: a stub of the directory may be running.
 	if have, err := os.ReadFile(envFile); err != nil || string(have) != env { //nolint:gosec // a test's own file
 		writeFile(t, envFile, env, 0o600)
 	}
@@ -246,6 +247,25 @@ func TestEqualScriptsAreOneFile(t *testing.T) {
 		}
 		assert.True(t, sameScript(t, filepath.Join(dir, "at-once-0"), filepath.Join(dir, "at-once-15")))
 	})
+}
+
+// TestScriptThatCannotBeLinked: the file is then written as any other, and nothing is shared.
+func TestScriptThatCannotBeLinked(t *testing.T) {
+	t.Parallel()
+	const script = "#!/bin/sh\necho TestScriptThatCannotBeLinked\n"
+	store := scriptStore{dir: filepath.Join(t.TempDir(), "gone")} // never made, so no copy can be kept in it
+	a, b := filepath.Join(t.TempDir(), "s"), filepath.Join(t.TempDir(), "s")
+
+	for _, path := range []string{a, b} {
+		store.writeFile(t, path, script, 0o700)
+		data, err := os.ReadFile(path) //nolint:gosec // the test's own file
+		require.NoError(t, err)
+		assert.Equal(t, script, string(data))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	}
+	assert.False(t, sameScript(t, a, b))
 }
 
 func TestRewritingAScriptLeavesTheOthers(t *testing.T) {
@@ -394,15 +414,14 @@ func TestStubReadsTheFileBesideIt(t *testing.T) {
 			cmd.Env = []string{"WHO=caller"}
 			out, err := combinedOutputRetrying(t, cmd)
 			if tc.want == "" {
-				assert.Error(t, err, "%s", out)
+				require.Error(t, err, "%s", out)
+				named, err := os.ReadFile(strays) //nolint:gosec // the test's own file
+				require.NoError(t, err)
+				assert.Equal(t, tc.argv[0]+"\n", string(named))
 				return
 			}
 			require.NoError(t, err, "%s", out)
 			assert.Equal(t, tc.want, string(out))
 		})
 	}
-	// The subtests above run in turn, so the last one has written its line.
-	named, err := os.ReadFile(strays) //nolint:gosec // the test's own file
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(alone, "stub")+"\n", string(named))
 }

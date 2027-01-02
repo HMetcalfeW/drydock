@@ -186,6 +186,11 @@ func repoRoot(t *testing.T) string {
 // one shares (sharedScripts).
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
+	sharedScripts.writeFile(t, path, content, mode)
+}
+
+func (s *scriptStore) writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
 	// A file at path may be a shared script, so it is replaced and never written into. It keeps the mode it
 	// had, as a write into it would; a shared script gets its owner's write bit back.
@@ -196,7 +201,7 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 		require.NoError(t, os.Remove(path))
 	}
 	// A link can fail (another file system, too many links); the file is then written as any other.
-	if mode&0o111 != 0 && strings.HasPrefix(content, "#!") && sharedScripts.link(path, content, mode) == nil {
+	if mode&0o111 != 0 && strings.HasPrefix(content, "#!") && s.link(path, content, mode) == nil {
 		return
 	}
 	require.NoError(t, os.WriteFile(path, []byte(content), mode)) //nolint:gosec,nolintlint // test fixture, scripts must be executable; gosec reports this only in some runs
