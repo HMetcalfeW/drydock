@@ -487,6 +487,50 @@ func TestCheckLatestPinsSetupErrorWithoutATemporaryDirectory(t *testing.T) {
 	assert.Empty(t, f.callsTo(t, "git"))
 }
 
+// The script removes $SCRATCH when it exits: the directory it made itself, never the one a variable of the caller
+// names.
+func TestCheckLatestPinsRemovesOnlyItsOwnScratchDirectory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, versions, timeout, want string
+		code                          int
+	}{
+		{"a bad timeout", "", "abc", "DRYDOCK_PIN_FETCH_TIMEOUT must be a whole number", 3},
+		{"a line lib.sh refuses", "not a pin\n", "60", "refusing to read it", 3},
+		{"a full run", "", "60", "KAGENT_VERSION 1.1.0 is the latest stable release", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+			if tc.versions != "" {
+				f.write(t, "install/versions.env", tc.versions)
+			}
+			kept := filepath.Join(t.TempDir(), "scratch", "work.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o700))
+			writeFile(t, kept, "the caller's work", 0o600)
+			tmp := t.TempDir()
+			res := f.run(t, "check-latest-pins.sh", nil,
+				"SCRATCH="+filepath.Dir(kept), "TMPDIR="+tmp, "DRYDOCK_PIN_FETCH_TIMEOUT="+tc.timeout)
+			assert.Equal(t, tc.code, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.FileExists(t, kept)
+			left, err := os.ReadDir(tmp)
+			require.NoError(t, err)
+			assert.Empty(t, left, "the script's own directory is gone")
+		})
+	}
+}
+
+// Status 1 says that a pin is behind, so a directory that cannot be removed must not become the script's status.
+func TestCheckLatestPinsKeepsItsStatusWhenTheCleanupFails(t *testing.T) {
+	t.Parallel()
+	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+	f.stub(t, "rm", "exit 1")
+	res := f.run(t, "check-latest-pins.sh", nil, "TMPDIR="+t.TempDir())
+	assert.Equal(t, 0, res.code, res.stderr)
+	assert.NotEmpty(t, f.callsTo(t, "rm"), "the cleanup ran")
+}
+
 // This test counts real time, so it is not parallel.
 func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
 	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
