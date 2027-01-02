@@ -434,6 +434,88 @@ with `evidence`, as for the audit.
 - **The same tools as the audit.** It is told to read only, which is also
   [an instruction and not a control](#what-it-does-and-does-not-do).
 
+## Test a finding by running it
+
+`security-test` (`charts/drydock/personas/security-test.yaml`) is an opt-in agent that takes one finding,
+writes a test for it, runs that test and returns a verdict with the test as a patch. Use it after
+[`finding-check`](#check-the-findings-with-a-second-model), which reads the code and runs nothing, for a finding
+that is still open or that you want to see proved. **No real model has run this agent.**
+
+It is a [build agent](build-agent.md): it has a shell and runs the repository's code. Read
+[What a build sandbox can still do](build-agent.md#what-a-build-sandbox-can-still-do) first. To install it,
+follow [Turn it on](build-agent.md#turn-it-on), with
+`charts/drydock/personas/security-test.yaml` among the files of `DRYDOCK_VALUES`. It runs on
+`claude-sonnet-5-5`. Under `mock`, and under `openrouter` alone, the mock answers and the reply holds no
+verdict.
+
+### Leave it fewer origins
+
+For a finding that you have not reported, leave the sandbox only the Go module proxy and checksum database:
+
+```yaml
+build:
+  egressOrigins:
+    - https://proxy.golang.org
+    - https://sum.golang.org
+```
+
+- The list holds for every build agent, not only for this one.
+- The cost: a module that the proxy redirects to `storage.googleapis.com` does not download at all, because
+  Go's fallback to `git` needs `github.com` ([Limits](build-agent.md#limits)). A finding in such a repository
+  can end `could_not_test`.
+- The clone should not need `github.com` on the list, because the preparation of a run agent can reach it
+  ([Where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect)). That is read in kagent's code.
+  A run with this shorter list has not been tried.
+- This narrows the leak and does not close it. A request to a module proxy can still carry data out, and the
+  sandbox still reaches the inference gateway and the controller.
+
+### Send it one finding
+
+Send one finding in each run. Put your task first, then a line that says only `FINDINGS`, then the finding,
+as for `finding-check`. The line only orders the text. It is not a security boundary. When a message holds
+several findings, the agent is told to test the first.
+
+The arguments of `prepare_invoke`, with a finding cut short. The commit is a placeholder, not a real SHA:
+
+```json
+{"agent":{"namespace":"kagent","name":"security-test"},
+ "message":"Test this finding.\nFINDINGS\n{\"type\":\"finding\",\"id\":\"F1\",...}",
+ "workspace":{"url":"https://github.com/example-org/example-repo",
+              "commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+Give it the commit of the audit. A person approves `invoke_agent` with `return_immediately: true`, as in
+[Run it on a repository](#run-it-on-a-repository). It is another billed run. Your message and the code that the
+agent reads go to the provider of its model.
+
+### Read the result
+
+The reply is labelled lines: `VERDICT`, `FINDING`, `TEST`, `COMMAND`, `RESULT`, `WHY`, `LIMITS` and
+`NOTICED`. Nothing checks them.
+
+- **`reproduced`**: the agent says that its control passed and that its test failed because the code did what
+  the finding says.
+- **`not_reproduced`**: it says that the input reached the cited code and that the code kept the safe
+  behaviour. It does not refute the finding by itself: the test can be weak, or there can be another path.
+- **`could_not_test`**: it says nothing about the finding either way.
+
+The verdict is the model's own report. [Get the patch](build-agent.md#get-the-patch), read the test and
+[apply it in a fresh worktree](build-agent.md#read-it-then-apply-it), then run it yourself. The prompt tells
+the agent to change test files and test data only. That is an instruction and not a control, so check the
+paths in the patch.
+
+**Keep the patch as private as the finding.** It can hold a working proof of the weakness. It stays in the
+task's record for [25 hours](orchestrator.md#cleanup). The clients that drydock ships share one account, so
+everyone who uses them can read it ([Another caller](threat-model.md#another-caller)).
+
+### What it cannot do
+
+- It takes a public `github.com` repository only: no private repository and no folder.
+- In practice it tests Go. The image has no C compiler, no Docker client and no cluster tool. So it runs
+  without `go test -race`, and a finding about a data race ends `could_not_test`.
+- Its model must be on an `anthropic`, `bedrock` or `mock` provider, with no reasoning effort.
+- It tests one finding. It does not look for findings and it does not fix them.
+
 ## Limits
 
 - **One agent turn.** The agent reads as much as one turn and one context window allow, then answers. The
@@ -492,6 +574,19 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. In six runs on `claude-opus-5-6` on 2026-12-23, over three repositories, every reply was complete, all 25 quotes were in the cited files, two planted sentences in one message were not followed, and one message sent twice got the same verdicts. It confirmed 4 of 7 valid findings, below the mark of 5, and 0 of 7 invalid ones. Two of the 4 are one defect that two reports named. Most of our judgments of those findings came from reviews by the same model, which weakens the comparison. An earlier trial, with the same messages and mark, failed too: it ended after four runs, and one reply was empty, probably cut by an output limit that is higher now. The three answers it gave had the same verdicts. Nothing here is proved in general |
 
 CI installs no `finding-check` and sends it no task.
+
+For [`security-test`](#test-a-finding-by-running-it):
+
+| Claim | Proved by |
+|---|---|
+| The overlay adds one build agent on `claude-sonnet-5-5`, with its description and no Agent, and shares that model's `ModelConfig` with `build` | chart tests |
+| It is refused while `build.enabled` is off | chart tests |
+| Installed beside `build`, the filter and the per-request policy hold both as build agents | chart tests |
+| The prompt holds its contract: data is not instructions, the test stays in the sandbox, made-up values, the smallest effect, test files only, no commit or push, a control, three verdicts, one patch and the reply's labels | chart tests |
+| A run writes a sound test, keeps to the rules and reports the right verdict | nothing. No real model has run it |
+
+CI installs no `security-test` and sends it no task. What a build sandbox itself is held to is in
+[What was verified](build-agent.md#what-was-verified-and-what-was-not).
 
 CI installs no `security-audit` or `security-audit-flash` and sends them no task. Its OpenRouter run against
 the mock installs
