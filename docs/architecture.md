@@ -18,7 +18,7 @@ make up
                                       NetworkPolicy, then kagent install with install/kagent-config.yaml.
                                       The kagent and Substrate charts are pulled by the digests of
                                       install/oci-digests.txt first; an image by tag stops the install
-  gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.1 + agentgateway v1.8.1 charts, by digest
+  gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.1 + agentgateway v1.9.0 charts, by digest
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/<name>.yaml
                                       for each name in $INFERENCE_PROFILE: one name, or openrouter with one Claude
@@ -131,16 +131,16 @@ its own. Their names are deployment data, not part of the three Claude IDs.
 
 **The model catalog overlay.** agentgateway turns `reasoning_effort` into adaptive thinking only for an
 upstream model ID that its model catalog tags `adaptive_thinking`. For any other ID it sends
-`thinking: enabled` with a token budget, which Claude Opus 5.6 refuses with a 400. The pinned agentgateway's
-catalog does not have `claude-opus-5-6`. So while a Claude backend serves that name, the chart renders the
-ConfigMap `inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which
-lays it over the built-in catalog. The entry is under the ID the gateway sends upstream: the name itself on
-`anthropic`, your `modelIds` value on `bedrock`.
-On `bedrock` the chart also adds IDs of `claude-sonnet-5-5` and `claude-haiku-5-5`, because the gateway looks an
-ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When the
-rules add no ID, as when the mock serves every name, the chart renders neither.
-The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
-the pinned agentgateway's catalog has it.
+`thinking: enabled` with a token budget, which Claude Opus 5.6 refuses with a 400. The pinned agentgateway's catalog
+has all three names, so the `anthropic` backend needs nothing added. The gateway looks an ID up whole and
+then by the part after its last dot. Neither finds the ARN of an application inference profile, or an ID
+with a suffix that the catalog lacks. So for a `bedrock` provider the chart renders the ConfigMap
+`inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which lays it
+over the built-in catalog. The entry is under your `modelIds` value, the ID the gateway sends upstream
+([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When the rules add no ID, as when the mock or
+Anthropic serves every name, the chart renders neither.
+The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). `$untagged` there is for a name
+that the pinned agentgateway's catalog lacks under every ID; it is empty.
 
 A chat model can set `maxOutputTokens` (1024 to 128000), which the chart renders into `spec.openAI.maxTokens`
 of each of its ModelConfigs, the `<model>.<level>` ones included. The three Claude names set 32000, and no other

@@ -139,14 +139,21 @@
          "type": {
           "enum": [
            "AnthropicTokenCount",
+           "AudioTranslation",
            "Completions",
            "Decisions",
            "Embeddings",
+           "ImageEdit",
+           "ImageGeneration",
+           "ImageVariation",
            "Messages",
+           "OCR",
            "Realtime",
            "Rerank",
            "Responses",
-           "SystemOne"
+           "Speech",
+           "SystemOne",
+           "Transcription"
           ],
           "type": "string"
          }
@@ -168,6 +175,20 @@
      },
      "required": [
       "formats"
+     ],
+     "type": "object"
+    },
+    "databricks": {
+     "additionalProperties": false,
+     "properties": {
+      "workspace": {
+       "maxLength": 256,
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "workspace"
      ],
      "type": "object"
     },
@@ -619,6 +640,306 @@
          },
          "type": "object"
         },
+        "oauthClientCredentials": {
+         "additionalProperties": false,
+         "properties": {
+          "additionalParams": {
+           "additionalProperties": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "type": "string"
+           },
+           "maxProperties": 64,
+           "type": "object"
+          },
+          "audiences": {
+           "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+           },
+           "maxItems": 64,
+           "minItems": 1,
+           "type": "array"
+          },
+          "backendRef": {
+           "additionalProperties": false,
+           "properties": {
+            "group": {
+             "default": "",
+             "maxLength": 253,
+             "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+             "type": "string"
+            },
+            "kind": {
+             "default": "Service",
+             "maxLength": 63,
+             "minLength": 1,
+             "pattern": "^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$",
+             "type": "string"
+            },
+            "name": {
+             "maxLength": 253,
+             "minLength": 1,
+             "type": "string"
+            },
+            "namespace": {
+             "maxLength": 63,
+             "minLength": 1,
+             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+             "type": "string"
+            },
+            "port": {
+             "format": "int32",
+             "maximum": 65535,
+             "minimum": 1,
+             "type": "integer"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "cache": {
+           "additionalProperties": false,
+           "properties": {
+            "inMemory": {
+             "additionalProperties": false,
+             "properties": {
+              "defaultTtl": {
+               "maxLength": 32,
+               "pattern": "^([0-9]{1,5}(h|m|s|ms)){1,4}$",
+               "type": "string"
+              },
+              "maxEntries": {
+               "format": "int32",
+               "maximum": 2147483647,
+               "minimum": 0,
+               "type": "integer"
+              }
+             },
+             "type": "object"
+            }
+           },
+           "type": "object"
+          },
+          "clientAuth": {
+           "additionalProperties": false,
+           "properties": {
+            "clientId": {
+             "minLength": 1,
+             "type": "string"
+            },
+            "method": {
+             "enum": [
+              "ClientSecretBasic",
+              "ClientSecretPost",
+              "PrivateKeyJwt"
+             ],
+             "type": "string"
+            },
+            "privateKeyJwt": {
+             "additionalProperties": false,
+             "properties": {
+              "alg": {
+               "enum": [
+                "ES256",
+                "ES384",
+                "PS256",
+                "RS256",
+                "RS384",
+                "RS512"
+               ],
+               "type": "string"
+              },
+              "assertionAudience": {
+               "minLength": 1,
+               "type": "string"
+              },
+              "certificateHeader": {
+               "enum": [
+                "x5c",
+                "x5t#S256"
+               ],
+               "type": "string"
+              },
+              "certificateRef": {
+               "additionalProperties": false,
+               "properties": {
+                "group": {
+                 "type": "string"
+                },
+                "key": {
+                 "maxLength": 253,
+                 "minLength": 1,
+                 "type": "string"
+                },
+                "kind": {
+                 "type": "string"
+                },
+                "name": {
+                 "maxLength": 253,
+                 "minLength": 1,
+                 "type": "string"
+                }
+               },
+               "required": [
+                "name"
+               ],
+               "type": "object"
+              },
+              "kid": {
+               "type": "string"
+              },
+              "signingKeyRef": {
+               "additionalProperties": false,
+               "properties": {
+                "group": {
+                 "type": "string"
+                },
+                "key": {
+                 "maxLength": 253,
+                 "minLength": 1,
+                 "type": "string"
+                },
+                "kind": {
+                 "type": "string"
+                },
+                "name": {
+                 "maxLength": 253,
+                 "minLength": 1,
+                 "type": "string"
+                }
+               },
+               "required": [
+                "name"
+               ],
+               "type": "object"
+              }
+             },
+             "required": [
+              "signingKeyRef"
+             ],
+             "type": "object"
+            },
+            "secretRef": {
+             "additionalProperties": false,
+             "properties": {
+              "group": {
+               "type": "string"
+              },
+              "key": {
+               "maxLength": 253,
+               "minLength": 1,
+               "type": "string"
+              },
+              "kind": {
+               "type": "string"
+              },
+              "name": {
+               "maxLength": 253,
+               "minLength": 1,
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            }
+           },
+           "required": [
+            "clientId"
+           ],
+           "type": "object"
+          },
+          "location": {
+           "additionalProperties": false,
+           "properties": {
+            "cookie": {
+             "additionalProperties": false,
+             "properties": {
+              "name": {
+               "maxLength": 256,
+               "minLength": 1,
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "header": {
+             "additionalProperties": false,
+             "properties": {
+              "name": {
+               "maxLength": 256,
+               "minLength": 1,
+               "pattern": "^[A-Za-z0-9!#$%&'*+\\-.^_\\x60|~]+$",
+               "type": "string"
+              },
+              "prefix": {
+               "maxLength": 256,
+               "minLength": 1,
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            },
+            "queryParameter": {
+             "additionalProperties": false,
+             "properties": {
+              "name": {
+               "maxLength": 256,
+               "minLength": 1,
+               "type": "string"
+              }
+             },
+             "required": [
+              "name"
+             ],
+             "type": "object"
+            }
+           },
+           "type": "object"
+          },
+          "path": {
+           "pattern": "^/",
+           "type": "string"
+          },
+          "resources": {
+           "items": {
+            "type": "string"
+           },
+           "maxItems": 64,
+           "minItems": 1,
+           "type": "array"
+          },
+          "scopes": {
+           "items": {
+            "type": "string"
+           },
+           "maxItems": 64,
+           "minItems": 1,
+           "type": "array"
+          },
+          "url": {
+           "maxLength": 1024,
+           "minLength": 1,
+           "pattern": "^https?://[^/?#@]+(/[^?#]*)?$",
+           "type": "string"
+          }
+         },
+         "required": [
+          "clientAuth"
+         ],
+         "type": "object"
+        },
         "oauthTokenExchange": {
          "additionalProperties": false,
          "properties": {
@@ -770,6 +1091,8 @@
               },
               "maxEntries": {
                "format": "int32",
+               "maximum": 2147483647,
+               "minimum": 0,
                "type": "integer"
               }
              },
@@ -873,7 +1196,6 @@
               }
              },
              "required": [
-              "assertionAudience",
               "signingKeyRef"
              ],
              "type": "object"
@@ -1310,6 +1632,7 @@
          "properties": {
           "consecutiveFailures": {
            "format": "int32",
+           "maximum": 2147483647,
            "minimum": 0,
            "type": "integer"
           },
@@ -1376,6 +1699,36 @@
                 "minItems": 1,
                 "type": "array",
                 "uniqueItems": true
+               },
+               "categoryThresholds": {
+                "additionalProperties": false,
+                "properties": {
+                 "hate": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 "selfHarm": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 "sexual": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 "violence": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 }
+                },
+                "type": "object"
                },
                "haltOnBlocklistHit": {
                 "type": "boolean"
@@ -1736,6 +2089,7 @@
                  "keyExchangeGroups": {
                   "items": {
                    "enum": [
+                    "MLKEM1024",
                     "P-256",
                     "P-384",
                     "X25519",
@@ -2075,6 +2429,7 @@
                  "keyExchangeGroups": {
                   "items": {
                    "enum": [
+                    "MLKEM1024",
                     "P-256",
                     "P-384",
                     "X25519",
@@ -2451,6 +2806,7 @@
                  "keyExchangeGroups": {
                   "items": {
                    "enum": [
+                    "MLKEM1024",
                     "P-256",
                     "P-384",
                     "X25519",
@@ -2886,6 +3242,40 @@
               },
               "type": "object"
              },
+             "retry": {
+              "additionalProperties": false,
+              "properties": {
+               "attempts": {
+                "default": 1,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "backoff": {
+                "pattern": "^([0-9]{1,5}(h|m|s|ms)){1,4}$",
+                "type": "string"
+               },
+               "codes": {
+                "items": {
+                 "maximum": 599,
+                 "minimum": 400,
+                 "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+               },
+               "condition": {
+                "maxLength": 16384,
+                "minLength": 1,
+                "type": "string"
+               },
+               "precondition": {
+                "maxLength": 16384,
+                "minLength": 1,
+                "type": "string"
+               }
+              },
+              "type": "object"
+             },
              "tcp": {
               "additionalProperties": false,
               "properties": {
@@ -2980,6 +3370,7 @@
                "keyExchangeGroups": {
                 "items": {
                  "enum": [
+                  "MLKEM1024",
                   "P-256",
                   "P-384",
                   "X25519",
@@ -3153,6 +3544,11 @@
            "response": {
             "additionalProperties": false,
             "properties": {
+             "bodyExpression": {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+             },
              "headers": {
               "items": {
                "additionalProperties": false,
@@ -3346,6 +3742,36 @@
                 "minItems": 1,
                 "type": "array",
                 "uniqueItems": true
+               },
+               "categoryThresholds": {
+                "additionalProperties": false,
+                "properties": {
+                 "hate": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 "selfHarm": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 "sexual": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 },
+                 "violence": {
+                  "format": "int32",
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                 }
+                },
+                "type": "object"
                },
                "haltOnBlocklistHit": {
                 "type": "boolean"
@@ -3706,6 +4132,7 @@
                  "keyExchangeGroups": {
                   "items": {
                    "enum": [
+                    "MLKEM1024",
                     "P-256",
                     "P-384",
                     "X25519",
@@ -4045,6 +4472,7 @@
                  "keyExchangeGroups": {
                   "items": {
                    "enum": [
+                    "MLKEM1024",
                     "P-256",
                     "P-384",
                     "X25519",
@@ -4494,6 +4922,40 @@
               },
               "type": "object"
              },
+             "retry": {
+              "additionalProperties": false,
+              "properties": {
+               "attempts": {
+                "default": 1,
+                "minimum": 0,
+                "type": "integer"
+               },
+               "backoff": {
+                "pattern": "^([0-9]{1,5}(h|m|s|ms)){1,4}$",
+                "type": "string"
+               },
+               "codes": {
+                "items": {
+                 "maximum": 599,
+                 "minimum": 400,
+                 "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+               },
+               "condition": {
+                "maxLength": 16384,
+                "minLength": 1,
+                "type": "string"
+               },
+               "precondition": {
+                "maxLength": 16384,
+                "minLength": 1,
+                "type": "string"
+               }
+              },
+              "type": "object"
+             },
              "tcp": {
               "additionalProperties": false,
               "properties": {
@@ -4588,6 +5050,7 @@
                "keyExchangeGroups": {
                 "items": {
                  "enum": [
+                  "MLKEM1024",
                   "P-256",
                   "P-384",
                   "X25519",
@@ -4761,6 +5224,11 @@
            "response": {
             "additionalProperties": false,
             "properties": {
+             "bodyExpression": {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+             },
              "headers": {
               "items": {
                "additionalProperties": false,
@@ -4992,6 +5460,7 @@
         "keyExchangeGroups": {
          "items": {
           "enum": [
+           "MLKEM1024",
            "P-256",
            "P-384",
            "X25519",
@@ -5163,6 +5632,7 @@
       "Copilot",
       "CoreWeave",
       "Custom",
+      "Databricks",
       "Deepinfra",
       "Deepseek",
       "Fireworks",
@@ -5179,6 +5649,7 @@
       "TogetherAI",
       "Typesafe",
       "VertexAI",
+      "WorkersAI",
       "XAI"
      ],
      "type": "string"
@@ -5267,6 +5738,7 @@
           },
           "maxEntries": {
            "format": "int32",
+           "maximum": 2147483647,
            "minimum": 1,
            "type": "integer"
           },

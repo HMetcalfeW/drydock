@@ -143,8 +143,9 @@ func testBedrockRefusals(t *testing.T, fx bedrockFixture) {
 }
 
 // testBedrockBrokenStreams sends an error after half of an answer. On Converse the pinned gateway drops the
-// exception for a chat client and ends the stream as if it were whole, so a task completes with half a reply. When
-// a gateway bump changes that, change docs/bedrock.md with this test.
+// exception for a chat client and ends the stream as if it were whole, so a task completes with half a reply. On
+// the Messages route the chat client gets the error and no [DONE]. When a gateway bump changes that, change
+// docs/bedrock.md with this test.
 func testBedrockBrokenStreams(t *testing.T, fx bedrockFixture) {
 	t.Helper()
 	fault := fmt.Sprintf("%s status=%d", midstreamFault, http.StatusTooManyRequests)
@@ -161,10 +162,12 @@ func testBedrockBrokenStreams(t *testing.T, fx bedrockFixture) {
 				assert.Contains(t, res.body, "event: error")
 				return
 			}
-			assert.Contains(t, res.body, "data: [DONE]")
+			hidden := usesConverse(fx.ids[c.model])
 			assert.NotContains(t, res.body, `"finish_reason":"`)
-			assert.Equal(t, !usesConverse(fx.ids[c.model]), strings.Contains(res.body, `data: {"error":`),
+			assert.Equal(t, !hidden, strings.Contains(res.body, `data: {"error":`),
 				"the gateway hides the exception on Converse only: %s", res.body)
+			assert.Equal(t, hidden, strings.Contains(res.body, "data: [DONE]"),
+				"a stream that carries the error must not look complete: %s", res.body)
 		})
 	}
 	for _, a := range bedrockAgents {

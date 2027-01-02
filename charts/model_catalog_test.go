@@ -9,15 +9,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestModelCatalog pins when the catalog overlay renders and under which upstream id. The pinned gateway's
-// catalog lacks claude-opus-5-6, so without its entry a reasoning effort would reach the model as a token
-// budget, which it refuses. TestInvariants checks the same for every render case.
+// TestModelCatalog pins when the catalog overlay renders and under which upstream id. The pinned gateway does
+// not find some bedrock ids in its catalog (the ARN of an application inference profile, and an id with a
+// suffix the catalog lacks), and without an entry a reasoning effort would reach the model as a token budget,
+// which it refuses. The catalog has the three names that the anthropic provider sends, so those get no entry.
+// TestInvariants checks the same for every render case.
 func TestModelCatalog(t *testing.T) {
 	t.Parallel()
 	const opus = "claude-opus-5-6"
 	anthropic := []string{"-f", overlay("anthropic")}
 	// An id with every character class the schema admits: the JSON must carry it unchanged.
-	const oddID = "synthetic/anthropic.claude-example_1:0"
+	const oddID = "synthetic/anthropic.claude-opus-5-6_1:0"
 
 	tests := []struct {
 		name string
@@ -27,7 +29,7 @@ func TestModelCatalog(t *testing.T) {
 		{name: "defaults", args: nil},
 		{name: "mock", args: mockArgs()},
 		{name: "openrouter alone leaves Opus on the mock", args: openrouterArgs()},
-		{name: "anthropic", args: anthropic, want: map[string]string{"anthropic": opus}},
+		{name: "anthropic: the catalog has every shipped name", args: anthropic},
 		{name: "bedrock", args: bedrockArgs(), want: map[string]string{"aws.bedrock": fixtureModelID(opus)}},
 		{
 			name: "bedrock with another id",
@@ -35,9 +37,22 @@ func TestModelCatalog(t *testing.T) {
 			want: map[string]string{"aws.bedrock": oddID},
 		},
 		{
+			name: "an Opus ID that names no model and is no ARN",
+			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=synthetic/anthropic.claude-example_1:0"),
+		},
+		{
+			// An older model takes a budget and refuses adaptive thinking, under the Opus name too.
+			name: "an older model under the Opus name",
+			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=us.anthropic.claude-opus-4-1-20250805-v1:0"),
+		},
+		{
+			// Opus 5.5 is another model, so it takes neither Opus 5.6's entry nor its tags (docs/bedrock.md).
+			name: "an ARN under the Opus name that names another Claude model",
+			args: append(bedrockArgs(), "--set", "providers.bedrock.modelIds."+opus+"=arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5"),
+		},
+		{
 			name: "Opus on Anthropic, the other Claude names on the mock",
 			args: append(append([]string{}, anthropic...), "--set", "models.claude-sonnet-5-5.provider=mock", "--set", "models.claude-haiku-5-5.provider=mock"),
-			want: map[string]string{"anthropic": opus},
 		},
 		{
 			name: "Opus moved to the mock beside Claude names on Anthropic",
@@ -66,11 +81,15 @@ func TestModelCatalog(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
 		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
 		text, _ := data["catalog.json"].(string)
-		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+main+`":{"tags":["adaptive_thinking"]},"`+variant+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+		want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": object{
+			main: object{"tags": catalogTags[opus]}, variant: object{"tags": catalogTags[opus]},
+		}}}})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), text)
 	})
 
-	// The gateway looks an ID up whole. Its catalog holds no ARN and not every geography, so on bedrock Sonnet
-	// and Haiku can need an entry too.
+	// The gateway looks an ID up whole and then by the part after its last dot. Neither finds the ARN of an
+	// application inference profile, so on bedrock Sonnet and Haiku can need an entry too.
 	const (
 		application = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/"
 		system      = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
@@ -80,6 +99,7 @@ func TestModelCatalog(t *testing.T) {
 		ids    map[string]string // modelIds, on top of the fixture's three plain ids
 		extra  []string          // models declared beside the shipped ones
 		tagged []string          // the names whose id gets an entry
+		as     map[string]string // the shipped model whose tags an entry takes, where that is not its name
 	}{
 		{
 			name:   "Sonnet behind an application inference profile",
@@ -101,9 +121,35 @@ func TestModelCatalog(t *testing.T) {
 			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
 		},
 		{
-			name:   "a plain ID for a geography the catalog lacks",
+			// An ID has one entry, so on a shared opaque ARN the name that sorts last gives the tags (docs/bedrock.md).
+			name:   "Opus and Sonnet behind one application inference profile",
+			ids:    map[string]string{opus: application + "a1b2c3d4e5f6", "claude-sonnet-5-5": application + "a1b2c3d4e5f6"},
+			tagged: []string{"claude-sonnet-5-5"},
+		},
+		{
+			name:   "a plain ID that the catalog has already",
 			ids:    map[string]string{"claude-sonnet-5-5": "jp.anthropic.claude-sonnet-5-5"},
 			tagged: []string{opus, "claude-sonnet-5-5"},
+		},
+		{
+			name: "each name under an ID that only the second lookup finds",
+			ids: map[string]string{
+				opus:                "apac.anthropic.claude-opus-5-6",
+				"claude-sonnet-5-5": "apac.anthropic.claude-sonnet-5-5",
+				"claude-haiku-5-5":  "apac.anthropic.claude-haiku-5-5",
+			},
+			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
+		},
+		{
+			// The gateway sends to the model that the ID names, whatever drydock calls it.
+			name: "an ID goes by the name it contains and not by its key",
+			ids: map[string]string{
+				opus:                system + "us.anthropic.claude-sonnet-5-5",
+				"claude-sonnet-5-5": "eu.anthropic.claude-haiku-5-5",
+				"claude-haiku-5-5":  "eu.anthropic.claude-opus-5-6",
+			},
+			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
+			as:     map[string]string{opus: "claude-sonnet-5-5", "claude-sonnet-5-5": "claude-haiku-5-5", "claude-haiku-5-5": opus},
 		},
 		{
 			name:   "an ARN of another kind that names no Claude model",
@@ -135,6 +181,7 @@ func TestModelCatalog(t *testing.T) {
 			},
 			extra:  []string{"sonnet-high", "haiku-low", "opaque", "older"},
 			tagged: []string{opus, "sonnet-high", "haiku-low"},
+			as:     map[string]string{"sonnet-high": "claude-sonnet-5-5", "haiku-low": "claude-haiku-5-5"},
 		},
 	}
 	t.Run("the overlay renders for Sonnet alone when the mock serves Opus", func(t *testing.T) {
@@ -144,7 +191,9 @@ func TestModelCatalog(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
 		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
 		text, _ := data["catalog.json"].(string)
-		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+id+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+		want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": object{id: object{"tags": catalogTags["claude-sonnet-5-5"]}}}}})
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), text)
 	})
 	for _, tc := range ids {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,7 +212,12 @@ func TestModelCatalog(t *testing.T) {
 				if !given {
 					id = fixtureModelID(name)
 				}
-				entries[id] = object{"tags": []any{"adaptive_thinking"}}
+				model, other := tc.as[name]
+				if !other {
+					model = name
+				}
+				require.Contains(t, catalogTags, model)
+				entries[id] = object{"tags": catalogTags[model]}
 			}
 			want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": entries}}})
 			require.NoError(t, err)
@@ -174,25 +228,38 @@ func TestModelCatalog(t *testing.T) {
 
 	t.Run("the orchestration gateway never names it", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, append(decisionOrchestrationArgs(), anthropic...)...))
+		docs := parseDocs(t, renderOK(t, append(decisionOrchestrationArgs(), bedrockArgs()...)...))
+		require.NotNil(t, find(docs, "ConfigMap", "inference-model-catalog"), "the inference gateway has an overlay to name")
 		assert.False(t, hasKey(named(t, docs, "AgentgatewayParameters", "orchestration"), "modelCatalog"))
 	})
 
 	t.Run("it follows the release namespace", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, append([]string{"--namespace", "other"}, anthropic...)...))
-		assert.Empty(t, catalogViolations(docs, "other", map[string]string{"anthropic": opus}))
+		docs := parseDocs(t, renderOK(t, append([]string{"--namespace", "other"}, bedrockArgs()...)...))
+		assert.Empty(t, catalogViolations(docs, "other", map[string]string{"aws.bedrock": fixtureModelID(opus)}))
 	})
 
 	t.Run("the detector fires", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, anthropic...))
-		want := map[string]string{"anthropic": opus}
+		docs := parseDocs(t, renderOK(t, bedrockArgs()...))
+		want := map[string]string{"aws.bedrock": fixtureModelID(opus)}
 		require.Empty(t, catalogViolations(docs, releaseNS, want))
 		assert.NotEmpty(t, catalogViolations(docs, releaseNS, nil), "an overlay where none is wanted")
-		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"aws.bedrock": opus}), "the wrong catalog provider")
-		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"anthropic": "claude-opus-5-5"}), "the wrong id")
+		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"anthropic": fixtureModelID(opus)}), "the wrong catalog provider")
+		assert.NotEmpty(t, catalogViolations(docs, releaseNS, map[string]string{"aws.bedrock": opus}), "the wrong id")
 		assert.NotEmpty(t, catalogViolations(parseDocs(t, renderOK(t)), releaseNS, want), "a missing overlay")
+		retagged := func(tags ...any) []rendered {
+			changed := parseDocs(t, renderOK(t, bedrockArgs()...))
+			data, ok := named(t, changed, "ConfigMap", "inference-model-catalog")["data"].(object)
+			require.True(t, ok)
+			body, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": object{fixtureModelID(opus): object{"tags": tags}}}}})
+			require.NoError(t, err)
+			data["catalog.json"] = string(body)
+			return changed
+		}
+		require.Empty(t, catalogViolations(retagged(catalogTags[opus]...), releaseNS, want), "the rewrite itself changes nothing")
+		assert.NotEmpty(t, catalogViolations(retagged("adaptive_thinking"), releaseNS, want), "a missing tag")
+		assert.NotEmpty(t, catalogViolations(retagged("adaptive_thinking", "between_tools_thinking"), releaseNS, want), "a wrong tag")
 		assert.NotEmpty(t, gatewayViolations(t, docs, releaseNS, false, nil), "modelCatalog where none is wanted")
 		assert.NotEmpty(t, gatewayViolations(t, parseDocs(t, renderOK(t)), releaseNS, false, want), "modelCatalog missing")
 	})

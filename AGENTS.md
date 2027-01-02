@@ -106,7 +106,7 @@ the next green nightly comments on it and closes it. The nightly also scans the 
 `install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
 into the same issue. The same job then runs `make scan-built` (`hack/image-scan.sh --built`), which builds the
 snapshot store image as `main` has it, for both platforms, and fails by the same rules, with the acceptances of
-`snapshot-store`: the published scan tells what people run now, this one whether a release would fix it. Then it
+`snapshot-store`: the published scan covers the released images on that list, this one tells whether a release would fix it. Then it
 runs `make scan-platform` (`hack/image-scan.sh --platform`). Each of the two runs also when a scan before it
 failed. `make scan-platform` covers the upstream images of the platform: the image lines of
 `install/oci-digests.txt`, the agentgateway, metrics-server, registry and PostgreSQL pins of
@@ -517,7 +517,8 @@ To bump:
    `v$KUBERNETES_VERSION` directory; then run `hack/crd-schemas.sh --update`, review the diff of
    `install/core-schemas/`, then `make lint` and `make drift`. A change of the ref alone needs the same. On an
    `AGENTGATEWAY_VERSION` bump, also check whether the pinned catalog now has a name in `$untagged` of
-   `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it there.
+   `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it there, and whether the thinking
+   tags in its `$shipped` are still the ones that catalog gives each name.
 5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
    `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
    file with
