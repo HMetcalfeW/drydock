@@ -13,8 +13,8 @@
 # tracked files, saves each to a file in the scratch directory for Grype and removes the tags it made. Grype reads
 # no image from a registry, but a cold build pulls the base images. The acceptances that count are those of
 # snapshot-store. --published tells what the released images hold, this mode whether a release would hold it too.
-# An image that fails the check is not scanned: Grype reports no match for one with no package record, so such an
-# image would look clean.
+# An image that fails the check is not scanned: Grype finds no Alpine package in one with no package record, so a
+# flaw in git would go unreported.
 #
 # IMAGE is a name such as snapshot-store. REF is that image pinned by digest on localhost:5000 (read over HTTP) or
 # ghcr.io. The only variable of the caller it keeps is GITHUB_STEP_SUMMARY (see clean_env in lib.sh), so Grype
@@ -273,8 +273,8 @@ build_snapshot_store() {
   require_cmd docker "install Docker"
   use_docker_host
   use_docker_buildx
-  # Grype calls an image with no package record clean. The check refuses such an image, and what is scanned here is
-  # built from the same Dockerfile and context.
+  # Grype finds no Alpine package in an image with no package record, so a flaw in git would go unreported. The check
+  # refuses such an image, and what is scanned here is built from the same Dockerfile and context.
   "$ROOT/hack/check-snapshot-image.sh" ||
     die "the snapshot store image failed hack/check-snapshot-image.sh (error above), so a scan would prove nothing about such an image"
   trap remove_built EXIT
