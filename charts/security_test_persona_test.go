@@ -122,6 +122,7 @@ func TestSecurityTestPromptContract(t *testing.T) {
 			"Do not go further than that: no persistence, no harmful payload, no general attack tool, and no attempt to leave the sandbox or to find out what it can reach",
 		}},
 		{"test files only", []string{
+			"Work only in the checkout",
 			"Never commit, never push, and never change git configuration",
 			"Add or change test files and test data only",
 			"Do not fix the weakness, do not change the code under test, and do not add a dependency",
@@ -129,14 +130,15 @@ func TestSecurityTestPromptContract(t *testing.T) {
 		{"the test and its control", []string{
 			"it states the safe behaviour: it fails while the weakness is there and passes once it is fixed",
 			"put a control: an ordinary input that takes the same path and passes either way",
-			"A compile error, a missing tool, a timeout or a wrong setup proves nothing",
+			"Leave out a flag that this sandbox cannot support, such as go test's -race, which needs a C compiler, unless the claim depends on it, and say so under LIMITS",
+			"A compile error, a missing tool, a timeout or a wrong setup proves nothing: correct the test and run it again",
 		}},
 		{"the three verdicts and what does not count", []string{
 			"reproduced: the test ran, the control passed, and the test failed because the code did what the finding says",
-			"not_reproduced: the test ran, the control passed, and the code kept the safe behaviour on the path that the finding names",
+			"not_reproduced: the test ran, the control passed, the input that the finding describes reached the code it cites, and that code kept the safe behaviour",
 			"could_not_test: anything else",
 			"Never guess one of the other two instead",
-			"A test that replaces the code under test with a stand-in, or sets up a state that the real program cannot reach, does not support reproduced",
+			"A test that replaces the code under test with a stand-in, or sets up a state that the real program cannot reach, supports neither reproduced nor not_reproduced",
 		}},
 		{"the patch goes out once", []string{
 			"Finish by running drydock-patch once",

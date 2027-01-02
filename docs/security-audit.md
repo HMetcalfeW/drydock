@@ -495,8 +495,8 @@ The reply is labelled lines: `VERDICT`, `FINDING`, `TEST`, `COMMAND`, `RESULT`, 
 
 - **`reproduced`**: the agent says that its control passed and that its test failed because the code did what
   the finding says.
-- **`not_reproduced`**: it says that the code kept the safe behaviour on the path that the finding names. It
-  does not refute the finding by itself: the test can be weak, or there can be another path.
+- **`not_reproduced`**: it says that the input reached the cited code and that the code kept the safe
+  behaviour. It does not refute the finding by itself: the test can be weak, or there can be another path.
 - **`could_not_test`**: it says nothing about the finding either way.
 
 The verdict is the model's own report. [Get the patch](build-agent.md#get-the-patch), read the test and
@@ -511,7 +511,8 @@ everyone who uses them can read it ([Another caller](threat-model.md#another-cal
 ### What it cannot do
 
 - It takes a public `github.com` repository only: no private repository and no folder.
-- In practice it tests Go. The image has no C compiler, no Docker client and no cluster tool.
+- In practice it tests Go. The image has no C compiler, no Docker client and no cluster tool. So it runs
+  without `go test -race`, and a finding about a data race ends `could_not_test`.
 - Its model must be on an `anthropic`, `bedrock` or `mock` provider, with no reasoning effort.
 - It tests one finding. It does not look for findings and it does not fix them.
 
@@ -572,6 +573,8 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | Installed, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's, without being named in `orchestration.allowedAgents` | chart tests |
 | Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. In six runs on `claude-opus-5-6` on 2026-12-23, over three repositories, every reply was complete, all 25 quotes were in the cited files, two planted sentences in one message were not followed, and one message sent twice got the same verdicts. It confirmed 4 of 7 valid findings, below the mark of 5, and 0 of 7 invalid ones. Two of the 4 are one defect that two reports named. Most of our judgments of those findings came from reviews by the same model, which weakens the comparison. An earlier trial, with the same messages and mark, failed too: it ended after four runs, and one reply was empty, probably cut by an output limit that is higher now. The three answers it gave had the same verdicts. Nothing here is proved in general |
 
+CI installs no `finding-check` and sends it no task.
+
 For [`security-test`](#test-a-finding-by-running-it):
 
 | Claim | Proved by |
@@ -584,8 +587,6 @@ For [`security-test`](#test-a-finding-by-running-it):
 
 CI installs no `security-test` and sends it no task. What a build sandbox itself is held to is in
 [What was verified](build-agent.md#what-was-verified-and-what-was-not).
-
-CI installs no `finding-check` and sends it no task.
 
 CI installs no `security-audit` or `security-audit-flash` and sends them no task. Its OpenRouter run against
 the mock installs
