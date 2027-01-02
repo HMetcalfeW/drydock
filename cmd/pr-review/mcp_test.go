@@ -190,3 +190,66 @@ func mcpWireReply(t *testing.T, id json.RawMessage, result any) *http.Response {
 	resp.Header.Set("Content-Type", "application/json")
 	return resp
 }
+
+func TestDecodeTimeline(t *testing.T) {
+	t.Parallel()
+	r := prreview.Receipt{TaskID: "task-1", ContextID: "ctx-1"}
+	msg := map[string]any{"messageId": "m-1", "role": "ROLE_USER", "parts": []any{map[string]any{"text": "hi"}}}
+	art := map[string]any{"parts": []any{map[string]any{"text": "result"}}}
+
+	tests := []struct {
+		name      string
+		items     []any
+		wantErr   string
+		wantHist  int
+		wantArtif int
+	}{
+		{
+			name:      "message and artifact items",
+			items:     []any{map[string]any{"index": 0, "message": msg}, map[string]any{"index": 1, "artifact": art}},
+			wantHist:  1,
+			wantArtif: 1,
+		},
+		{
+			name:    "neither message nor artifact",
+			items:   []any{map[string]any{"index": 0}},
+			wantErr: "invalid item",
+		},
+		{
+			name:    "both message and artifact",
+			items:   []any{map[string]any{"index": 0, "message": msg, "artifact": art}},
+			wantErr: "invalid item",
+		},
+		{
+			name:    "index mismatch",
+			items:   []any{map[string]any{"index": 1, "message": msg}},
+			wantErr: "invalid item",
+		},
+		{
+			name:    "omitted bytes nonzero",
+			items:   []any{map[string]any{"index": 0, "omitted_bytes": 12, "message": msg}},
+			wantErr: "invalid item",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			content := map[string]any{
+				"task_id":     r.TaskID,
+				"session_id":  r.ContextID,
+				"state":       completed,
+				"total_items": len(tc.items),
+				"items":       tc.items,
+			}
+			got, err := decodeTimeline(content, r)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, got.History, tc.wantHist)
+			assert.Len(t, got.Artifacts, tc.wantArtif)
+		})
+	}
+}

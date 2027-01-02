@@ -171,13 +171,16 @@ func decodeTimeline(content any, r prreview.Receipt) (task, error) {
 	t := task{ID: reply.TaskID, ContextID: reply.SessionID}
 	t.Status.State = reply.State
 	for i, item := range reply.Items {
-		if item.Index != i || item.Omitted != 0 || (item.Message == nil) == (item.Artifact == nil) {
+		if item.Index != i || item.Omitted != 0 {
 			return task{}, errors.New("MCP get_task timeline contains an invalid item")
 		}
-		if item.Message != nil {
+		switch {
+		case item.Message != nil && item.Artifact == nil:
 			t.History = append(t.History, *item.Message)
-		} else {
+		case item.Artifact != nil && item.Message == nil:
 			t.Artifacts = append(t.Artifacts, *item.Artifact)
+		default:
+			return task{}, errors.New("MCP get_task timeline contains an invalid item")
 		}
 	}
 	return t, nil
