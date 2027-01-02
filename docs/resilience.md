@@ -577,8 +577,9 @@ hold around it.
   recreates the Agent of the same name and sends again. kagent keys a first send on the caller and the
   message ID and compares the Agent by namespace and name, so it returns the same task and session and
   makes no further model call. `TestPerRequestResendAfterRecreate` asserts exactly that: the same task, the
-  same session and zero extra model calls. It runs on every pull request, so a kagent change that breaks
-  this fails CI. Reconcile before any resend, as always.
+  same session and zero extra model calls. It runs on every pull request that changes a file the cluster
+  tests use, a kagent bump included, so a kagent change that breaks this fails CI. Reconcile before any
+  resend, as always.
 
 ### Cleanup
 
