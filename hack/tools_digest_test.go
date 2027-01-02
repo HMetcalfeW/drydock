@@ -258,6 +258,163 @@ func (tf *toolsFixture) bumpPin(t *testing.T, key string) map[string]string {
 	return pins
 }
 
+// TestToolsCheckBinariesLines: which lines of the two files --check-binaries reads as entries, and what it
+// says, in order, about the ones it refuses. The files are the committed ones, edited.
+func TestToolsCheckBinariesLines(t *testing.T) {
+	t.Parallel()
+	const (
+		binaries  = "install/binaries.sha256"
+		checksums = "install/checksums.txt"
+		logged    = "tools.sh: install/binaries.sha256"
+		jqEntry   = "  linux-amd64/jq  "
+		jqAsset   = "  jq-linux-amd64\n"
+	)
+	// line returns the line of data that holds substr, with its newline.
+	line := func(t *testing.T, data, substr string) string {
+		t.Helper()
+		for _, l := range strings.SplitAfter(data, "\n") {
+			if strings.Contains(l, substr) && !strings.HasPrefix(l, "#") {
+				return l
+			}
+		}
+		require.Fail(t, "no line holds "+substr)
+		return ""
+	}
+	appended := func(extra string) func(*testing.T, string) string {
+		return func(_ *testing.T, data string) string { return data + extra }
+	}
+	noFinalNewline := func(_ *testing.T, data string) string { return strings.TrimSuffix(data, "\n") }
+	without := func(substr string) func(*testing.T, string) string {
+		return func(t *testing.T, data string) string {
+			t.Helper()
+			return strings.Replace(data, line(t, data, substr), "", 1)
+		}
+	}
+	stale := logged + ": linux-amd64/jq was made from another asset than checksums.txt pins; run hack/tools.sh --update-binaries"
+	bare := logged + ": linux-amd64/jq is a bare binary, so its digest is its asset's"
+	problems := func(n string) string { return "tools.sh: error: " + n + " problem(s) in install/binaries.sha256" }
+	ignored := "\n# a comment\n   # an indented one\n \t \n#x linux-amd64/jq y\n"
+	replaced := func(from, to string) func(*testing.T, string) string {
+		return func(t *testing.T, data string) string {
+			t.Helper()
+			require.Contains(t, data, from)
+			return strings.Replace(data, from, to, 1)
+		}
+	}
+	oddByte := func(rel string) []string {
+		return []string{"tools.sh: error: " + rel + " holds a byte other than printable ASCII, tab, LF and CR"}
+	}
+	// A locale in which bytes outside ASCII can be printable characters.
+	utf8Locale := []string{"LANG=en_US.UTF-8"}
+	cases := []struct {
+		name  string
+		edits map[string]func(*testing.T, string) string
+		env   []string
+		want  []string // the whole of stderr; nil means the check passes
+	}{
+		{name: "the committed files"},
+		{name: "an indented line is an entry", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("  \tlonely\n"),
+		}, want: []string{logged + " has 37 entries, want 36", problems("1")}},
+		{name: "a NUL inside a key of binaries.sha256", edits: map[string]func(*testing.T, string) string{
+			binaries: replaced("linux-amd64/jq", "linux-am\x00d64/jq"),
+		}, want: oddByte(binaries)},
+		{name: "a NUL inside an asset of checksums.txt", edits: map[string]func(*testing.T, string) string{
+			checksums: replaced(jqAsset, "  jq-linux-am\x00d64\n"),
+		}, want: oddByte(checksums)},
+		{name: "a byte that is not UTF-8 on a line of binaries.sha256", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("\xff\n"),
+		}, env: utf8Locale, want: oddByte(binaries)},
+		{name: "a byte that is not UTF-8 on a line of checksums.txt", edits: map[string]func(*testing.T, string) string{
+			checksums: appended("\xff\n"),
+		}, env: utf8Locale, want: oddByte(checksums)},
+		{name: "a letter outside ASCII in a comment of binaries.sha256", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("# \u00e9\n"),
+		}, env: utf8Locale, want: oddByte(binaries)},
+		{name: "a letter outside ASCII in a comment of checksums.txt", edits: map[string]func(*testing.T, string) string{
+			checksums: appended("# \u00e9\n"),
+		}, env: utf8Locale, want: oddByte(checksums)},
+		{name: "a control byte", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("# \x01\n"),
+		}, want: oddByte(binaries)},
+		{name: "comments and blank lines", edits: map[string]func(*testing.T, string) string{
+			binaries: appended(ignored), checksums: appended(ignored),
+		}},
+		{name: "last lines with no newline", edits: map[string]func(*testing.T, string) string{
+			binaries: noFinalNewline, checksums: noFinalNewline,
+		}},
+		{name: "a line of one field is an entry", edits: map[string]func(*testing.T, string) string{
+			binaries: appended("lonely"),
+		}, want: []string{logged + " has 37 entries, want 36", problems("1")}},
+		{name: "a commented-out entry", edits: map[string]func(*testing.T, string) string{
+			binaries: func(t *testing.T, data string) string {
+				t.Helper()
+				l := line(t, data, jqEntry)
+				return strings.Replace(data, l, "# "+l, 1)
+			},
+		}, want: []string{
+			logged + " has 0 entries for linux-amd64/jq, want 1",
+			logged + " has 35 entries, want 36",
+			problems("2"),
+		}},
+		{name: "a carriage return ends an entry", edits: map[string]func(*testing.T, string) string{
+			binaries: func(t *testing.T, data string) string {
+				t.Helper()
+				l := line(t, data, jqEntry)
+				return strings.Replace(data, l, strings.TrimSuffix(l, "\n")+"\r\n", 1)
+			},
+		}, want: []string{stale, problems("1")}},
+		{name: "a checksum listed twice matches no entry", edits: map[string]func(*testing.T, string) string{
+			checksums: func(t *testing.T, data string) string {
+				t.Helper()
+				return data + line(t, data, jqAsset)
+			},
+		}, want: []string{stale, bare, problems("2")}},
+		{name: "an asset with no checksum stops the check there", edits: map[string]func(*testing.T, string) string{
+			binaries: without("  darwin-arm64/helm  "), checksums: without(jqAsset),
+		}, want: []string{
+			logged + " has 0 entries for darwin-arm64/helm, want 1",
+			"tools.sh: error: no checksum for jq-linux-amd64 in install/checksums.txt",
+		}},
+	}
+	// committed is a fixture with the committed files: newFixture's binaries.sha256 names its kind stub.
+	committed := func(t *testing.T) *fixture {
+		t.Helper()
+		f := newFixture(t, "tools.sh")
+		copyFile(t, filepath.Join(repoRoot(t), binaries), filepath.Join(f.root, binaries), 0o600)
+		return f
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := committed(t)
+			for rel, edit := range tc.edits {
+				f.write(t, rel, edit(t, readFileString(t, filepath.Join(f.root, rel))))
+			}
+
+			res := f.run(t, "tools.sh", []string{"--check-binaries"}, tc.env...)
+
+			if tc.want == nil {
+				assert.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, logged+" is complete and matches install/checksums.txt\n", res.stderr)
+				return
+			}
+			assert.Equal(t, 1, res.code)
+			assert.Equal(t, strings.Join(tc.want, "\n")+"\n", res.stderr)
+		})
+	}
+	t.Run("no checksums file", func(t *testing.T) {
+		t.Parallel()
+		f := committed(t)
+		require.NoError(t, os.Remove(filepath.Join(f.root, checksums)))
+
+		res := f.run(t, "tools.sh", []string{"--check-binaries"})
+
+		assert.Equal(t, 1, res.code)
+		assert.Equal(t, "tools.sh: error: missing "+filepath.Join(f.root, checksums)+"\n", res.stderr)
+	})
+}
+
 // TestToolsRunFromHack: bash tools.sh, with hack/ as the working directory, sources the lib.sh beside it,
 // and stops when it cannot.
 func TestToolsRunFromHack(t *testing.T) {
