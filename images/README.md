@@ -216,16 +216,17 @@ chart runs it as the store for uploaded folders, Deployment `drydock-snapshots`,
 - **Image check.** `make image` runs `hack/check-snapshot-image.sh`. For `linux/amd64` and `linux/arm64` it
   fails unless the image holds exactly the files listed in the script, the record names the four packages,
   `os-release` says `alpine` and the programs and libraries are built for that platform, with modes that let
-  user 65532 run the programs. On the Docker server's platform it also checks the user, starts the store with
-  no configuration, which must exit naming the missing setting, and runs the git commands that the store uses,
-  with no network, a read-only root and no capabilities.
+  user 65532 run the programs. git, the loader, the libraries and `os-release` must be byte for byte those of
+  the image that the `kagent` stage names, and the record must be that image's entries for the four packages.
+  On the Docker server's platform it also checks the user, starts the store with no configuration, which must
+  exit naming the missing setting, and runs the git commands that the store uses, with no network, a read-only
+  root and no capabilities.
 - **Vulnerability scan.** The nightly runs `make scan-built` on the image that `main` builds, and
   `make scan-published` on the released one.
 - **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the `kagent` stage differs from
-  `harnessImages.kagent` in the pinned kagent chart, when the final stage is not `FROM scratch`, or when a
-  `from=` names anything but the stages `kagent`, `tree` and `build`. It needs network access to ghcr.io.
-  `make lint` (`hack/check-versions.sh`) checks the Go tag. The build scripts refuse to build from files that git
-  does not track.
+  `harnessImages.kagent` in the pinned kagent chart or when the final stage is not `FROM scratch`. It needs
+  network access to ghcr.io. `make lint` (`hack/check-versions.sh`) checks the Go tag. The build scripts refuse
+  to build from files that git does not track.
 - **Looking inside.** `kubectl exec` has no shell to start here. Add a debug container that has one. The Pod
   shares its process namespace and the debug container runs as the store's user, so it can read the store's
   files under `/proc`. Those files include users' source.

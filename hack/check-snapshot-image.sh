@@ -6,10 +6,13 @@
 # and `image-scan.sh --built` run it. For linux/amd64 and linux/arm64 it fails unless the image holds exactly the
 # files of want_files; the store, git, the loader and the libraries are ELF files of the platform's machine; others
 # may execute the store, git and the loader; its package record names git, musl, pcre2 and zlib and nothing else;
-# and os-release says alpine. On the Docker server's own platform it also fails unless the user is 65532:65532, the
-# store, started with no configuration, exits saying that DRYDOCK_SNAPSHOT_ROOT must be set, git is the version of
-# the record and the git commands of internal/snapshotstore work. Both run with no network, a read-only root and no
-# capabilities. Nothing of the other platform is run.
+# and os-release says alpine. It also fails unless git, the loader, the libraries and os-release are byte for byte
+# those of the image that the Dockerfile's one 'FROM <kagent golang-adk>@sha256:<digest> AS kagent' line names, and
+# the package record is exactly that image's entries for those four packages. That the line names the image that
+# kagent ships is for check-images.sh to check. On the Docker server's own platform it also fails unless the user is
+# 65532:65532, the store, started with no configuration, exits saying that DRYDOCK_SNAPSHOT_ROOT must be set, git is
+# the version of the record and the git commands of internal/snapshotstore work. Both run with no network, a
+# read-only root and no capabilities. Nothing of the other platform is run.
 #
 # The build context holds tracked files only (check_snapshot_files). It makes no cluster call and reads no secret,
 # and it removes the image tag and the containers that it makes. Exit status: 0 passed, 1 failed, 2 usage.
@@ -78,8 +81,47 @@ check_programs() {
   done
 }
 
+# kagent_ref: sets KAGENT_REF to the image on the one line of the Dockerfile that starts the stage kagent, which
+# git, its libraries and their package records come from.
+KAGENT_REF=""
+kagent_ref() {
+  local re='ghcr\.io/kagent-dev/kagent/golang-adk@sha256:[a-f0-9]{64}'
+  KAGENT_REF="$(sed -n -E "s#^FROM[[:space:]]+($re)[[:space:]]+AS[[:space:]]+kagent[[:space:]]*\$#\\1#p" "$ROOT/$DOCKERFILE")" ||
+    die "cannot read $DOCKERFILE"
+  [[ -n "$KAGENT_REF" && "$KAGENT_REF" != *$'\n'* ]] ||
+    die "$DOCKERFILE must have exactly one 'FROM ghcr.io/kagent-dev/kagent/golang-adk@sha256:<64 hex> AS kagent' line; pin that stage by digest"
+}
+
+# check_copies PLATFORM LOADER TAR: what PLATFORM's image (TAR) ships from kagent is byte for byte what the image
+# KAGENT_REF holds, and its package record is that image's entries for the four packages, cut as the Dockerfile
+# cuts them. A second build, whose Dockerfile comes on standard input and runs nothing, takes the files out of
+# KAGENT_REF; it reuses the layers that the first build pulled.
+check_copies() {
+  local platform="$1" loader="lib/ld-musl-$2.so.1" tar="$3"
+  local source="$SCRATCH_HOME/kagent.tar" want="$SCRATCH_HOME/want" have="$SCRATCH_HOME/have" name
+  printf '%s\n' "FROM $KAGENT_REF AS kagent" 'FROM scratch' \
+    'COPY --from=kagent /etc/os-release /etc/os-release' \
+    'COPY --from=kagent /lib/apk/db/installed /lib/apk/db/installed' \
+    "COPY --from=kagent /$loader /lib/" \
+    'COPY --from=kagent /usr/lib/libpcre2-8.so.0 /usr/lib/libz.so.1 /usr/lib/' \
+    'COPY --from=kagent /usr/bin/git /usr/bin/git' |
+    docker build --provenance=false --sbom=false --platform "$platform" --output "type=tar,dest=$source" - >/dev/null ||
+    die "docker build of kagent's files for $platform failed; fix the error above"
+  for name in usr/bin/git "$loader" usr/lib/libpcre2-8.so.0 usr/lib/libz.so.1 etc/os-release lib/apk/db/installed; do
+    tar -xOf "$source" "$name" >"$want" || die "$platform: cannot read $name from kagent's image"
+    if [ "$name" = lib/apk/db/installed ]; then
+      awk 'BEGIN{RS="";ORS="\n\n"} /(^|\n)P:(git|musl|pcre2|zlib)\n/' "$want" >"$want.record"
+      mv "$want.record" "$want"
+    fi
+    tar -xOf "$tar" "$name" >"$have" || die "$platform: cannot read $name from the image"
+    cmp -s "$want" "$have" ||
+      die "$platform: $name differs from what the kagent stage's image in $DOCKERFILE holds (of the package record, its entries for git, musl, pcre2 and zlib); copy it from that stage unchanged"
+  done
+}
+
 # check_files PLATFORM LOADER MACHINE: the files, the package record and os-release of PLATFORM's image, read from
-# a tar of it, so that nothing in it runs. Sets GIT_VERSION to the version that the record gives git.
+# a tar of it, so that nothing in it runs, and compared with kagent's. Sets GIT_VERSION to the version that the
+# record gives git.
 GIT_VERSION=""
 check_files() {
   local platform="$1" tar="$SCRATCH_HOME/image.tar" names types odd want extra missing record packages release
@@ -102,9 +144,11 @@ check_files() {
   release="$(tar -xOf "$tar" etc/os-release)" || die "$platform: cannot read etc/os-release from the image"
   grep -qx 'ID=alpine' <<<"$release" ||
     die "$platform: etc/os-release does not say ID=alpine, so a scanner cannot read the package record; fix $DOCKERFILE"
+  check_copies "$platform" "$2" "$tar"
   GIT_VERSION="$(awk '/^P:/ { name = substr($0, 3) } /^V:/ && name == "git" { print substr($0, 3) }' <<<"$record")"
 }
 
+kagent_ref
 server="$(docker version --format '{{.Server.Arch}}')" || die "docker version failed; start Docker"
 case "$server" in
   arm64 | aarch64) server=arm64 ;;
@@ -184,4 +228,4 @@ printf '003ewant %s no-progress\n00000009done\n' "$commit" |
 grep -aq PACK "$SCRATCH_HOME/fetch" ||
   die "git upload-pack sent no pack in the linux/$server image; fix $DOCKERFILE"
 
-log "passed: linux/amd64 and linux/arm64 hold the listed files only; the store starts and git ${version%-r*} works on linux/$server"
+log "passed: linux/amd64 and linux/arm64 hold the listed files only, with kagent's git, libraries and records; the store starts and git ${version%-r*} works on linux/$server"

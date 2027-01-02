@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,8 +20,10 @@ const (
 	csiCommit = "3333333333333333333333333333333333333333"
 )
 
-// csiDocker stands in for docker. A build that writes a tar packs the fixture's tree of that platform, and the
-// other calls answer as the real image would. CSI_* variables make one answer wrong.
+// csiDocker stands in for docker. A build that writes a tar packs the fixture's tree of that platform, or, when its
+// Dockerfile comes on standard input, the fixture's tree of kagent's image, and it keeps that Dockerfile. The other
+// calls answer as the real image would, git with the version of the server's platform (csiGit). CSI_* variables make
+// one answer wrong.
 const csiDocker = `platform="" dest="" prev=""
 for a in "$@"; do
   [ "$prev" != --platform ] || platform="${a#linux/}"
@@ -31,7 +34,15 @@ case "$1" in
   version) echo "${CSI_SERVER:-arm64}" ;;
   build)
     [ -z "${CSI_BUILD_FAILS:-}" ] || exit 1
-    [ -z "$dest" ] || { cd "$REC/tree-$platform" && COPYFILE_DISABLE=1 tar -cf "$dest" -- *; }
+    tree=tree
+    case "$*" in
+      *' -')
+        [ -z "${CSI_KAGENT_BUILD_FAILS:-}" ] || exit 1
+        cat >"$REC/kagent-$platform.Dockerfile"
+        tree=kagent
+        ;;
+    esac
+    [ -z "$dest" ] || { cd "$REC/$tree-$platform" && COPYFILE_DISABLE=1 tar -cf "$dest" -- *; }
     ;;
   image) [ "$2" != inspect ] || echo "${CSI_USER-65532:65532}" ;;
   run)
@@ -47,7 +58,10 @@ case "$1" in
     shift 4
     case "$*" in *"${CSI_FAIL:-no such command}"*) echo 'fatal: it broke' >&2; exit 128 ;; esac
     case "$*" in
-      version) echo "git version ${CSI_GIT:-2.54.1}" ;;
+      version)
+        case "${CSI_SERVER:-arm64}" in amd64 | x86_64) git=` + csiGitAMD64 + ` ;; *) git=` + csiGitARM64 + ` ;; esac
+        echo "git version ${CSI_GIT:-$git}"
+        ;;
       *hash-object*) cat >/dev/null; echo ` + csiBlob + ` ;;
       *mktree) cat >/dev/null; echo ` + csiTree + ` ;;
       *commit-tree*) echo ` + csiCommit + ` ;;
@@ -59,8 +73,14 @@ case "$1" in
     ;;
 esac`
 
+// The git version of each platform's fixture. They differ, so that a check that takes the wrong platform's fails.
+const (
+	csiGitAMD64 = "2.54.0"
+	csiGitARM64 = "2.54.1"
+)
+
 // csiPackages is the package record of the four packages, as Alpine writes one.
-var csiPackages = map[string]string{"musl": "1.2.6-r3", "git": "2.54.1-r0", "pcre2": "10.49-r0", "zlib": "1.4-r0"}
+var csiPackages = map[string]string{"musl": "1.2.6-r3", "git": csiGitARM64 + "-r0", "pcre2": "10.49-r0", "zlib": "1.4-r0"}
 
 func csiRecord(packages map[string]string) string {
 	var b strings.Builder
@@ -97,27 +117,36 @@ func csiFixture(t *testing.T) *fixture {
 	return f
 }
 
-// csiImage gives f the docker stand-in and the file trees that it builds.
+// csiImage gives f the docker stand-in, the repository's Dockerfile and, for both platforms, the file tree of the
+// store's image (tree-ARCH) and that of kagent's image (kagent-ARCH), which holds the same files but for the store
+// and one more package in its record.
 func csiImage(t *testing.T, f *fixture) {
 	t.Helper()
 	f.stub(t, "docker", csiDocker)
+	f.write(t, "images/snapshot-store/Dockerfile", readRepoFile(t, "images", "snapshot-store", "Dockerfile"))
 	for arch, of := range map[string]struct {
-		loader  string
-		machine byte
-	}{"amd64": {"x86_64", csiAMD64}, "arm64": {"aarch64", csiARM64}} {
+		loader, git string
+		machine     byte
+	}{"amd64": {"x86_64", csiGitAMD64, csiAMD64}, "arm64": {"aarch64", csiGitARM64, csiARM64}} {
 		tree := filepath.Join(f.rec, "tree-"+arch)
+		kagent := filepath.Join(f.rec, "kagent-"+arch)
 		loader := "lib/ld-musl-" + of.loader + ".so.1"
+		packages := maps.Clone(csiPackages)
+		packages["git"] = of.git + "-r0"
 		for name, content := range map[string]string{
 			"etc/os-release":          "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\n",
-			"lib/apk/db/installed":    csiRecord(csiPackages),
-			loader:                    csiELF(of.machine),
-			"snapshot-store":          csiELF(of.machine),
-			"usr/bin/git":             csiELF(of.machine),
-			"usr/lib/libpcre2-8.so.0": csiELF(of.machine),
-			"usr/lib/libz.so.1":       csiELF(of.machine),
+			loader:                    csiELF(of.machine) + "loader",
+			"usr/bin/git":             csiELF(of.machine) + "git",
+			"usr/lib/libpcre2-8.so.0": csiELF(of.machine) + "pcre2",
+			"usr/lib/libz.so.1":       csiELF(of.machine) + "zlib",
 		} {
 			writeFile(t, filepath.Join(tree, name), content, 0o600)
+			writeFile(t, filepath.Join(kagent, name), content, 0o600)
 		}
+		writeFile(t, filepath.Join(tree, "snapshot-store"), csiELF(of.machine), 0o600)
+		writeFile(t, filepath.Join(tree, "lib/apk/db/installed"), csiRecord(packages), 0o600)
+		packages["busybox"] = "1.37.0-r1"
+		writeFile(t, filepath.Join(kagent, "lib/apk/db/installed"), csiRecord(packages), 0o600)
 		for _, program := range []string{loader, "snapshot-store", "usr/bin/git"} {
 			csiChmod(t, filepath.Join(tree, program), 0o755)
 		}
@@ -155,13 +184,26 @@ func TestCheckSnapshotImagePasses(t *testing.T) {
 			f := csiFixture(t)
 			res := f.run(t, "check-snapshot-image.sh", nil, append([]string{"CSI_SERVER=" + tc.server}, tc.env...)...)
 			require.Equal(t, 0, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "git 2.54.1 works on linux/"+tc.platform)
+			git := map[string]string{"amd64": csiGitAMD64, "arm64": csiGitARM64}[tc.platform]
+			assert.Contains(t, res.stderr, "git "+git+" works on linux/"+tc.platform)
 
 			calls := strings.Join(f.callsTo(t, "docker"), "\n")
 			build := "docker\tbuild\t--provenance=false\t--sbom=false\t--platform\t"
 			dockerfile := "\t-f\t" + filepath.Join(f.root, "images", "snapshot-store", "Dockerfile")
-			for _, arch := range []string{"amd64", "arm64"} {
+			ref := regexp.MustCompile(`ghcr\.io/kagent-dev/kagent/golang-adk@sha256:[a-f0-9]{64}`).
+				FindString(readRepoFile(t, "images", "snapshot-store", "Dockerfile"))
+			require.NotEmpty(t, ref)
+			for arch, loader := range map[string]string{"amd64": "x86_64", "arm64": "aarch64"} {
 				assert.Contains(t, calls, build+"linux/"+arch+dockerfile+"\t--output\ttype=tar,dest=")
+				assert.Regexp(t, "(?m)^"+regexp.QuoteMeta(build+"linux/"+arch+"\t--output\ttype=tar,dest=")+`\S+/kagent\.tar\t-$`,
+					calls, "kagent's files come from a build with no context")
+				assert.Equal(t, "FROM "+ref+" AS kagent\nFROM scratch\n"+
+					"COPY --from=kagent /etc/os-release /etc/os-release\n"+
+					"COPY --from=kagent /lib/apk/db/installed /lib/apk/db/installed\n"+
+					"COPY --from=kagent /lib/ld-musl-"+loader+".so.1 /lib/\n"+
+					"COPY --from=kagent /usr/lib/libpcre2-8.so.0 /usr/lib/libz.so.1 /usr/lib/\n"+
+					"COPY --from=kagent /usr/bin/git /usr/bin/git\n",
+					readFileString(t, filepath.Join(f.rec, "kagent-"+arch+".Dockerfile")), "nothing runs in that build")
 			}
 			assert.Regexp(t, regexp.QuoteMeta(build+"linux/"+tc.platform+dockerfile+"\t-t\t")+`drydock/snapshot-store:check-\d+\t`, calls)
 			assert.Regexp(t, `docker\trun\t-d\t-i\t--name\tdrydock-snapshot-check-\d+\t--network\tnone\t--read-only\t--cap-drop\tALL\t`, calls)
@@ -211,6 +253,24 @@ func TestCheckSnapshotImageRefusesAnImage(t *testing.T) {
 			t.Helper()
 			writeFile(t, filepath.Join(tree, name), content, 0o600) // the file keeps its mode
 		}
+	}
+	replace := func(name, old, with string) func(*testing.T, string) {
+		return func(t *testing.T, tree string) {
+			t.Helper()
+			content := readFileString(t, filepath.Join(tree, name))
+			require.Contains(t, content, old)
+			writeFile(t, filepath.Join(tree, name), strings.Replace(content, old, with, 1), 0o600)
+		}
+	}
+	appendTo := func(name, more string) func(*testing.T, string) {
+		return func(t *testing.T, tree string) {
+			t.Helper()
+			writeFile(t, filepath.Join(tree, name), readFileString(t, filepath.Join(tree, name))+more, 0o600)
+		}
+	}
+	// differs is the message for a file that is not what kagent's image holds.
+	differs := func(arch, name string) string {
+		return "linux/" + arch + ": " + name + " differs from what the kagent stage's image in images/snapshot-store/Dockerfile holds"
 	}
 	chmod := func(name string, mode os.FileMode) func(*testing.T, string) {
 		return func(t *testing.T, tree string) {
@@ -277,6 +337,28 @@ func TestCheckSnapshotImageRefusesAnImage(t *testing.T) {
 			wantErr: "linux/amd64: usr/bin/git is not executable by others"},
 		{name: "a loader that nobody can execute", arch: "arm64", change: chmod("lib/ld-musl-aarch64.so.1", 0o644),
 			wantErr: "linux/arm64: lib/ld-musl-aarch64.so.1 is not executable by others"},
+		// Each of these passes every check above: only the comparison with kagent's image tells.
+		{name: "another git", arch: "amd64", change: appendTo("usr/bin/git", "x"), wantErr: differs("amd64", "usr/bin/git")},
+		{name: "another git on the other platform", arch: "arm64", change: appendTo("usr/bin/git", "x"),
+			wantErr: differs("arm64", "usr/bin/git")},
+		{name: "another loader", arch: "arm64", change: appendTo("lib/ld-musl-aarch64.so.1", "x"),
+			wantErr: differs("arm64", "lib/ld-musl-aarch64.so.1")},
+		{name: "another pcre2", arch: "amd64", change: appendTo("usr/lib/libpcre2-8.so.0", "x"),
+			wantErr: differs("amd64", "usr/lib/libpcre2-8.so.0")},
+		{name: "another zlib", arch: "arm64", change: appendTo("usr/lib/libz.so.1", "x"),
+			wantErr: differs("arm64", "usr/lib/libz.so.1")},
+		{name: "another os-release", change: replace("etc/os-release", "VERSION_ID=3.24.4", "VERSION_ID=3.19.0"),
+			wantErr: differs("amd64", "etc/os-release")},
+		{name: "a record that gives a package another version", arch: "arm64",
+			change: replace("lib/apk/db/installed", "V:1.4-r0", "V:1.5-r0"), wantErr: differs("arm64", "lib/apk/db/installed")},
+		{name: "a record with one line less", arch: "amd64", change: replace("lib/apk/db/installed", "F:usr/lib\n", ""),
+			wantErr: differs("amd64", "lib/apk/db/installed")},
+		{name: "a record with one newline more", arch: "amd64", change: appendTo("lib/apk/db/installed", "\n"),
+			wantErr: differs("amd64", "lib/apk/db/installed")},
+		{name: "a file that kagent's image does not give", change: func(t *testing.T, tree string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(strings.Replace(tree, "tree-", "kagent-", 1), "usr/lib/libz.so.1")))
+		}, wantErr: "linux/amd64: cannot read usr/lib/libz.so.1 from kagent's image"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -311,6 +393,7 @@ func TestCheckSnapshotImageRefusesAtRunTime(t *testing.T) {
 		{"no pack sent", "CSI_NO_PACK=1", "sent no pack"},
 		{"a server of another architecture", "CSI_SERVER=ppc64le", "the Docker server is 'ppc64le'"},
 		{"a build that fails", "CSI_BUILD_FAILS=1", "docker build of the snapshot store for linux/amd64 failed"},
+		{"a build of kagent's files that fails", "CSI_KAGENT_BUILD_FAILS=1", "docker build of kagent's files for linux/amd64 failed"},
 		{"a store that docker cannot start", "CSI_STORE_NO_RUN=1", "the store does not start in the linux/arm64 image"},
 		{"a store that cannot be executed", "CSI_STORE_SAYS=exec /snapshot-store: exec format error",
 			"did not fail on its missing DRYDOCK_SNAPSHOT_ROOT (exit status 1, log: exec /snapshot-store: exec format error)"},
@@ -363,6 +446,57 @@ func TestCheckSnapshotImageStopsBeforeDocker(t *testing.T) {
 		assert.Contains(t, res.stderr, "usage: check-snapshot-image.sh")
 		assert.Empty(t, f.callsTo(t, "docker"))
 	})
+}
+
+// The image that git is compared with is the one on the Dockerfile's single pinned line for the stage kagent.
+func TestCheckSnapshotImageWantsOnePinnedKagentStage(t *testing.T) {
+	t.Parallel()
+	own := readRepoFile(t, "images", "snapshot-store", "Dockerfile")
+	stage := regexp.MustCompile(`(?m)^FROM ghcr\.io/kagent-dev/kagent/golang-adk@sha256:[a-f0-9]{64} AS kagent$`).FindString(own)
+	require.NotEmpty(t, stage)
+	with := func(line string) string { return strings.Replace(own, stage, line, 1) }
+	for _, tc := range []struct{ name, dockerfile string }{
+		{"no such stage", with("")},
+		{"a tag, not a digest", with("FROM ghcr.io/kagent-dev/kagent/golang-adk:1.1.0 AS kagent")},
+		{"a short digest", with("FROM ghcr.io/kagent-dev/kagent/golang-adk@sha256:1234 AS kagent")},
+		{"another image", with("FROM alpine@sha256:" + digestA + " AS kagent")},
+		{"another stage name", with(strings.TrimSuffix(stage, "kagent") + "base")},
+		{"two such lines", with(stage + "\nFROM " + adkRepo + digestB + " AS kagent")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := csiFixture(t)
+			f.write(t, "images/snapshot-store/Dockerfile", tc.dockerfile)
+			res := f.run(t, "check-snapshot-image.sh", nil)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "images/snapshot-store/Dockerfile must have exactly one "+
+				"'FROM ghcr.io/kagent-dev/kagent/golang-adk@sha256:<64 hex> AS kagent' line; pin that stage by digest")
+			assert.NotContains(t, strings.Join(f.callsTo(t, "docker"), "\n"), "docker\tbuild\t")
+		})
+	}
+}
+
+// The tars of both images go with the scratch directory, after a run that passes and after one that fails.
+func TestCheckSnapshotImageLeavesNoScratch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		env  []string
+		code int
+	}{
+		{name: "a run that passes"},
+		{name: "a run that fails", env: []string{"CSI_NO_PACK=1"}, code: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := csiFixture(t)
+			tmp := shortTmp(t)
+			res := f.run(t, "check-snapshot-image.sh", nil, append(tc.env, "TMPDIR="+tmp)...)
+			require.Equal(t, tc.code, res.code, res.stderr)
+			assert.DirExists(t, filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid())), "the script worked under TMPDIR")
+			assert.Empty(t, leftovers(t, tmp))
+		})
+	}
 }
 
 // TestCheckSnapshotImageScriptEnvironment: nothing of the caller's environment or of .bin steers the script.
