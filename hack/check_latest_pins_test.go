@@ -487,6 +487,32 @@ func TestCheckLatestPinsSetupErrorWithoutATemporaryDirectory(t *testing.T) {
 	assert.Empty(t, f.callsTo(t, "git"))
 }
 
+// The script removes $SCRATCH when it exits. Until it has made its own directory, that must not be the one a
+// variable of the caller names.
+func TestCheckLatestPinsKeepsTheCallersScratchDirectory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, versions, timeout, want string }{
+		{"a bad timeout", "", "abc", "DRYDOCK_PIN_FETCH_TIMEOUT must be a whole number"},
+		{"a line lib.sh refuses", "not a pin\n", "60", "refusing to read it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+			if tc.versions != "" {
+				f.write(t, "install/versions.env", tc.versions)
+			}
+			kept := filepath.Join(t.TempDir(), "scratch", "work.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(kept), 0o700))
+			writeFile(t, kept, "the caller's work", 0o600)
+			res := f.run(t, "check-latest-pins.sh", nil,
+				"SCRATCH="+filepath.Dir(kept), "DRYDOCK_PIN_FETCH_TIMEOUT="+tc.timeout)
+			assert.Equal(t, 3, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.FileExists(t, kept)
+		})
+	}
+}
+
 // This test counts real time, so it is not parallel.
 func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
 	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
