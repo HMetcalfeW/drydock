@@ -339,8 +339,8 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 			return buildNeedsWorkspace(), nil, nil
 		}
 		if input.Workspace != nil {
-			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace, input.Effort); failed != nil {
-				if callCtx.Err() != nil {
+			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace, input.Effort); failed != nil || target == nil {
+				if callCtx.Err() != nil || failed == nil {
 					return nil, nil, errBackend
 				}
 				return failed, nil, nil
@@ -454,26 +454,30 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 		Parts:     []textPart{{Text: input.Message}},
 	}
 	var resolvedAgent agentRef
-	if input.SessionID == "" {
-		if !h.allowed(*input.Agent) {
+	if input.Agent != nil {
+		agent := *input.Agent
+		if !h.allowed(agent) {
 			return toolFailure(errAgentDenied, "permission_denied"), nil, nil
 		}
-		if input.Workspace == nil && h.buildAgents[input.Agent.Name] {
+		if input.Workspace == nil && h.buildAgents[agent.Name] {
 			return buildNeedsWorkspace(), nil, nil
 		}
 		scope := sessionScope("")
 		var target *workspaceTarget
 		if input.Workspace != nil {
 			var failed *mcp.CallToolResult
-			if target, failed = h.workspaceFor(*input.Agent, input.Workspace, input.Effort); failed != nil {
+			if target, failed = h.workspaceFor(agent, input.Workspace, input.Effort); failed != nil || target == nil {
+				if failed == nil {
+					return nil, nil, errBackend
+				}
 				return failed, nil, nil
 			}
 			scope = target.scope
 		}
-		if !validateAsyncMessageID(input.MessageID, now, h.publicOrigin, id, *input.Agent, scope, input.Message) {
+		if !validateAsyncMessageID(input.MessageID, now, h.publicOrigin, id, agent, scope, input.Message) {
 			return invalidArguments()
 		}
-		resolvedAgent = *input.Agent
+		resolvedAgent = agent
 		if target != nil {
 			name, failed, err := h.ensureRun(callCtx, id, target.template, input.MessageID, target.in)
 			if failed != nil || err != nil {
@@ -637,10 +641,10 @@ func mapA2ASendResult(result jsontext.Value, sessionID, messageID string) *mcp.C
 		Task    *a2aSendTask    `json:"task"`
 		Message *a2aSendMessage `json:"message"`
 	}
-	if jsonv2.Unmarshal(result, &payload) != nil || (payload.Task == nil) == (payload.Message == nil) {
+	if jsonv2.Unmarshal(result, &payload) != nil {
 		return outcomeUnknownFailure()
 	}
-	if payload.Task != nil {
+	if payload.Task != nil && payload.Message == nil {
 		task := payload.Task
 		if !resourceID.MatchString(task.ID) || !resourceID.MatchString(task.ContextID) ||
 			(sessionID != "" && task.ContextID != sessionID) ||
@@ -668,6 +672,9 @@ func mapA2ASendResult(result jsontext.Value, sessionID, messageID string) *mcp.C
 			res.IsError = true
 		}
 		return res
+	}
+	if payload.Message == nil || payload.Task != nil {
+		return outcomeUnknownFailure()
 	}
 	msg := payload.Message
 	if msg.Role != "ROLE_AGENT" || !optionalID(msg.ContextID) ||

@@ -773,6 +773,7 @@ func TestCheckVersionsEKSModule(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}

@@ -23,6 +23,8 @@ fits two goals is listed under the first, and its sections are linked under the 
   repository at a pinned commit through the gateway and read its findings and coverage. Then
   [check the findings with a second model](security-audit.md#check-the-findings-with-a-second-model): the
   opt-in `finding-check` agent, on `claude-opus-5-6` by default. It did not pass our trial, and the guide says why.
+  The opt-in `security-test` build agent [tests one finding by running it](security-audit.md#test-a-finding-by-running-it).
+  No real model has run it.
 - [`check-agents.md`](check-agents.md): install the opt-in `test-gaps`, `docs-check` and `threat-model`
   agents, send them a diff, a repository or a design and read the reply.
 - [`ticket-triage.md`](ticket-triage.md): work the GitHub issue inbox, and install the opt-in `triage`

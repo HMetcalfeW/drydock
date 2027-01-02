@@ -458,8 +458,9 @@ pass ([Local folders](local-folders.md)). A [build agent](build-agent.md) takes 
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents`. Every declared agent is callable
   ([Admit it](deployment.md#admit-it)). Of the shipped agents, `sample`, `security-audit`,
-  `security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check`, `finding-check`
-  and [`build`](build-agent.md), which is off until you turn it on, set it. `security-review`, `security-verify`, `review`,
+  `security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check`, `finding-check`,
+  [`build`](build-agent.md) and [`security-test`](security-audit.md#test-a-finding-by-running-it) set it. The
+  last two are off until you turn them on. `security-review`, `security-verify`, `review`,
   `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
   one only when you set `workspace: true` on it.** The chart gives the filter these names in
   `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other

@@ -480,8 +480,9 @@ for what you changed:
 cluster, with the synthetic region and IDs of `charts/testdata/overlay/bedrock-mock-endpoint.yaml` and credentials
 that it generates. It then sends requests and agent tasks through the gateway to the mock.
 `TestCombinedProfileThroughMock` covers `bedrock,openrouter`. Both run only in CI, because on a workstation the
-profile takes its credentials from AWS, so `make e2e` skips them there. To run them, open a pull request that changes more than documentation,
-or start the workflow on a branch you pushed: `gh workflow run ci.yml --ref <branch>`.
+profile takes its credentials from AWS, so `make e2e` skips them there. To run them, open a pull request that
+changes a file the cluster tests use, or start the workflow on a branch you pushed:
+`gh workflow run ci.yml --ref <branch>`.
 
 **To add a case**, control the mock from the request:
 

@@ -1415,6 +1415,11 @@ func (f *fixture) writeGatewayTemplates(t *testing.T) {
 	}
 }
 
+func (f *fixture) writeCustomGCL(t *testing.T) {
+	t.Helper()
+	copyFile(t, filepath.Join(repoRoot(t), ".custom-gcl.yml"), filepath.Join(f.root, ".custom-gcl.yml"), 0o600)
+}
+
 func TestCheckVersions(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -1515,6 +1520,7 @@ func TestCheckVersions(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			var env []string
 			if tc.locale != "" {
 				env = append(env, "LANG="+tc.locale)
@@ -1573,6 +1579,7 @@ func TestCheckVersionsDockerfiles(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			f.write(t, tc.path, tc.content)
 			res := f.run(t, "check-versions.sh", nil)
 			if tc.want == "" {
@@ -1654,6 +1661,7 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			return f
 		}
 		for _, tc := range tests {
@@ -1708,6 +1716,7 @@ func TestCheckVersionsPostgresImage(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			// The later assignment wins.
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
@@ -1810,6 +1819,7 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			if tc.eksDefault != "" {
 				f.setEKSKubernetesDefault(t, tc.eksDefault)
 			}
@@ -1873,6 +1883,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 		f.writeGatewayTemplates(t)
 		f.writeEKSModule(t)
+		f.writeCustomGCL(t)
 		for tool, v := range versions {
 			f.binStub(t, tool, strings.Replace(output[tool], "%s", v, 1))
 		}
@@ -1960,7 +1971,8 @@ func TestCheckVersionsMissingFiles(t *testing.T) {
 		"infra/aws/eks/variables.tf is missing",
 		inferenceGatewayPath + " is missing",
 		orchestrationGatewayPath + " is missing",
-		"8 version mismatch",
+		".custom-gcl.yml is missing",
+		"9 version mismatch",
 	} {
 		assert.Contains(t, res.stderr, s)
 	}
@@ -2262,6 +2274,7 @@ func TestCheckVersionsAgentgateway(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}
@@ -2310,6 +2323,7 @@ func TestCheckVersionsMetricsServer(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			if tc.key != "" {
 				path := filepath.Join(f.root, "install", "versions.env")
 				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
@@ -3879,7 +3893,7 @@ func TestMakeDryRunTargets(t *testing.T) {
 			"tofu -chdir=infra/kind apply -input=false -auto-approve",
 		}},
 		{"lint", []string{
-			"golangci-lint run",
+			"hack/golangci-lint.sh run",
 			"tofu fmt -check -recursive infra/kind",
 			"tofu -chdir=infra/kind init -input=false -backend=false -lockfile=readonly",
 			"tofu -chdir=infra/kind validate",

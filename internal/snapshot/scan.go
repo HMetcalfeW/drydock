@@ -309,7 +309,9 @@ func (g *git) scan(ctx context.Context, files []entry) (hits hitList, err error)
 	}
 	for i, f := range files {
 		if f.link {
-			files[i].target = links[f.oid].String()
+			if buf := links[f.oid]; buf != nil {
+				files[i].target = buf.String()
+			}
 		}
 	}
 	return hits, nil
