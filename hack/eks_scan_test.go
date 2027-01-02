@@ -115,11 +115,11 @@ func (f *fixture) eksStub(t *testing.T, rules ...eksRule) {
 		writeFile(t, filepath.Join(dir, "err"), r.err, 0o600)
 		writeFile(t, filepath.Join(dir, "rc"), strconv.Itoa(r.rc), 0o600)
 	}
-	writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\nREC='"+f.rec+"'\nKR='"+f.kr+"'\n"+
+	f.writeStub(t, filepath.Join(f.awsDir(), "aws"),
 		`[ "$1" != --version ] || { echo "aws-cli/2.15.30 Python/3.11.8 Darwin/23.3.0 exe/arm64 prompt/off"; exit 0; }
 . "$REC/rec.sh"
 record "$@"
-`+childEnvDump+eksScanStubBody, 0o700)
+`+childEnvDump+eksScanStubBody)
 }
 
 // eksTfvars writes the private eks.tfvars of docs/eks.md in the fixture user's home.
