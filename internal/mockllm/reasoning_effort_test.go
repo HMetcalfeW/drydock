@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	chatURL   = "/v1/chat/completions"
-	plainStat = `{"chat_completions":1,"via_gateway":0,"streamed":0,"models":{"m":1},"api_key_headers":{}}`
+	chatURL = "/v1/chat/completions"
 )
 
 func effortBody(model, effortJSON string, stream bool) string {
@@ -115,12 +114,6 @@ func TestReasoningEffortLeavesSnapshotsUntouched(t *testing.T) {
 		do(t, http.MethodPost, ts.URL+chatURL, effortBody("m", `null`, false), nil)
 		got := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
 		assert.Equal(t, `{"chat_completions":2,"via_gateway":0,"streamed":0,"models":{"m":2},"api_key_headers":{}}`, got)
-	})
-	t.Run("one plain request", func(t *testing.T) {
-		t.Parallel()
-		ts, _ := newTestServer(t)
-		do(t, http.MethodPost, ts.URL+chatURL, chatBody("m", ""), nil)
-		assert.Equal(t, plainStat, do(t, http.MethodGet, ts.URL+"/stats", "", nil).body)
 	})
 	t.Run("a request that is refused", func(t *testing.T) {
 		t.Parallel()

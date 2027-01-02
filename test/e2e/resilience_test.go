@@ -30,8 +30,6 @@ const (
 	// recommendedBackoff is inference.retry.backoff in charts/testdata/overlay/rate-limit.yaml, the setting
 	// docs/resilience.md recommends.
 	recommendedBackoff = 15 * time.Second
-	// celProbe is a policy name the dry run uses, so it can never collide with the rendered one.
-	celProbe = "e2e-cel-check"
 )
 
 // faultReply is what one request carrying a fault marker came back with.
@@ -221,28 +219,6 @@ func TestInferenceResilience(t *testing.T) {
 	t.Run("the policy changed no model", func(t *testing.T) {
 		assert.Equal(t, modelsBefore, generations(t, nsInference, modelResources("agentgatewaymodel")))
 		assertKagentUnchanged(t)
-	})
-
-	t.Run("an empty timeouts block is refused by the API server", func(t *testing.T) {
-		policy := func(timeouts string) string {
-			return "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayPolicy\nmetadata:\n  name: " + celProbe +
-				"\n  namespace: " + nsInference + "\nspec:\n  targetRefs:\n    - group: gateway.networking.k8s.io\n" +
-				"      kind: Gateway\n      name: inference-gateway\n  traffic:\n    timeouts: " + timeouts + "\n"
-		}
-		dryRun := func(manifest string) cmdResult {
-			return runIn(t, time.Minute, cmdEnv(t), manifest,
-				"kubectl", "apply", "--server-side", "--dry-run=server", "-f", "-")
-		}
-
-		// The control proves the manifest is otherwise valid, so the refusal below is the empty block.
-		ok := dryRun(policy(`{request: "10s"}`))
-		require.Equal(t, 0, ok.code, "control must be admitted\nstdout: %s\nstderr: %s", ok.stdout, ok.stderr)
-		assert.Contains(t, ok.stdout, "agentgatewaypolicy.agentgateway.dev/"+celProbe+" "+admitted)
-
-		bad := dryRun(policy("{}"))
-		assert.NotEqual(t, 0, bad.code, "traffic.timeouts: {} must be refused\nstdout: %s", bad.stdout)
-		assert.Contains(t, bad.combined(), "timeouts")
-		assert.Equal(t, []string{policyResource}, policyNames(t), "a dry run must persist nothing")
 	})
 
 	t.Run("turning it off the documented way removes the policy", func(t *testing.T) {

@@ -648,15 +648,15 @@ For each listed level the release holds an AgentTemplate `<agent>.<level>`, the 
 `ModelConfig` `<model>.<level>`, and for `max` the gateway model `<model>.max`. There is no further `Agent`
 object. An MCP client chooses one for a repository run
 ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). `max` needs an OpenRouter model
-here too, and `<agent>.<level>` must be at most 63 characters. `security-audit` and `general-deep` list
-`high` and `max`.
+here too, and `<agent>.<level>` must be at most 63 characters. `security-audit`, `security-audit-flash` and
+`general-deep` list `high` and `max`.
 
 The shipped persona files state these levels, so each file says how its agent thinks:
 
 | Persona | Level |
 |---|---|
 | `security-audit-max` | `max` |
-| `security-audit`, `general-deep`, `general-fast`, `docs-check` | `xhigh` |
+| `security-audit`, `security-audit-flash`, `general-deep`, `general-fast`, `docs-check` | `xhigh` |
 | `review`, `security-review`, `security-verify`, `threat-model`, `finding-check` | `high` |
 | `triage`, `test-gaps` | none: they run at the provider's default |
 

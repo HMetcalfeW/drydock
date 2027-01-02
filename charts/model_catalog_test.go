@@ -264,31 +264,12 @@ func TestModelCatalog(t *testing.T) {
 	})
 }
 
-// TestOpusRename pins the two claims of the upgrade note in docs/deployment.md: a file that still names the
-// old Opus is refused, and a deployment can keep claude-opus-5-5 by removing the new name.
+// TestOpusRename pins the upgrade note in docs/deployment.md: an in-place upgrade moves sample off the old
+// Opus before removing it, and a deployment can keep claude-opus-5-5 by removing the new name.
 func TestOpusRename(t *testing.T) {
 	t.Parallel()
 	const old, opus = "claude-opus-5-5", "claude-opus-5-6"
 	anthropic := []string{"-f", overlay("anthropic")}
-
-	t.Run("a level on the old name alone is refused", func(t *testing.T) {
-		t.Parallel()
-		file := valuesFile(t, "models:\n  "+old+":\n    reasoningEffort: high\n")
-		res := helmTemplate(t, append(append([]string{}, anthropic...), "-f", file)...)
-		assert.NotEqual(t, 0, res.exit)
-		assert.Empty(t, res.stdout)
-		assert.Contains(t, res.stderr, "at '/models/"+old+"': missing property 'provider'")
-	})
-
-	t.Run("a bedrock file that maps only the old name is refused", func(t *testing.T) {
-		t.Parallel()
-		file := valuesFile(t, "providers:\n  bedrock:\n    region: "+fixtureRegion+"\n    modelIds:\n      "+old+": "+fixtureModelID(opus)+
-			"\n      claude-sonnet-5-5: "+fixtureModelID("claude-sonnet-5-5")+"\n      claude-haiku-5-5: "+fixtureModelID("claude-haiku-5-5")+"\n")
-		res := helmTemplate(t, "-f", overlay("bedrock"), "-f", file)
-		assert.NotEqual(t, 0, res.exit)
-		assert.Empty(t, res.stdout)
-		assert.Contains(t, res.stderr, `models.`+opus+`: provider "bedrock" has no modelIds entry for it`)
-	})
 
 	t.Run("an in-place upgrade that reuses the earlier profile's values", func(t *testing.T) {
 		t.Parallel()

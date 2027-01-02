@@ -254,7 +254,6 @@ func TestListRuns(t *testing.T) {
 		require.True(t, ok)
 		assert.JSONEq(t, want, text.Text)
 		assert.NotContains(t, mustJSON(t, got.res), planted, "no reply, title or session name")
-		t.Logf("example answer: %s", text.Text)
 
 		lists, gets, tools := e.upstream()
 		assert.Equal(t, 1, e.events.count("list")-listsBefore)

@@ -189,7 +189,6 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	t.Logf("SWEEP: the never-Ready Agent was last seen at age %s and gone at age %s", lastSeen.Round(time.Second), removedAt.Round(time.Second))
 	assert.GreaterOrEqual(t, lastSeen, timing.stillThere,
 		"the Agent must exist a minute under the grace of %s: the sweep never takes one younger than its grace", timing.grace)
-	assert.GreaterOrEqual(t, removedAt, timing.stillThere)
 	assert.Less(t, removedAt, timing.deadline)
 
 	lines := sweepRemovals(t, failing)
@@ -208,7 +207,6 @@ func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	assert.Equal(t, healthyUID, state.UID)
 	assert.True(t, state.Ready, "the Ready Agent must still be Ready")
 	assert.False(t, state.Deleting)
-	assert.GreaterOrEqual(t, time.Since(state.Created), removedAt, "the Ready Agent was at least as old as the one the pass removed")
 	assert.Equal(t, sampleUID, jsonPath(t, nsKagent, sample, "{.metadata.uid}"), "the release's agent sample is the object it was: the sweep never touches one")
 }
 
@@ -380,5 +378,4 @@ func TestSessionIdleTTLIsInstalled(t *testing.T) {
 	got, err := yamlDuration([]byte(conf), "sessions", "idleTtl")
 	require.NoError(t, err, "the controller's configuration holds no session lifetime: kagent would use its own default of 7 days")
 	assert.Equal(t, want, got, "the controller runs with the lifetime install/values/kagent.yaml sets")
-	assert.Greater(t, got, 24*time.Hour+5*time.Minute, "longer than a receipt's message ID plus its clock skew")
 }

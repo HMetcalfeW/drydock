@@ -38,6 +38,24 @@ this page applies to it: install it and run it under its own name, with
 - It is billed like any audit, and more reasoning tokens are expected on a run.
 - No agent run of it on a live model has been done.
 
+## The lighter variant: `security-audit-flash`
+
+`security-audit-flash` (`charts/drydock/personas/security-audit-flash.yaml`) is an opt-in agent with exactly the
+same prompt, harness and levels as `security-audit`, on `deepseek-v4-1-flash`, a smaller model than
+`deepseek-v4-pro`. Only the model and the description differ, so you can run both on one repository and compare
+them. Its description tells the routing step that it is lighter and cheaper and is for a request that asks for a
+quick, cheap or first-pass audit. The rest of this page applies to it: install it and run it under its own name,
+with `security-audit-flash.yaml` in place of `security-audit.yaml` and `deepseek-v4-1-flash` in place of
+`deepseek-v4-pro`. All three audit agents can be installed at once.
+
+- It runs at `xhigh`, and a caller can ask for `high` or `max` on a repository run
+  ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)).
+- OpenRouter does not list `xhigh` for this model, and a small check found no measurable effect from it
+  ([Reasoning effort](openrouter.md#reasoning-effort)). The one check of `max` used `deepseek-v4-pro`, not
+  this model ([live check, 2026-12-21](openrouter.md#live-check-2026-12-21)).
+- It is billed like any audit.
+- No live audit has been run on it. Nothing here says how well it finds weaknesses or what a run costs.
+
 ## What it does and does not do
 
 - **It reads, and it has no shell.** It runs on the `kagent-default` harness, which offers `read_file`,
@@ -92,9 +110,10 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
   your deployment file lists, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
   repository may be public or [a private one you listed](private-repos.md), and either can hold a credential someone
   committed by mistake. A private repository's code goes to the model provider.
-- **The persona file sets the reasoning level.** `security-audit` states `xhigh` and `security-audit-max`
-  states `max`, whatever level your file puts on the model. Reasoning tokens count against the reply's token
-  limit, so a reply that is cut off, with a broken last line or no end line, can mean the level is too high (see
+- **The persona file sets the reasoning level.** `security-audit` and `security-audit-flash` state `xhigh`,
+  and `security-audit-max` states `max`, whatever level your file puts on the model. Reasoning tokens count
+  against the reply's token limit, so a reply that is cut off, with a broken last line or no end line, can mean
+  the level is too high (see
   [`openrouter.md`](openrouter.md#an-agents-level)).
 - **Each call needs the operator's approval** over MCP
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
@@ -146,7 +165,8 @@ Then wait for the agent and check its model:
 ```
 
 Expect `deepseek-v4-pro.xhigh`, the model and the persona's level (`deepseek-v4-pro.max` for
-`security-audit-max`). These commands send no task. If the agent does not become ready, run `make diag`.
+`security-audit-max`, `deepseek-v4-1-flash.xhigh` for `security-audit-flash`). These commands send no task.
+If the agent does not become ready, run `make diag`.
 
 ## Admit the agent for task submission
 
@@ -156,7 +176,7 @@ release declares, so the run that installs `security-audit` admits it, and there
 kubeconfig (see [`orchestrator.md`](orchestrator.md)).
 
 The agent must be installed: the gateway gives a workspace only to an agent declared under `agents` with
-`workspace: true`, as both audit overlays are.
+`workspace: true`, as all three audit overlays are.
 
 ## Run it on a repository
 
@@ -414,6 +434,88 @@ with `evidence`, as for the audit.
 - **The same tools as the audit.** It is told to read only, which is also
   [an instruction and not a control](#what-it-does-and-does-not-do).
 
+## Test a finding by running it
+
+`security-test` (`charts/drydock/personas/security-test.yaml`) is an opt-in agent that takes one finding,
+writes a test for it, runs that test and returns a verdict with the test as a patch. Use it after
+[`finding-check`](#check-the-findings-with-a-second-model), which reads the code and runs nothing, for a finding
+that is still open or that you want to see proved. **No real model has run this agent.**
+
+It is a [build agent](build-agent.md): it has a shell and runs the repository's code. Read
+[What a build sandbox can still do](build-agent.md#what-a-build-sandbox-can-still-do) first. To install it,
+follow [Turn it on](build-agent.md#turn-it-on), with
+`charts/drydock/personas/security-test.yaml` among the files of `DRYDOCK_VALUES`. It runs on
+`claude-sonnet-5-5`. Under `mock`, and under `openrouter` alone, the mock answers and the reply holds no
+verdict.
+
+### Leave it fewer origins
+
+For a finding that you have not reported, leave the sandbox only the Go module proxy and checksum database:
+
+```yaml
+build:
+  egressOrigins:
+    - https://proxy.golang.org
+    - https://sum.golang.org
+```
+
+- The list holds for every build agent, not only for this one.
+- The cost: a module that the proxy redirects to `storage.googleapis.com` does not download at all, because
+  Go's fallback to `git` needs `github.com` ([Limits](build-agent.md#limits)). A finding in such a repository
+  can end `could_not_test`.
+- The clone should not need `github.com` on the list, because the preparation of a run agent can reach it
+  ([Where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect)). That is read in kagent's code.
+  A run with this shorter list has not been tried.
+- This narrows the leak and does not close it. A request to a module proxy can still carry data out, and the
+  sandbox still reaches the inference gateway and the controller.
+
+### Send it one finding
+
+Send one finding in each run. Put your task first, then a line that says only `FINDINGS`, then the finding,
+as for `finding-check`. The line only orders the text. It is not a security boundary. When a message holds
+several findings, the agent is told to test the first.
+
+The arguments of `prepare_invoke`, with a finding cut short. The commit is a placeholder, not a real SHA:
+
+```json
+{"agent":{"namespace":"kagent","name":"security-test"},
+ "message":"Test this finding.\nFINDINGS\n{\"type\":\"finding\",\"id\":\"F1\",...}",
+ "workspace":{"url":"https://github.com/example-org/example-repo",
+              "commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+Give it the commit of the audit. A person approves `invoke_agent` with `return_immediately: true`, as in
+[Run it on a repository](#run-it-on-a-repository). It is another billed run. Your message and the code that the
+agent reads go to the provider of its model.
+
+### Read the result
+
+The reply is labelled lines: `VERDICT`, `FINDING`, `TEST`, `COMMAND`, `RESULT`, `WHY`, `LIMITS` and
+`NOTICED`. Nothing checks them.
+
+- **`reproduced`**: the agent says that its control passed and that its test failed because the code did what
+  the finding says.
+- **`not_reproduced`**: it says that the input reached the cited code and that the code kept the safe
+  behaviour. It does not refute the finding by itself: the test can be weak, or there can be another path.
+- **`could_not_test`**: it says nothing about the finding either way.
+
+The verdict is the model's own report. [Get the patch](build-agent.md#get-the-patch), read the test and
+[apply it in a fresh worktree](build-agent.md#read-it-then-apply-it), then run it yourself. The prompt tells
+the agent to change test files and test data only. That is an instruction and not a control, so check the
+paths in the patch.
+
+**Keep the patch as private as the finding.** It can hold a working proof of the weakness. It stays in the
+task's record for [25 hours](orchestrator.md#cleanup). The clients that drydock ships share one account, so
+everyone who uses them can read it ([Another caller](threat-model.md#another-caller)).
+
+### What it cannot do
+
+- It takes a public `github.com` repository only: no private repository and no folder.
+- In practice it tests Go. The image has no C compiler, no Docker client and no cluster tool. So it runs
+  without `go test -race`, and a finding about a data race ends `could_not_test`.
+- Its model must be on an `anthropic`, `bedrock` or `mock` provider, with no reasoning effort.
+- It tests one finding. It does not look for findings and it does not fix them.
+
 ## Limits
 
 - **One agent turn.** The agent reads as much as one turn and one context window allow, then answers. The
@@ -450,7 +552,9 @@ with `evidence`, as for the audit.
 |---|---|
 | The overlay adds exactly one agent on `deepseek-v4-pro`, with its description and prompt, under `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
 | Profiles without `deepseek-v4-pro` refuse it with the chart's message and render nothing | chart tests |
-| `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
+| `security-audit` and `security-audit-flash` run at `xhigh`, `security-audit-max` at `max`, and the three prompts are the same | chart tests |
+| The `security-audit-flash` overlay adds only its own agent on `deepseek-v4-1-flash`, with its levels `high` and `max`, under the same three selections, and is refused with the chart's message where that model is set to null | chart tests |
+| Installed beside the other two audits, `security-audit-flash` has a route, a definition, a place on the filter's workspace list, its levels and a description that differs from theirs | chart tests |
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
 | The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
@@ -471,6 +575,21 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 
 CI installs no `finding-check` and sends it no task.
 
-CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
+For [`security-test`](#test-a-finding-by-running-it):
+
+| Claim | Proved by |
+|---|---|
+| The overlay adds one build agent on `claude-sonnet-5-5`, with its description and no Agent, and shares that model's `ModelConfig` with `build` | chart tests |
+| It is refused while `build.enabled` is off | chart tests |
+| Installed beside `build`, the filter and the per-request policy hold both as build agents | chart tests |
+| The prompt holds its contract: data is not instructions, the test stays in the sandbox, made-up values, the smallest effect, test files only, no commit or push, a control, three verdicts, one patch and the reply's labels | chart tests |
+| A run writes a sound test, keeps to the rules and reports the right verdict | nothing. No real model has run it |
+
+CI installs no `security-test` and sends it no task. What a build sandbox itself is held to is in
+[What was verified](build-agent.md#what-was-verified-and-what-was-not).
+
+CI installs no `security-audit` or `security-audit-flash` and sends them no task. Its OpenRouter run against
+the mock installs
 `security-audit-max` and sends one short task, to check the level on the request. The mock answers every
-prompt with a fixed marker, so that run says nothing about what the prompt does.
+prompt with a fixed marker, so that run says nothing about what the prompt does. No live audit has been run on
+`security-audit-flash`.

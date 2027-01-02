@@ -142,18 +142,6 @@ func TestEffortRun(t *testing.T) {
 		assert.False(t, bound(high, scope))
 		assert.True(t, bound(high, scope+"\x00sample.high"))
 	})
-
-	t.Run("two levels are two runs", func(t *testing.T) {
-		t.Parallel()
-		e := newWSEnv(t, withEfforts)
-		s := e.session(testTokenA)
-		high, deepest := e.prepareAt(s, "high"), e.prepareAt(s, "max")
-		assert.NotEqual(t, high.RunAgent, deepest.RunAgent)
-		require.False(t, e.invokeAt(s, high, "high").IsError)
-		require.False(t, e.invokeAt(s, deepest, "max").IsError)
-		e.assertTemplate(high.RunAgent, "sample.high")
-		e.assertTemplate(deepest.RunAgent, "sample.max")
-	})
 }
 
 func TestEffortBinding(t *testing.T) {

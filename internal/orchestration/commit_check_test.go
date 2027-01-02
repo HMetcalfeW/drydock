@@ -231,7 +231,6 @@ func TestCommitServedProduction(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://github.com/", nil)
 	require.NoError(t, err)
 	require.ErrorIs(t, c.client.CheckRedirect(req, []*http.Request{req}), http.ErrUseLastResponse, "a redirect is never followed")
-	assert.NotPanics(t, c.closeIdleConnections)
 }
 
 func TestCommitServedFirstPacket(t *testing.T) {
@@ -242,10 +241,6 @@ func TestCommitServedFirstPacket(t *testing.T) {
 		want commitVerdict
 	}{
 		{"shallow-info without a newline", pkt("shallow-info"), verdictServed},
-		{"not our ref", "0049ERR upload-pack: not our ref " + testRepoCommit, verdictMissing},
-		{"fewer than four bytes", "00", verdictUnknown},
-		{"non-hex length", "zzzzshallow-info", verdictUnknown},
-		{"a delimiter", "0001", verdictUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

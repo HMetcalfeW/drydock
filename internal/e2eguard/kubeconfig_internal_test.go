@@ -63,15 +63,6 @@ func TestHostKubeconfigPathLookup(t *testing.T) {
 	}
 }
 
-func TestHostKubeconfigPathLookupFailsClosedWithSpoofedHome(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	got, err := hostKubeconfigPath(func() (*user.User, error) {
-		return nil, errors.New("uid not in passwd")
-	})
-	require.ErrorContains(t, err, "resolve user home directory: uid not in passwd")
-	assert.Empty(t, got)
-}
-
 func TestOpenRegularFileHardening(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

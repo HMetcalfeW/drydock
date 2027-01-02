@@ -18,14 +18,17 @@ Preconditions:
 - The repository is a `github.com` repository at a full 40-character commit SHA, public or
   [listed as private](../../../docs/private-repos.md). Its code goes to the model provider
   ([Before you send anything](../../../docs/security-audit.md#before-you-send-anything)).
-- The stack is up (`make up` creates it), and the person's deployment file declares `deepseek-v4-pro` through
-  OpenRouter.
+- The stack is up (`make up` creates it), and the person's deployment file declares the model of the persona you
+  pick (below) through OpenRouter: `deepseek-v4-1-flash` for `security-audit-flash`, and `deepseek-v4-pro` for
+  the other two.
 - The person has stored the OpenRouter key and set a credit limit on it. A person answers the keychain
   prompt (Allow, never Always Allow). Every run is billed.
 
 Pick the persona:
 
 - `security-audit`: the default.
+- `security-audit-flash`: only when the person asks for a quick, cheap or first-pass audit. It uses a smaller
+  model ([the lighter variant](../../../docs/security-audit.md#the-lighter-variant-security-audit-flash)).
 - `security-audit-max`: only when the person asks for the deepest audit. Slower and costlier
   ([its limits](../../../docs/security-audit.md#the-deepest-variant-security-audit-max)).
 
@@ -73,6 +76,18 @@ It does not replace your check. It needs a live model of its own: under `openrou
 unless the agent is rebound. It is another billed run, so the approval check in section 1, step 3, applies
 again. Pass `finding-check` as `agent`. It sends the findings and the files it reads to its model's provider. A
 `not_proven` from it does not refute. Read a `refuted` finding before you drop it.
+
+Optional: `security-test` writes a test for one finding and runs it ([Test a finding by running
+it](../../../docs/security-audit.md#test-a-finding-by-running-it)). Use it after `finding-check`, for a finding
+that is still open or that the person wants proved. It is a build agent that runs the repository's code, so the
+person turns it on. The finding and the files it reads go to its model's provider, and its sandbox can reach
+`github.com` by default: for an unreported finding, have the person set the [shorter origin
+list](../../../docs/security-audit.md#leave-it-fewer-origins) first. It is another billed run, so the approval
+check in section 1, step 3, applies again. It takes a public repository only. It needs a selection that names
+`anthropic` or `bedrock`: under `openrouter` alone the mock answers, and it cannot be rebound to an OpenRouter
+model. Pass `security-test` as `agent`. Its verdict is its own report: read the test before you run it.
+`not_reproduced` does not refute by itself. The patch can hold a working proof, so keep it as confidential as
+the finding.
 
 ## 3. Before any upstream report
 

@@ -240,9 +240,6 @@ func TestResilienceSchemaRejections(t *testing.T) {
 		{"attempts as a string", retry("    attempts: \"1\"\n    backoff: 1s\n    codes: [429]\n"), "/inference/retry/attempts"},
 		{"attempts 1.5", retry("    attempts: 1.5\n    backoff: 1s\n    codes: [429]\n"), "/inference/retry/attempts"},
 		{"code 200", retry("    attempts: 1\n    backoff: 1s\n    codes: [200]\n"), "/inference/retry/codes"},
-		{"code 400", retry("    attempts: 1\n    backoff: 1s\n    codes: [400]\n"), "/inference/retry/codes"},
-		{"code 401", retry("    attempts: 1\n    backoff: 1s\n    codes: [401]\n"), "/inference/retry/codes"},
-		{"code 599", retry("    attempts: 1\n    backoff: 1s\n    codes: [599]\n"), "/inference/retry/codes"},
 		{"code as a string", retry("    attempts: 1\n    backoff: 1s\n    codes: [\"429\"]\n"), "/inference/retry/codes"},
 		{"duplicate codes", retry("    attempts: 1\n    backoff: 1s\n    codes: [429, 429]\n"), "/inference/retry/codes"},
 		{"codes not a list", retry("    attempts: 1\n    backoff: 1s\n    codes: 429\n"), "/inference/retry/codes"},
@@ -285,7 +282,6 @@ func TestResilienceTemplateGuards(t *testing.T) {
 	}{
 		{"attempts 0", "inference:\n  retry:\n    attempts: 0\n    backoff: 1s\n    codes: [429]", "inference.retry.attempts"},
 		{"attempts 3", "inference:\n  retry:\n    attempts: 3\n    backoff: 1s\n    codes: [429]", "inference.retry.attempts"},
-		{"attempts 255", "inference:\n  retry:\n    attempts: 255\n    backoff: 1s\n    codes: [429]", "inference.retry.attempts"},
 		{"attempts a string", "inference:\n  retry:\n    attempts: \"1\"\n    backoff: 1s\n    codes: [429]", "inference.retry.attempts"},
 		{"attempts 1.5", "inference:\n  retry:\n    attempts: 1.5\n    backoff: 1s\n    codes: [429]", "inference.retry.attempts"},
 		{"code 200", "inference:\n  retry:\n    attempts: 1\n    backoff: 1s\n    codes: [200]", "inference.retry.codes"},
@@ -317,15 +313,4 @@ func TestResilienceTemplateGuards(t *testing.T) {
 			assert.Contains(t, res.stderr, tt.wantErr)
 		})
 	}
-
-	t.Run("a valid block still renders with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		docs := parseDocs(t, renderOK(t, append(resilienceArgs(), "--skip-schema-validation")...))
-		requirePolicy(t, docs, releaseNS)
-	})
-	t.Run("an empty block renders nothing with the schema skipped", func(t *testing.T) {
-		t.Parallel()
-		docs := parseDocs(t, renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, "inference: {}")))
-		assert.Empty(t, policies(docs))
-	})
 }

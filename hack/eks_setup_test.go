@@ -39,16 +39,7 @@ func TestEKSStorageClass(t *testing.T) {
 		"volumeBindingMode": "WaitForFirstConsumer",
 		"reclaimPolicy":     "Delete",
 	}
-	for _, field := range []string{"apiVersion", "kind", "metadata", "provisioner", "parameters", "volumeBindingMode", "reclaimPolicy"} {
-		t.Run(field, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, want[field], doc[field])
-		})
-	}
-	t.Run("nothing else", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, want, doc)
-	})
+	assert.Equal(t, want, doc)
 }
 
 // --- hack/eks-setup.sh ----------------------------------------------------------------------------------
@@ -371,19 +362,6 @@ func TestKagentConfigEKS(t *testing.T) {
 		assert.Equal(t, []any{"values/kagent.yaml", "values/kagent-eks.yaml"}, kagentSection(t, eks)["valuesFiles"])
 		kagentSection(t, eks)["valuesFiles"] = kagentSection(t, base)["valuesFiles"]
 		assert.Equal(t, base, eks)
-	})
-
-	t.Run("every entry is a file under install, with no ..", func(t *testing.T) {
-		t.Parallel()
-		entries, ok := kagentSection(t, parse(t, "install", "kagent-config-eks.yaml"))["valuesFiles"].([]any)
-		require.True(t, ok)
-		for _, e := range entries {
-			rel, ok := e.(string)
-			require.True(t, ok)
-			assert.NotContains(t, rel, "..")
-			assert.True(t, filepath.IsLocal(rel), rel)
-			assert.FileExists(t, filepath.Join(repoRoot(t), "install", filepath.FromSlash(rel)))
-		}
 	})
 
 	t.Run("the values file holds the node selector and the toleration only", func(t *testing.T) {

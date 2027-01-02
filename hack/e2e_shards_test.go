@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,13 +86,19 @@ func listedTests(t *testing.T) []string {
 	return out
 }
 
-// scriptShards returns the shard names that `orchestration-kind.sh test` accepts.
+// scriptShards returns the shard names that orchestration-kind.sh accepts, for up and test alike. Only a list
+// of every shard names main beside another, so a second such case arm, whatever it runs, fails here.
 func scriptShards(t *testing.T) []string {
 	t.Helper()
-	m := regexp.MustCompile(`(?m)^      ([a-z]+(?: \| [a-z]+)*)\) test_fixture "\$2" ;;$`).
-		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1)
-	require.Len(t, m, 1, "%s must allow-list its shards once", kindFixtureScript)
-	return strings.Split(m[0][1], " | ")
+	var lists [][]string
+	for _, m := range regexp.MustCompile(`(?m)^\s*([a-z]+(?: \| [a-z]+)+)\)`).
+		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1) {
+		if names := strings.Split(m[1], " | "); slices.Contains(names, "main") {
+			lists = append(lists, names)
+		}
+	}
+	require.Len(t, lists, 1, "%s must allow-list its shards once", kindFixtureScript)
+	return lists[0]
 }
 
 // shardPattern is the -run and -skip pattern that matches names exactly.
@@ -201,6 +208,7 @@ func TestShardNames(t *testing.T) {
 	}
 	assert.ElementsMatch(t, listShards, lists, "every shard but main has a list, and every list a shard")
 	assert.Contains(t, script, "test "+strings.Join(names, "|")+`"`, "the usage message names the shards")
+	assert.Equal(t, 1, strings.Count(script, "usage: orchestration-kind.sh"), "the script holds one usage message")
 }
 
 // TestShardTests fails in job check when a listed test is renamed or removed: go test -run passes when nothing
@@ -233,6 +241,14 @@ func TestShardTests(t *testing.T) {
 				"test/e2e has no test %s: rename it in hack/%s too", declared, kindFixtureScript)
 		})
 	}
+
+	// up installs metrics-server in shard main alone, which runs every test that no list names.
+	t.Run("TestMetricsServer stays in shard main", func(t *testing.T) {
+		t.Parallel()
+		const metrics = "TestMetricsServer"
+		require.NotNil(t, e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), metrics), "test/e2e has no test %s", metrics)
+		assert.NotContains(t, append(listedTests(t), uninstall), metrics)
+	})
 
 	const header = "//go:build e2e\n\npackage e2e\n\nimport \"testing\"\n\n"
 	for _, tc := range []struct {

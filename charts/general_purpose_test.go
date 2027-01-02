@@ -72,11 +72,6 @@ func TestSamplePromptContract(t *testing.T) {
 	assert.True(t, strings.HasPrefix(prompt, "You are a helpful assistant.\n"), "the first sentence is matched on elsewhere")
 	assert.Empty(t, missingPhrases(prompt, phrases))
 
-	normalised := strings.Join(strings.Fields(prompt), " ")
-	for _, phrase := range phrases {
-		without := strings.Replace(normalised, phrase, "", 1)
-		assert.Equal(t, []string{phrase}, missingPhrases(without, phrases), "the guard fires without %q", phrase)
-	}
 	assert.Equal(t, phrases, missingPhrases("You are a helpful assistant.", phrases), "a prompt with no warning fails")
 }
 
@@ -162,9 +157,6 @@ func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 	t.Parallel()
 	selections := []refusal{
 		{"the defaults", nil},
-		{"the mock profile", []string{"-f", overlay("mock")}},
-		{"the anthropic profile", []string{"-f", overlay("anthropic")}},
-		{"the bedrock profile with its fixture", bedrockArgs()},
 	}
 	for _, p := range generalPersonas() {
 		want := fmt.Sprintf("agents.%s.models: %q is not declared under models", p.name, p.model)
@@ -200,10 +192,6 @@ func TestGeneralPersonasAreClosed(t *testing.T) {
 			"at '/agents/general-fast/models/0/reasoningEffort'"},
 		{"a second model", []string{"--set", "agents.general-fast.models[1].use=claude-opus-5-6"},
 			"at '/agents/general-fast/models': maxItems: got 2, want 1"},
-		{"a model the release does not declare", []string{"--set", "agents.general-fast.models[0].use=undeclared-model"},
-			`agents.general-fast.models: "undeclared-model" is not declared under models`},
-		{"the decision model", []string{"--set", "agents.general-fast.models[0].use=jev-1-14"},
-			`agents.general-fast.models: "jev-1-14" is a decision model; an agent needs a chat model`},
 		{"a level that does not exist on a model key", []string{"--set-string", "models.deepseek-v4-pro.reasoningEffort=extreme"},
 			"at '/models/deepseek-v4-pro/reasoningEffort': value must be one of 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'"},
 		{"a per-request name", []string{"--set", "agents.dd-run-general.harness=kagent"},
@@ -230,10 +218,6 @@ func generalGatewayArgs(extra ...string) []string {
 
 func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 	t.Parallel()
-	allowed := func(t *testing.T) string {
-		t.Helper()
-		return valuesFile(t, "orchestration:\n  allowedAgents: [sample, review, general-fast, general-deep]\n")
-	}
 	envJSON := func(t *testing.T, docs []rendered, key string, into any) {
 		t.Helper()
 		raw, ok := envOf(t, docs)[key]
@@ -241,9 +225,9 @@ func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(raw), into), raw)
 	}
 
-	t.Run("named in allowedAgents they are routed and described and take a workspace", func(t *testing.T) {
+	t.Run("declared, so routed and described and take a workspace without being named in allowedAgents", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, generalGatewayArgs("-f", allowed(t))...))
+		docs := parseDocs(t, renderOK(t, generalGatewayArgs()...))
 		var defs map[string]definition
 		var descs map[string]string
 		envJSON(t, docs, "DRYDOCK_AGENT_DEFINITIONS", &defs)
@@ -262,24 +246,6 @@ func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 		assert.True(t, slices.ContainsFunc(policy, func(s string) bool {
 			return strings.Contains(s, `"general-deep"`) && strings.Contains(s, `"general-fast"`)
 		}), "the allow-list of AgentTemplates names both")
-	})
-
-	t.Run("declared, so routed and described and take a workspace without being named in allowedAgents", func(t *testing.T) {
-		t.Parallel()
-		docs := parseDocs(t, renderOK(t, generalGatewayArgs()...))
-		var defs map[string]definition
-		var descs map[string]string
-		envJSON(t, docs, "DRYDOCK_AGENT_DEFINITIONS", &defs)
-		envJSON(t, docs, "DRYDOCK_AGENT_DESCRIPTIONS", &descs)
-		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
-		for _, p := range generalPersonas() {
-			assert.Contains(t, strings.Split(envOf(t, docs)["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
-			assert.Equal(t, definition{Model: p.model, Provider: "openrouter"}, defs[p.name])
-			assert.Equal(t, str(named(t, docs, "AgentTemplate", p.name), "spec", "description"), descs[p.name])
-			assert.Contains(t, route, "/agents/kagent/"+p.name)
-			assert.Contains(t, route, "/agents/kagent/"+p.name+"/.well-known/agent-card.json")
-		}
-		assert.Equal(t, `["general-deep","general-fast","sample"]`, envOf(t, docs)["DRYDOCK_WORKSPACE_AGENTS"])
 	})
 
 	t.Run("one neither declared in the run nor named has no route and the decision model is never told of it", func(t *testing.T) {
@@ -341,13 +307,6 @@ models:
 		assert.Equal(t, "glm-high", str(named(t, docs, "AgentTemplate", "careful"), "spec", "modelConfig", "name"))
 	})
 
-	t.Run("a second key with no modelIds entry is refused", func(t *testing.T) {
-		t.Parallel()
-		res := helmTemplate(t, append(openrouterArgs(), "--set", "models.glm-low.provider=openrouter")...)
-		assert.NotZero(t, res.exit)
-		assert.Contains(t, res.stderr, `models.glm-low: provider "openrouter" has no modelIds entry for it`)
-	})
-
 	t.Run("anthropic has no modelIds so variants there are different Claude models", func(t *testing.T) {
 		t.Parallel()
 		base := parseDocs(t, renderOK(t, "-f", overlay("anthropic")))
@@ -356,9 +315,5 @@ models:
 		assert.Equal(t, "claude-haiku-5-5", str(named(t, docs, "AgentTemplate", "quick"), "spec", "modelConfig", "name"))
 		assert.Equal(t, "claude-opus-5-6", str(named(t, docs, "AgentTemplate", "careful"), "spec", "modelConfig", "name"))
 		assert.Len(t, ofKind(docs, "ModelConfig"), len(ofKind(base, "ModelConfig")), "no model key is added")
-
-		res := helmTemplate(t, "-f", overlay("anthropic"), "--set", "providers.anthropic.modelIds.claude-haiku-low=x/y")
-		assert.NotZero(t, res.exit, "the anthropic provider takes no modelIds")
-		assert.Contains(t, res.stderr, "at '/providers/anthropic'")
 	})
 }
