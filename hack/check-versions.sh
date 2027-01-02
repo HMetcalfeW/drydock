@@ -53,15 +53,29 @@ check_dockerfiles() {
     ! -name '*.dockerignore' -print | LC_ALL=C sort)
 }
 
+# Reads the file REL into CONTENT. Reports a mismatch and returns 1 when it holds a byte other than printable
+# ASCII, tab, LF and CR, so that no line is read as another one: bash 5's read drops a NUL. LC_ALL=C makes
+# the range space to ~ the printable ASCII.
+read_ascii() {
+  local rel="$1" LC_ALL=C
+  CONTENT=""
+  # read returns 0 only at a NUL, so 1 is a whole file without one.
+  if IFS= read -r -d '' CONTENT <"$ROOT/$rel" || [[ "$CONTENT" == *[!$'\t\n\r '-~]* ]]; then
+    fail "$rel holds a byte other than printable ASCII, tab, LF and CR"
+    return 1
+  fi
+}
+
 check_opentofu() {
   local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1"
   [ -f "$file" ] || {
     fail "$rel is missing"
     return 0
   }
-  grep -Fq "~> $OPENTOFU_VERSION" "$file" ||
+  read_ascii "$rel" || return 0
+  [[ "$CONTENT" == *"~> $OPENTOFU_VERSION"* ]] ||
     fail "$rel lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
-  grep -Fq "\"$provider_ver\"" "$file" ||
+  [[ "$CONTENT" == *"\"$provider_ver\""* ]] ||
     fail "$rel lacks $label provider version $provider_ver"
 }
 
@@ -99,8 +113,8 @@ check_postgres_image() {
 # KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
 # Kubernetes version the kind node image runs: the tag vX.Y.Z of KIND_NODE_IMAGE.
 check_kubernetes_version() {
-  local tag
-  tag="$(printf '%s\n' "${KIND_NODE_IMAGE:-}" | sed -n 's/^[^@]*:v\([0-9][0-9.]*\)\(@.*\)\{0,1\}$/\1/p')"
+  local tag="" re='^[^@]*:v([0-9][0-9.]*)(@.*)?$'
+  [[ ! "${KIND_NODE_IMAGE:-}" =~ $re ]] || tag="${BASH_REMATCH[1]}"
   [ -n "$tag" ] || {
     fail "KIND_NODE_IMAGE '${KIND_NODE_IMAGE:-<unset>}' has no tag vX.Y.Z, so KUBERNETES_VERSION cannot be checked"
     return 0
@@ -190,21 +204,28 @@ oci_references() {
 # nothing else.
 check_oci_digests() {
   local file="$ROOT/install/oci-digests.txt" fix="run hack/drift.sh --update-digests" refs ref digest lines
-  local re='^sha256:[0123456789abcdef]{64}$'
+  local re='^sha256:[0123456789abcdef]{64}$' recorded i
   [ -f "$file" ] || {
     fail "install/oci-digests.txt is missing; $fix"
     return 0
   }
+  read_ascii install/oci-digests.txt || return 0
   refs="$(oci_references)"
+  # The record is read once: recorded holds the reference of each of its lines, for the count below.
+  recorded=()
   while read -r ref digest || [ -n "$ref" ]; do
     case "$ref" in '' | '#'*) continue ;; esac
-    grep -Fxq -- "$ref" <<<"$refs" ||
+    recorded+=("$ref")
+    [[ $'\n'"$refs"$'\n' == *$'\n'"$ref"$'\n'* ]] ||
       fail "install/oci-digests.txt records $ref, which no pinned version uses; $fix"
     [[ "$digest" =~ $re ]] ||
       fail "install/oci-digests.txt has a malformed digest for $ref: '$digest'; $fix"
   done <"$file"
   for ref in $refs; do
-    lines="$(awk -v ref="$ref" '$1 == ref { n++ } END { print n + 0 }' "$file")"
+    lines=0
+    for ((i = 0; i < ${#recorded[@]}; i++)); do
+      [ "${recorded[i]}" != "$ref" ] || lines=$((lines + 1))
+    done
     [ "$lines" -eq 1 ] || fail "install/oci-digests.txt has $lines lines for $ref, need 1; $fix"
   done
 }
