@@ -127,12 +127,12 @@ func TestModelCatalog(t *testing.T) {
 			tagged: []string{"claude-sonnet-5-5"},
 		},
 		{
-			name:   "a plain ID for a geography the catalog lacks",
+			name:   "a plain ID that the catalog has already",
 			ids:    map[string]string{"claude-sonnet-5-5": "jp.anthropic.claude-sonnet-5-5"},
 			tagged: []string{opus, "claude-sonnet-5-5"},
 		},
 		{
-			name: "each name under an ID for a geography the catalog lacks",
+			name: "each name under an ID that only the second lookup finds",
 			ids: map[string]string{
 				opus:                "apac.anthropic.claude-opus-5-6",
 				"claude-sonnet-5-5": "apac.anthropic.claude-sonnet-5-5",
