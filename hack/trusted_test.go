@@ -238,6 +238,9 @@ exec /bin/mv "$@"`)
 		}},
 		{name: "a temporary file that cannot be written", arrange: func(t *testing.T, tf *toolsFixture) {
 			t.Helper()
+			if os.Geteuid() == 0 {
+				t.Skip("root writes a read-only file")
+			}
 			tf.stub(t, "mktemp", `path="$(/usr/bin/mktemp "$@")" || exit 1
 case "$path" in */.cache/binaries.*) chmod 400 "$path" ;; esac
 printf '%s\n' "$path"`)
