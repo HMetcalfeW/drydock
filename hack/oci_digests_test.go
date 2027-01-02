@@ -745,9 +745,25 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 	tests := []struct {
 		name       string
 		mutate     func(t *testing.T, f *fixture)
+		env        []string
 		wantStderr []string
 	}{
 		{name: "the committed record"},
+		{name: "a NUL inside a reference", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			data := readFileString(t, f.recordPath())
+			require.Contains(t, data, chart)
+			f.write(t, "install/oci-digests.txt", strings.Replace(data, chart, "ghcr\x00"+strings.TrimPrefix(chart, "ghcr"), 1))
+		}, wantStderr: []string{"install/oci-digests.txt holds a byte other than printable ASCII, tab, LF and CR", "1 version mismatch"}},
+		{name: "a letter outside ASCII in a comment", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.write(t, "install/oci-digests.txt", readFileString(t, f.recordPath())+"# \u00e9\n")
+		}, env: []string{"LANG=en_US.UTF-8"},
+			wantStderr: []string{"install/oci-digests.txt holds a byte other than printable ASCII, tab, LF and CR", "1 version mismatch"}},
+		{name: "a pattern that matches pinned references", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			f.write(t, "install/oci-digests.txt", readFileString(t, f.recordPath())+"ghcr.io/* "+otherDigest+"\n")
+		}, wantStderr: []string{"records ghcr.io/*, which no pinned version uses", "1 version mismatch"}},
 		{name: "a line no pin uses", mutate: editRecord(chart, chart+" "+otherDigest, "ghcr.io/kagent-dev/substrate/extra:v1 "+otherDigest),
 			wantStderr: []string{"records ghcr.io/kagent-dev/substrate/extra:v1, which no pinned version uses", "1 version mismatch"}},
 		{name: "a line is missing", mutate: editRecord(chart),
@@ -766,6 +782,21 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			t.Helper()
 			require.NoError(t, os.Remove(f.recordPath()))
 		}, wantStderr: []string{"install/oci-digests.txt is missing"}},
+		{name: "comments, blank lines, leading space and no final newline", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			data := strings.TrimSuffix(readFileString(t, f.recordPath()), "\n")
+			f.write(t, "install/oci-digests.txt", "  # indented\n\n \t\n  "+data)
+		}},
+		{name: "an unused reference on a last line with no newline", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			data := readFileString(t, f.recordPath())
+			f.write(t, "install/oci-digests.txt", data+"ghcr.io/kagent-dev/substrate/extra:v1 "+otherDigest)
+		}, wantStderr: []string{"records ghcr.io/kagent-dev/substrate/extra:v1, which no pinned version uses", "1 version mismatch"}},
+		{name: "part of a pinned reference", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			data := readFileString(t, f.recordPath())
+			f.write(t, "install/oci-digests.txt", data+"ghcr.io/kagent-dev "+otherDigest+"\n")
+		}, wantStderr: []string{"records ghcr.io/kagent-dev, which no pinned version uses", "1 version mismatch"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -781,7 +812,7 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}
-			res := f.run(t, "check-versions.sh", nil)
+			res := f.run(t, "check-versions.sh", nil, tc.env...)
 			if tc.wantStderr == nil {
 				assert.Equal(t, 0, res.code, res.stderr)
 				return
@@ -792,6 +823,33 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCheckVersionsOCIDigestsOrder: the faults of the record's lines come first, in the order of the file,
+// and then those of the pinned references.
+func TestCheckVersionsOCIDigestsOrder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "check-versions.sh")
+	f.write(t, "go.mod", goModOK)
+	f.write(t, "Dockerfile", dockerfileOK)
+	f.write(t, "infra/kind/versions.tf", versionsTFOK)
+	f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+	f.writeGatewayTemplates(t)
+	f.writeEKSModule(t)
+	f.writeCustomGCL(t)
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	chart := "ghcr.io/kagent-dev/substrate/helm/substrate:" + pins["SUBSTRATE_VERSION"]
+	f.editRecord(t, chart, "unused:1 latest")
+
+	res := f.run(t, "check-versions.sh", nil)
+
+	const prefix = "check-versions.sh: mismatch: install/oci-digests.txt "
+	const fix = "; run hack/drift.sh --update-digests\n"
+	assert.Equal(t, 1, res.code)
+	assert.Equal(t, prefix+"records unused:1, which no pinned version uses"+fix+
+		prefix+"has a malformed digest for unused:1: 'latest'"+fix+
+		prefix+"has 0 lines for "+chart+", need 1"+fix+
+		"check-versions.sh: error: 3 version mismatch(es)\n", res.stderr)
 }
 
 // TestOCIReferences: what hack/drift.sh --update-digests records is what the committed record lists.

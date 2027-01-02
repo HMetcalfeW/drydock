@@ -10,7 +10,7 @@ describes. Each base image is pinned by digest.
 | [`claude-review`](#claude-review) | `hack/local-review-kind.py` | kagent's Claude harness image |
 | [`build-agent`](#build-agent) | `make build-image` | kagent's Claude harness image |
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
-| [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | kagent's `golang-adk` image |
+| [`snapshot-store`](#snapshot-store) | `make orchestration` and CI | `scratch`, with git from kagent's `golang-adk` image |
 
 ## Images on another cluster
 
@@ -195,21 +195,48 @@ the binary, running as user 65532.
 ## snapshot-store
 
 The image for [`cmd/snapshot-store`](../cmd/README.md#snapshot-store). It is a multi-stage build. A Go
-builder stage compiles the program for the target platform, and the final stage adds the binary to an
-image that has git, running as user 65532. The chart runs it as the store for uploaded folders, Deployment
-`drydock-snapshots`, when `orchestration.snapshotImage` is set.
+builder stage compiles the program for the target platform, and the final stage is built from `scratch`. The
+chart runs it as the store for uploaded folders, Deployment `drydock-snapshots`, when
+`orchestration.snapshotImage` is set.
 
+- **What is in it.** The store, `git`, the libraries that git needs (the musl loader, `libpcre2` and `libz`),
+  `/etc/os-release` and a package record, `/lib/apk/db/installed`. There is no shell, no package manager and
+  no other program. It runs as user 65532.
+- **Why there is a package record.** A vulnerability scanner learns what is installed from that file. Without
+  it, a scanner finds no git in the image and reports nothing for it, even when that git has a known flaw. The
+  record holds the entries of four packages: `git`, `musl`, `pcre2` and `zlib`.
 - **Built by.** `make orchestration` runs `hack/local-gateway.sh`, which builds it and loads it into kind.
   `hack/orchestration-kind.sh` builds it in CI.
-- **Based on.** `golang`, pinned by digest, for the build stage, and kagent's `golang-adk` image, pinned by
-  digest, for the final stage. A comment in the Dockerfile says that it is the image the golden actor
-  clones with, so that both ends run one git, and that its digest goes up with `KAGENT_VERSION` in
-  `install/versions.env`. `make lint` (`hack/check-versions.sh`) checks the Go tag of this Dockerfile, and
-  `make drift` (`hack/check-images.sh`) checks that digest.
+- **Based on.** `golang`, pinned by digest, for the build stage and the stage that collects the files. git and
+  its libraries come from kagent's `golang-adk` image, pinned by digest, in the stage named `kagent`, which
+  runs nothing. It is the image the golden actor clones with, so both ends run one git. Its digest goes up with
+  `KAGENT_VERSION` in `install/versions.env`.
 - **Build context.** [`Dockerfile.dockerignore`](snapshot-store/Dockerfile.dockerignore) limits the context
   to `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`, without their test files.
-- **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the final `FROM` line differs from
-  `harnessImages.kagent` in the pinned kagent chart. It needs network access to ghcr.io. The build scripts
-  refuse to build from files that git does not track.
+- **Image check.** `make image` runs `hack/check-snapshot-image.sh`. For `linux/amd64` and `linux/arm64` it
+  fails unless the image holds exactly the files listed in the script, the record names the four packages,
+  `os-release` says `alpine` and the programs and libraries are built for that platform, with modes that let
+  user 65532 run the programs. git, the loader, the libraries and `os-release` must be byte for byte those of
+  the image that the `kagent` stage names, and the record must be that image's entries for the four packages.
+  On the Docker server's platform it also checks the user, starts the store with no configuration, which must
+  exit naming the missing setting, and runs the git commands that the store uses, with no network, a read-only
+  root and no capabilities.
+- **Vulnerability scan.** The nightly runs `make scan-built` on the image that `main` builds, and
+  `make scan-published` on the released one.
+- **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the `kagent` stage differs from
+  `harnessImages.kagent` in the pinned kagent chart or when the final stage is not `FROM scratch`. It needs
+  network access to ghcr.io. `make lint` (`hack/check-versions.sh`) checks the Go tag. The build scripts refuse
+  to build from files that git does not track.
+- **Looking inside.** `kubectl exec` has no shell to start here. Add a debug container that has one. The Pod
+  shares its process namespace and the debug container runs as the store's user, so it can read the store's
+  files under `/proc`. Those files include users' source.
+
+  ```sh
+  pod="$(kubectl -n kagent get pod -l app.kubernetes.io/name=drydock-snapshots -o name)"
+  kubectl -n kagent debug -it "$pod" --image=busybox:1.37 --profile=restricted -- sh
+  # in the debug container
+  ls "/proc/$(pidof snapshot-store)/root/var/lib/drydock-snapshots"
+  ```
+
 - **Docs.** [`docs/local-folders.md`](../docs/local-folders.md). For a cluster that is not kind, it also says
   how to build and push this image.

@@ -11,8 +11,8 @@ through the other.
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
 caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`,
-`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `finding-check`,
-`threat-model` and the e2e suite's two. The gateway's Service stays a ClusterIP.
+`security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`,
+`finding-check`, `threat-model` and the e2e suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
@@ -457,9 +457,10 @@ pass ([Local folders](local-folders.md)). A [build agent](build-agent.md) takes 
 #### What can take a workspace
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents`. Every declared agent is callable
-  ([Admit it](deployment.md#admit-it)). Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
-  `general-fast`, `general-deep`, `docs-check`, `finding-check` and [`build`](build-agent.md), which is off until
-  you turn it on, set it. `security-review`, `security-verify`, `review`,
+  ([Admit it](deployment.md#admit-it)). Of the shipped agents, `sample`, `security-audit`,
+  `security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check`, `finding-check`,
+  [`build`](build-agent.md) and [`security-test`](security-audit.md#test-a-finding-by-running-it) set it. The
+  last two are off until you turn them on. `security-review`, `security-verify`, `review`,
   `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
   one only when you set `workspace: true` on it.** The chart gives the filter these names in
   `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other
@@ -647,7 +648,8 @@ and the filter refuses the name there too.
 
 An operator can let callers choose how hard an agent's model thinks, from a list in that agent's values:
 `agents.<name>.models[].allowedEfforts` ([An agent's level](openrouter.md#an-agents-level)), which needs
-`workspace: true` on that agent. The shipped `security-audit` and `general-deep` list `high` and `max`. `list_agents` shows each such agent's list, and its
+`workspace: true` on that agent. The shipped `security-audit`, `security-audit-flash` and
+`general-deep` list `high` and `max`. `list_agents` shows each such agent's list, and its
 default level when it has one:
 
 ```json

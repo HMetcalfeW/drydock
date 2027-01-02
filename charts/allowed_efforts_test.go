@@ -66,7 +66,7 @@ func without(docs []rendered, objects ...object) []rendered {
 	})
 }
 
-// Only the two personas that are served by OpenRouter wherever they are installed let a caller choose.
+// Only the personas that are served by OpenRouter wherever they are installed let a caller choose.
 func TestShippedPersonaAllowedEfforts(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(personaDir)
@@ -80,7 +80,7 @@ func TestShippedPersonaAllowedEfforts(t *testing.T) {
 		}
 	}
 	levels := []any{"high", "max"}
-	assert.Equal(t, map[string]any{"security-audit": levels, "general-deep": levels}, got)
+	assert.Equal(t, map[string]any{"security-audit": levels, "security-audit-flash": levels, "general-deep": levels}, got)
 }
 
 func TestAllowedEffortsRender(t *testing.T) {

@@ -107,12 +107,54 @@ resolve() {
   esac
 }
 
-checksum_for() {
-  local asset="$1" want
+# A line of install/checksums.txt or install/binaries.sha256 that holds data: it is not blank and its first
+# field does not start with #. Fields are separated by spaces and tabs; the groups are the first and second.
+DATA_LINE='^[[:blank:]]*([^#[:blank:]][^[:blank:]]*)([[:blank:]]+([^[:blank:]]+))?'
+
+# The two files are read and searched with builtins only, so that --check-binaries starts no process for
+# any of its rows.
+
+# Dies when FILE holds a byte other than printable ASCII, tab, LF and CR, so that no line is read as another
+# one: bash 5's read drops a NUL. LC_ALL=C makes the range space to ~ the printable ASCII.
+require_ascii() {
+  local content="" LC_ALL=C
+  # read returns 0 only at a NUL, so 1 is a whole file without one.
+  if IFS= read -r -d '' content <"$1" || [[ "$content" == *[!$'\t\n\r '-~]* ]]; then
+    die "${1#"$ROOT/"} holds a byte other than printable ASCII, tab, LF and CR"
+  fi
+}
+
+# Reads install/checksums.txt: SUM_SHA[i] and SUM_ASSET[i] are the two fields of its i-th data line.
+load_checksums() {
+  local line
   [ -f "$CHECKSUMS" ] || die "missing $CHECKSUMS"
-  want="$(awk -v a="$asset" '$1 !~ /^#/ && $2 == a { print $1 }' "$CHECKSUMS")"
-  [ -n "$want" ] || die "no checksum for $asset in install/checksums.txt"
-  printf '%s\n' "$want"
+  require_ascii "$CHECKSUMS"
+  SUM_SHA=()
+  SUM_ASSET=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $DATA_LINE ]] || continue
+    SUM_SHA+=("${BASH_REMATCH[1]}")
+    SUM_ASSET+=("${BASH_REMATCH[3]}")
+  done <"$CHECKSUMS"
+}
+
+# Sets WANT to the sha256 the loaded checksums.txt pins for ASSET (one line per entry, should it have
+# several, which no digest equals), and dies when it has none.
+require_checksum() {
+  local asset="$1" i
+  WANT=""
+  for ((i = 0; i < ${#SUM_ASSET[@]}; i++)); do
+    [ "${SUM_ASSET[i]}" = "$asset" ] || continue
+    [ -z "$WANT" ] || WANT+=$'\n'
+    WANT+="${SUM_SHA[i]}"
+  done
+  [ -n "$WANT" ] || die "no checksum for $asset in install/checksums.txt"
+}
+
+checksum_for() {
+  load_checksums
+  require_checksum "$1"
+  printf '%s\n' "$WANT"
 }
 
 # Downloads ASSET into .cache/ unless a regular file with the pinned digest is already there.
@@ -129,9 +171,38 @@ fetch_cached() {
   fetch_verified "$url" "$dest" "$want"
 }
 
+# Reads install/binaries.sha256: BIN_LINE[i] is its i-th data line as written, BIN_KEY[i] its second field.
+load_binaries() {
+  local line
+  require_ascii "$BINARIES"
+  BIN_LINE=()
+  BIN_KEY=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $DATA_LINE ]] || continue
+    BIN_LINE+=("$line")
+    BIN_KEY+=("${BASH_REMATCH[3]}")
+  done <"$BINARIES"
+}
+
+# Sets FOUND to the loaded lines of binaries.sha256 for KEY (platform/tool), empty when there is none, and
+# FOUND_COUNT to how many there are.
+find_binary() {
+  local key="$1" i
+  FOUND=""
+  FOUND_COUNT=0
+  for ((i = 0; i < ${#BIN_KEY[@]}; i++)); do
+    [ "${BIN_KEY[i]}" = "$key" ] || continue
+    [ -z "$FOUND" ] || FOUND+=$'\n'
+    FOUND+="${BIN_LINE[i]}"
+    FOUND_COUNT=$((FOUND_COUNT + 1))
+  done
+}
+
 # The line of install/binaries.sha256 for TOOL on PLAT, empty when it has none.
 binary_line() {
-  awk -v k="$2/$1" '$1 !~ /^#/ && $2 == k' "$BINARIES"
+  load_binaries
+  find_binary "$2/$1"
+  printf '%s\n' "$FOUND"
 }
 
 # True when LINE of install/binaries.sha256 was made from the asset with the sha256 ASSET_SHA.
@@ -166,12 +237,16 @@ installed() {
   [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] && [ "$(sha256_of "$bin")" = "$want" ]
 }
 
-# Extracts MEMBER of the archive ARCHIVE (.zip or .tar.gz) into DEST.
+# Extracts MEMBER of the archive ARCHIVE (.zip or .tar.gz) into DEST. It fails rather than exits, so that the
+# caller can remove DEST.
 extract() {
   local archive="$1" dest="$2" member="$3"
   case "$archive" in
     *.zip)
-      require_cmd unzip "install unzip (apt install unzip)"
+      command -v unzip >/dev/null 2>&1 || {
+        log "unzip not found on PATH; install unzip (apt install unzip)"
+        return 1
+      }
       unzip -q -o "$archive" "$member" -d "$dest"
       ;;
     *) tar -xzf "$archive" -C "$dest" "$member" ;;
@@ -195,9 +270,12 @@ install_binary() {
     src="$scratch/$member"
   fi
   # install writes into a directory, or a link to one, left at this path, and mv would then move that.
-  rm -rf "$ROOT/.bin/.$tool.new"
-  install -m 0755 "$src" "$ROOT/.bin/.$tool.new"
-  mv -f "$ROOT/.bin/.$tool.new" "$dest"
+  if ! { rm -rf "$ROOT/.bin/.$tool.new" &&
+    install -m 0755 "$src" "$ROOT/.bin/.$tool.new" &&
+    mv -f "$ROOT/.bin/.$tool.new" "$dest"; }; then
+    rm -rf "$scratch" "$ROOT/.bin/.$tool.new"
+    die "could not install .bin/$tool"
+  fi
   rm -rf "$scratch"
 }
 
@@ -223,7 +301,7 @@ check_prerequisites() {
 }
 
 install_all() {
-  local plat tool
+  local plat tool want
   check_prerequisites
   plat="$(platform)"
   mkdir -p "$ROOT/.cache"
@@ -237,7 +315,8 @@ install_all() {
       continue
     fi
     resolve "$tool" "$plat"
-    fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+    want="$(checksum_for "$ASSET")"
+    fetch_cached "$ASSET" "$URL" "$want"
     install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
     installed "$tool" "$plat" || die ".bin/$tool is not the binary install/binaries.sha256 tracks for $plat/$tool"
     log "installed $tool -> .bin/$tool"
@@ -245,12 +324,13 @@ install_all() {
 }
 
 verify_all() {
-  local plat tool count=0
+  local plat tool want count=0
   mkdir -p "$ROOT/.cache"
   for plat in $PLATFORMS; do
     for tool in $TOOLS; do
       resolve "$tool" "$plat"
-      fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+      want="$(checksum_for "$ASSET")"
+      fetch_cached "$ASSET" "$URL" "$want"
       count=$((count + 1))
     done
   done
@@ -261,71 +341,85 @@ verify_all() {
 # the member extracted from the verified archive. These are the digests scripts that hand a secret to a
 # tool check .bin/TOOL against (trusted_tool in lib.sh): .bin is ignored by git and can hold anything.
 binary_digest() {
-  local tool="$1" plat="$2" scratch digest
+  local tool="$1" plat="$2" scratch want digest
   resolve "$tool" "$plat"
-  fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+  # Every caller runs this in a command substitution, where errexit is off: each failure is checked here.
+  want="$(checksum_for "$ASSET")" || exit 1
+  fetch_cached "$ASSET" "$URL" "$want" || exit 1
   if [ -z "$MEMBER" ]; then
-    sha256_of "$ROOT/.cache/$ASSET"
+    sha256_of "$ROOT/.cache/$ASSET" || die "could not hash $ASSET"
     return 0
   fi
-  scratch="$(mktemp -d "$ROOT/.cache/extract.XXXXXX")"
+  scratch="$(mktemp -d "$ROOT/.cache/extract.XXXXXX")" || exit 1
   if ! extract "$ROOT/.cache/$ASSET" "$scratch" "$MEMBER"; then
     rm -rf "$scratch"
     die "could not extract $MEMBER from $ASSET"
   fi
-  digest="$(sha256_of "$scratch/$MEMBER")"
+  digest="$(sha256_of "$scratch/$MEMBER")" || {
+    rm -rf "$scratch"
+    die "could not hash $MEMBER from $ASSET"
+  }
   rm -rf "$scratch"
   printf '%s\n' "$digest"
 }
 
 # Rewrites install/binaries.sha256: "<binary sha256>  <platform>/<tool>  <sha256 of the asset it came from>".
 update_binaries() {
-  local plat tool tmp
+  local plat tool tmp digest rows=""
+  # Before any download, so that an unreadable record stops here.
+  load_checksums
   mkdir -p "$ROOT/.cache"
+  # Every row before the temporary file, so that a failure leaves neither it nor a new BINARIES.
+  for plat in $PLATFORMS; do
+    for tool in $TOOLS; do
+      resolve "$tool" "$plat"
+      require_checksum "$ASSET"
+      digest="$(binary_digest "$tool" "$plat")"
+      rows+="$digest  $plat/$tool  $WANT"$'\n'
+    done
+  done
   tmp="$(mktemp "$ROOT/.cache/binaries.XXXXXX")"
-  {
+  if ! { {
     printf '%s\n' '# sha256 of the binary of every pinned tool on every platform, from the verified release assets of' \
       '# install/checksums.txt (the third column is that asset'"'"'s digest). Generated by hack/tools.sh' \
       '# --update-binaries; hack/tools.sh --check-binaries (make lint) and --verify-binaries (make drift) fail' \
-      '# when it is stale. trusted_tool in hack/lib.sh runs .bin/<tool> only when it matches this file.'
-    for plat in $PLATFORMS; do
-      for tool in $TOOLS; do
-        resolve "$tool" "$plat"
-        printf '%s  %s/%s  %s\n' "$(binary_digest "$tool" "$plat")" "$plat" "$tool" "$(checksum_for "$ASSET")"
-      done
-    done
-  } >"$tmp"
-  mv "$tmp" "$BINARIES"
+      '# when it is stale. trusted_tool in hack/lib.sh runs .bin/<tool> only when it matches this file.' &&
+      printf '%s' "$rows"
+  } >"$tmp" && mv "$tmp" "$BINARIES"; }; then
+    rm -f "$tmp"
+    die "could not write $BINARIES"
+  fi
   log "wrote $BINARIES"
 }
 
 # Fails when install/binaries.sha256 lacks a platform/tool, repeats or adds one, or was made from an
 # asset other than the one install/checksums.txt pins now. A bare binary's digest is its asset's.
 check_binaries() {
-  local plat tool line want failures=0 count
+  local plat tool failures=0 count
   [ -f "$BINARIES" ] || die "missing $BINARIES; run hack/tools.sh --update-binaries"
+  load_checksums
+  load_binaries
   for plat in $PLATFORMS; do
     for tool in $TOOLS; do
       resolve "$tool" "$plat"
-      want="$(checksum_for "$ASSET")"
-      count="$(awk -v k="$plat/$tool" '$1 !~ /^#/ && $2 == k' "$BINARIES" | wc -l | tr -d ' ')"
-      if [ "$count" != 1 ]; then
-        log "install/binaries.sha256 has $count entries for $plat/$tool, want 1"
+      require_checksum "$ASSET"
+      find_binary "$plat/$tool"
+      if [ "$FOUND_COUNT" != 1 ]; then
+        log "install/binaries.sha256 has $FOUND_COUNT entries for $plat/$tool, want 1"
         failures=$((failures + 1))
         continue
       fi
-      line="$(binary_line "$tool" "$plat")"
-      if ! made_from "$line" "$want"; then
+      if ! made_from "$FOUND" "$WANT"; then
         log "$(stale_line "$plat/$tool")"
         failures=$((failures + 1))
       fi
-      if [ -z "$MEMBER" ] && [ "${line%% *}" != "$want" ]; then
+      if [ -z "$MEMBER" ] && [ "${FOUND%% *}" != "$WANT" ]; then
         log "install/binaries.sha256: $plat/$tool is a bare binary, so its digest is its asset's"
         failures=$((failures + 1))
       fi
     done
   done
-  count="$(awk '$1 !~ /^#/ && NF' "$BINARIES" | wc -l | tr -d ' ')"
+  count="${#BIN_LINE[@]}"
   [ "$count" = 36 ] || {
     log "install/binaries.sha256 has $count entries, want 36"
     failures=$((failures + 1))

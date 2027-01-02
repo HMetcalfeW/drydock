@@ -334,6 +334,11 @@ jobs:
           - shard: pool
             timeout: 75
     timeout-minutes: ${{ matrix.timeout }}
+    # All read: what the push lookup of "Check changed files" asks GitHub about.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -345,7 +350,61 @@ jobs:
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
+          E2E_SHARD: ${{ matrix.shard }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # A push to main skips only on proof that this shard's E2E step passed, on this very tree, in the CI run
+          # of the merged pull request. A failed or odd answer is a doubt, not an error: the shard runs.
+          if [ "$EVENT_NAME" = "push" ]; then
+            # proof sets why before each check, so that the log names the one that failed.
+            proof() {
+              local repo="repos/$GITHUB_REPOSITORY" tree answer found number head run re
+
+              why="no single merged pull request found for this commit"
+              answer="$(timeout 30 gh api "$repo/commits/$GITHUB_SHA/pulls")" || return 1
+              found="$(jq -r --arg sha "$GITHUB_SHA" '.[]
+                | select(.merge_commit_sha == $sha and .merged_at != null and .base.ref == "main")
+                | "\(.number) \(.head.sha)"' <<< "$answer")" || return 1
+              # Anchored to the whole answer, so two matching pull requests are a doubt too.
+              re='^([1-9][0-9]*) ([0-9a-f]{40})$'
+              [[ "$found" =~ $re ]] || return 1
+              number="${BASH_REMATCH[1]}"
+              head="${BASH_REMATCH[2]}"
+
+              why="the pull request's head was not shown to have this tree"
+              tree="$(git rev-parse --verify --quiet 'HEAD^{tree}')" || return 1
+              answer="$(timeout 30 gh api "$repo/git/commits/$head")" || return 1
+              found="$(jq -r '.tree.sha' <<< "$answer")" || return 1
+              [ "$found" = "$tree" ] || return 1
+
+              why="no successful pull request run found for that head"
+              answer="$(timeout 30 gh api "$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head")" ||
+                return 1
+              run="$(jq -r --arg sha "$head" 'first(.workflow_runs[]
+                | select(.head_sha == $sha and .status == "completed" and .conclusion == "success") | .id)' \
+                <<< "$answer")" || return 1
+              re='^[1-9][0-9]*$'
+              [[ "$run" =~ $re ]] || return 1
+
+              # A green job or E2E step is not enough: a docs-only pull request skips E2E in green shards, and a run
+              # tests the head merged into its base. The step after E2E succeeds only on the head's own tree.
+              why="that run does not show this shard passing E2E on the head's own tree"
+              answer="$(timeout 30 gh api "$repo/actions/runs/$run/jobs?per_page=100")" || return 1
+              found="$(jq -r --arg job "kind e2e ($E2E_SHARD)" --arg step "E2E passed on the head's own tree" \
+                '[.jobs[] | select(.name == $job)] | select(length == 1) | .[0].steps[] | select(.name == $step)
+                | .conclusion' <<< "$answer")" || return 1
+              [ "$found" = success ] || return 1
+
+              echo "pull request $number passed E2E on this tree in run $run; skipping kind e2e"
+            }
+            if proof; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "running kind e2e: $why"
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -355,6 +414,11 @@ jobs:
             git rev-parse --verify --quiet HEAD^3 >/dev/null; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # HEAD is the head merged into its base. Only where that is the head's own tree may a push to main rely
+          # on this run.
+          if [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ]; then
+            echo "own_tree=true" >> "$GITHUB_OUTPUT"
           fi
           diff_file="$(mktemp)"
           trap 'rm -f "$diff_file"' EXIT
@@ -415,6 +479,10 @@ jobs:
         env:
           E2E_SHARD: ${{ matrix.shard }}
         run: hack/orchestration-kind.sh test "$E2E_SHARD"
+      # The proof that a push to main looks for: it succeeds only where E2E ran and passed on the head's own tree.
+      - name: E2E passed on the head's own tree
+        if: steps.changes.outputs.skip != 'true' && steps.changes.outputs.own_tree == 'true'
+        run: echo "E2E passed on the head's own tree"
 
       - name: Diagnostics
         if: failure() && steps.up.outputs.owned == 'true'
@@ -443,16 +511,16 @@ jobs:
             exit 1
           fi
 
-  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt) and of
-  # the upstream images of the platform, in a job of their own: the database alone is over 4 GB and takes minutes
-  # to set up. It is no part of `check`, so no pull request, push or manual run waits for it. The job's limit is
-  # above both scan steps' limits together, so that a hung scan fails and nightly-report sees it: GitHub cancels a job
-  # at its limit.
+  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt), of the
+  # snapshot store image that main builds and of the upstream images of the platform, in a job of their own: the
+  # database alone is over 4 GB and takes minutes to set up. It is no part of `check`, so no pull request, push or
+  # manual run waits for it. The job's limit is above the three scan steps' limits together, so that a hung scan
+  # fails and nightly-report sees it: GitHub cancels a job at its limit.
   image-scan:
     name: scan the images
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 95
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -484,6 +552,15 @@ jobs:
       - name: Scan the published images
         timeout-minutes: 25
         run: make scan-published
+
+      # The published scan tells what people run now, this one whether a release would fix it: it builds the
+      # snapshot store as main has it, whose git and libraries are copied from kagent's image. The other two of
+      # ours, a Go program on a distroless base, are scanned only as published. It runs also when the step before
+      # it failed.
+      - name: Scan the image that main builds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: make scan-built
 
       # A finding in an upstream image is reported in the job summary and fails nothing: no bump of ours closes
       # it. The step fails when a scan did not complete or the list is not usable. It runs also when the step

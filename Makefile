@@ -97,7 +97,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image build-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down eks-setup eks-scan lint lint-prereqs $(LINT_PARTS) fmt test test-unit test-hack drift check-latest-pins vulncheck scan-published scan-platform e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down eks-plan eks-plan-destroy eks-up eks-down eks-setup eks-scan lint lint-prereqs $(LINT_PARTS) fmt test test-unit test-hack drift check-latest-pins vulncheck scan-published scan-built scan-platform e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -127,13 +127,14 @@ build: ## Build all packages and cross-compile the mock for linux/amd64 and linu
 	GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/mock-llm
 	GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/mock-llm
 
-image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's arch as :dev
+image: ## Build the mock LLM image for amd64 and arm64 and tag the Docker server's arch as :dev; check the snapshot store image
 	. hack/lib.sh && check_image_sources "mock LLM image" go.mod go.sum cmd/mock-llm internal/mockllm
 	docker build --platform linux/amd64 -t $(MOCK_IMAGE):dev-amd64 .
 	docker build --platform linux/arm64 -t $(MOCK_IMAGE):dev-arm64 .
 	arch=$$(docker version --format '{{.Server.Arch}}') && \
 	case "$$arch" in aarch64) arch=arm64 ;; x86_64) arch=amd64 ;; esac && \
 	docker tag $(MOCK_IMAGE):dev-$$arch $(MOCK_IMAGE):dev
+	hack/check-snapshot-image.sh
 
 image-load: ## Build the mock image for the Docker server's arch and load it into the kind cluster
 	. hack/lib.sh && check_image_sources "mock LLM image" go.mod go.sum cmd/mock-llm internal/mockllm
@@ -385,7 +386,7 @@ test-unit: ## make test without ./hack: the mocked tofu tests, the Python tests,
 test-hack: ## The ./hack tests of make test, without the race detector
 	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c '$(call STOPPABLE,$(HACK_TEST))'
 
-drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, an image base is stale, or install/binaries.sha256 differs from the binaries in the pinned tool archives of every platform
+drift: ## Fail if the kagent install plan differs from install/kagent-export, install/crd-schemas differs from the pinned CRDs, install/core-schemas differs from the pinned upstream schemas, an image base is stale, or install/binaries.sha256 differs from the binaries in the pinned tool archives of every platform
 	hack/drift.sh
 	hack/crd-schemas.sh
 	hack/check-images.sh
@@ -399,6 +400,9 @@ vulncheck: ## Fail when the Go code reaches a known vulnerability (needs network
 
 scan-published: ## Fail when a published image has a Critical or High finding that is not accepted, or an acceptance has expired (needs network and 8 GB free; the nightly runs it, and so can you)
 	hack/image-scan.sh --published
+
+scan-built: ## Fail when the snapshot store image that this checkout builds has such a finding (needs Docker, network and 8 GB free; the nightly runs it, and so can you)
+	hack/image-scan.sh --built
 
 scan-platform: ## Report the Critical and High findings of the platform's upstream images; no finding fails it, and it fails when a scan did not complete or the list of images cannot be trusted (needs network and 8 GB free; the nightly runs it, and so can you)
 	hack/image-scan.sh --platform

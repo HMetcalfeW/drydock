@@ -28,7 +28,16 @@ func imageFixture(t *testing.T) *fixture {
 	require.NoError(t, err, string(out))
 	f.binRecorder(t, "kind")
 	f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
+	f.stubSnapshotCheck(t, "")
 	return f
+}
+
+// stubSnapshotCheck stands in for hack/check-snapshot-image.sh, which `make image` runs. It records its call and
+// runs body; check_snapshot_image_test.go tests the script itself.
+func (f *fixture) stubSnapshotCheck(t *testing.T, body string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.root, "hack", "check-snapshot-image.sh"),
+		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+body+"\n", 0o700)
 }
 
 func TestMakeImageChecksItsSources(t *testing.T) {
@@ -59,6 +68,7 @@ func TestMakeImageChecksItsSources(t *testing.T) {
 					assert.Contains(t, res.stderr, tc.path)
 					assert.Empty(t, f.callsTo(t, "docker"))
 					assert.Empty(t, f.callsTo(t, "kind"))
+					assert.Empty(t, f.callsTo(t, "check-snapshot-image.sh"))
 				})
 			}
 			for _, tc := range accepted {

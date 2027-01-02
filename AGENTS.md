@@ -56,7 +56,8 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 ## Gates
 
 CI runs jobs `static`, `unit`, `hack` and `e2e` in parallel (the two required checks must be green before
-merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). `static` runs `make tools`,
+merge; docs-only pull requests skip `e2e`, and a push to `main` skips a shard only when GitHub's records show
+that its `E2E` step passed on the same tree in the merged pull request's CI run). `static` runs `make tools`,
 `lint`, `build`, `image` and `drift`; `unit` runs `make tools` and `test-unit`; `hack` runs `make tools` and
 `test-hack`. The required check `lint, unit tests, build, image, drift` is job `check`, which runs whatever
 they did and passes only when all three succeeded. Each of the three has a Go cache of its own, keyed by
@@ -86,13 +87,13 @@ local run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, `hack/golangci-lint.sh` (custom golangci-lint with nilguard; also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, `hack/golangci-lint.sh` (custom golangci-lint with nilguard; also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources and `install/core-schemas` for the core kinds, with no network), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
 make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), run beside go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
-make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not; `make image` then builds the snapshot store image for both and checks that it holds only its listed files and package records, that git, its libraries, os-release and the package records are byte for byte those of the image its `kagent` stage names, that its programs are built for each platform and that the store and git run in it (hack/check-snapshot-image.sh)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs and install/core-schemas the pinned schema commit (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image; the `kagent` stage of images/snapshot-store is its golang-adk image and its final stage is `FROM scratch` (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
@@ -101,12 +102,16 @@ leaves the issue alone), job `nightly-report` opens or updates one issue titled 
 the next green nightly comments on it and closes it. The nightly also scans the published images (job `image-scan`,
 `make scan-published`, over `install/published-images.txt`): a Critical or High finding that
 `install/accepted-vulnerabilities.json` does not accept, an expired acceptance or a list with no image fails it
-into the same issue. The same job then runs `make scan-platform` (`hack/image-scan.sh --platform`), also when the
-published scan failed, over the upstream images of the platform: the image lines of `install/oci-digests.txt`, the
-agentgateway, metrics-server, registry and PostgreSQL pins of `install/versions.env`, and the images that the
-charts of the install pin by digest. Those charts are `kagent`, `substrate`, `substrate-atelet` and
-`substrate-podcert`, the ones `hack/install-kagent.sh` installs and checks. Today `kagent` pins its harness images
-(claude-harness, codex-harness and golang-adk) and `substrate` its own agentgateway build, RustFS and the AWS CLI.
+into the same issue. The same job then runs `make scan-built` (`hack/image-scan.sh --built`), which builds the
+snapshot store image as `main` has it, for both platforms, and fails by the same rules, with the acceptances of
+`snapshot-store`: the published scan tells what people run now, this one whether a release would fix it. Then it
+runs `make scan-platform` (`hack/image-scan.sh --platform`). Each of the two runs also when a scan before it
+failed. `make scan-platform` covers the upstream images of the platform: the image lines of
+`install/oci-digests.txt`, the agentgateway, metrics-server, registry and PostgreSQL pins of
+`install/versions.env`, and the images that the charts of the install pin by digest. Those charts are `kagent`,
+`substrate`, `substrate-atelet` and `substrate-podcert`, the ones `hack/install-kagent.sh` installs and checks. Today
+`kagent` pins its harness images (claude-harness, codex-harness and golang-adk) and `substrate` its own agentgateway
+build, RustFS and the AWS CLI.
 The pinned `helm` renders each chart by its digest of `install/oci-digests.txt` with
 `install/kagent-export/values/<chart>.yaml`. A line that holds `@sha256:` must be
 `key: repository[:tag]@sha256:<64 lowercase hex>`, quoted or not, and its image is added whatever the key is. An
@@ -122,7 +127,7 @@ lacks its values file or its line in the record or cannot be rendered, when a li
 above, when a chart renders no image, or when `kagent` or `substrate` pins none by digest. After
 `make drift`, `static` runs `make vulncheck` on the nightly (`go tool govulncheck ./...`, a `tool` directive of
 `go.mod`), which fails when the Go code reaches a vulnerability that the Go vulnerability database lists (needs
-network). Pull requests, pushes and manual runs run neither the two scans nor this check.
+network). Pull requests, pushes and manual runs run neither this check nor any of the three scans.
 The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when one of ten pins in `install/versions.env` is behind the highest stable `vX.Y.Z` tag of its upstream
 repository: `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
@@ -148,7 +153,7 @@ request after a long idle spell.
 
 Locally, run the tests for what you changed, not the whole suite: `go test ./hack -run '<Name>'` for a
 script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every
-pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
+pull request, so opening a pull request is how you get it. Use `make test` locally
 only when you really need the whole suite (a change to shared helpers such as `hack/lib.sh`, or the coverage
 gate). The Go test runs of `make test`, `make test-unit` and `make test-hack` (not the `tofu` and python steps
 beside them) take one of four slots (`DRYDOCK_TEST_SLOTS` changes the number) under
@@ -293,9 +298,10 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   helm on `PATH`, as `make test` does). Review the golden diff line by line as part of the change.
 - Add no labels or annotations to templated objects; Helm records ownership at install.
 - A change to a template or to values needs the golden diff, the schema tests and `make lint` green.
-- A new rendered custom resource kind needs its JSON schema: add `group/Kind` to `KINDS` in
-  `hack/crd-schemas.sh` and run `hack/crd-schemas.sh --update`. Without it `hack/lint-chart.sh` fails
-  with "could not find schema".
+- A new rendered resource kind needs its JSON schema: in `hack/crd-schemas.sh` add a custom resource's
+  `group/Kind` to `KINDS`, or a core kind's file name (such as `job-batch-v1`) to `CORE_KINDS` and to
+  `coreKinds` in `hack/crd_schemas_test.go`, and run `hack/crd-schemas.sh --update`. Without it
+  `hack/lint-chart.sh` fails with "could not find schema".
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
   write `RoleBinding` there. It also needs a peer in the agentgateway controller's NetworkPolicy
@@ -492,9 +498,11 @@ To bump:
    the checks of a private repository's token
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
    such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
-   (`make drift` checks it). `make lint` checks its Go builder tag against `GO_VERSION`, as in every Dockerfile
-   that builds with golang. `POSTGRES_IMAGE` replaces the PostgreSQL image that the CLI has built in, and no gate
-   compares the two: check that the new CLI still uses the same PostgreSQL major, and move the pin if it does not.
+   (`make drift` checks it). The store's image copies git and its libraries from that image, so a new path or
+   library there fails its build or `make image`. `make lint` checks its Go builder tag against `GO_VERSION`, as in
+   every Dockerfile that builds with golang. `POSTGRES_IMAGE` replaces the PostgreSQL image that the CLI has built
+   in, and no gate compares the two: check that the new CLI still uses the same PostgreSQL major, and move the pin if
+   it does not.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
@@ -504,9 +512,10 @@ To bump:
    Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together (on a new minor,
    `KUBERNETES_PATCHED_VERSION` and the `kubernetes_version` default in `infra/aws/eks/variables.tf` too), and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
-   `v$KUBERNETES_VERSION` directory; then `make lint`. On an `AGENTGATEWAY_VERSION` bump, also check whether
-   the pinned catalog now has a name in `$untagged` of `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`),
-   and drop it there.
+   `v$KUBERNETES_VERSION` directory; then run `hack/crd-schemas.sh --update`, review the diff of
+   `install/core-schemas/`, then `make lint` and `make drift`. A change of the ref alone needs the same. On an
+   `AGENTGATEWAY_VERSION` bump, also check whether the pinned catalog now has a name in `$untagged` of
+   `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it there.
 5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
    `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
    file with
@@ -568,7 +577,9 @@ secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws
 `hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
 `hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`,
-`hack/eks-setup.sh`, `hack/eks-scan.sh`, and `hack/aws.sh`), and also `hack/build-image.sh`, which handles no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/eks-setup.sh`, `hack/eks-scan.sh`, and `hack/aws.sh`), and also `hack/build-image.sh` and
+`hack/check-snapshot-image.sh`, which handle no secret, starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported
+functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
