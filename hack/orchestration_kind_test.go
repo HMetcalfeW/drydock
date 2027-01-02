@@ -35,9 +35,9 @@ func newKindFixture(t *testing.T) *fixture {
 	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh", "lib-mock-guard.sh")
 	f.gitInit(t)
 	// The build shards run build-image.sh, which has tests of its own: a stub stands for it here.
-	writeFile(t, filepath.Join(f.root, "hack", "build-image.sh"), "#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+
+	f.writeStub(t, filepath.Join(f.root, "hack", "build-image.sh"), ". \"$REC/rec.sh\"\nrecord \"$@\"\n"+
 		"[ ! -f \"$REC/build-image-fails\" ] || exit 1\n"+
-		"cat \"$REC/build-image-output\" 2>/dev/null || echo '"+buildImageByDigest+"'\n", 0o700)
+		"cat \"$REC/build-image-output\" 2>/dev/null || echo '"+buildImageByDigest+"'\n")
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", kindKubectlStub)
 	f.trusted(t, "helm", `
@@ -1568,7 +1568,7 @@ esac`, "")
 		require.NoError(t, err)
 		require.Equal(t, 1, strings.Count(string(data), "readonly WARM_LIMIT=300\n"))
 		short := strings.Replace(string(data), "readonly WARM_LIMIT=300\n", "readonly WARM_LIMIT=1\n", 1)
-		require.NoError(t, os.WriteFile(script, []byte(short), 0o700)) //nolint:gosec // a script the test runs
+		writeFile(t, script, short, 0o700)
 		warmStubs(t, f, "echo WARM-HUNG"+hangingWarm("sleep 60", ""), awaitFile("warm-pids", 2))
 		res := f.run(t, kindFixtureScript, []string{"up", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
