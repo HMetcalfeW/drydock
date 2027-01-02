@@ -49,6 +49,7 @@ type partStubs struct {
 func newPartStubs(t *testing.T) partStubs {
 	t.Helper()
 	s := partStubs{fixture: makeFixture(t), ctl: t.TempDir()}
+	s.stubVars = "D='" + s.ctl + "'\n"
 	for _, dir := range []string{"profiles", "images"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(s.root, dir), 0o750))
 	}
@@ -64,14 +65,14 @@ func newPartStubs(t *testing.T) partStubs {
 func (s partStubs) tool(t *testing.T, rel, before string) {
 	t.Helper()
 	name := filepath.Base(rel)
-	writeFile(t, filepath.Join(s.root, rel), "#!/bin/sh\nD='"+s.ctl+"'\n"+
+	s.writeStub(t, filepath.Join(s.root, rel),
 		"waitfor() { i=0; while [ ! -e \"$D/$1\" ]; do i=$((i+1)); [ $i -lt 3600 ] || { echo \"no $1\" >&2; exit 9; }; sleep 0.05; done; }\n"+
-		// A process and its child that stay until a signal ends them.
-		"stay() { sleep "+strconv.Itoa(int(stayFor.Seconds()))+" & echo $! >\"$D/$1.child\"; echo $$ >\"$D/$1.tmp\"; mv \"$D/$1.tmp\" \"$D/$1.pid\"; wait; }\n"+
-		before+
-		"echo \""+name+"${1+ $*}\" >>\"$D/log\"\necho \"out "+name+"${1+ $*}\"\n"+
-		"[ ! -e \"$D/hook."+name+"\" ] || . \"$D/hook."+name+"\"\n"+
-		"[ ! -e \"$D/fail."+name+"\" ] || { echo \"err "+name+"\" >&2; exit 1; }\n", 0o700)
+			// A process and its child that stay until a signal ends them.
+			"stay() { sleep "+strconv.Itoa(int(stayFor.Seconds()))+" & echo $! >\"$D/$1.child\"; echo $$ >\"$D/$1.tmp\"; mv \"$D/$1.tmp\" \"$D/$1.pid\"; wait; }\n"+
+			before+
+			"echo \""+name+"${1+ $*}\" >>\"$D/log\"\necho \"out "+name+"${1+ $*}\"\n"+
+			"[ ! -e \"$D/hook."+name+"\" ] || . \"$D/hook."+name+"\"\n"+
+			"[ ! -e \"$D/fail."+name+"\" ] || { echo \"err "+name+"\" >&2; exit 1; }\n")
 }
 
 func (s partStubs) hook(t *testing.T, name, body string) {

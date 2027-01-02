@@ -62,6 +62,7 @@ func TestTrustedTool(t *testing.T) {
 		}, "is missing from .bin or is not a plain executable file"},
 		{"a binary that is not executable", func(t *testing.T, f *fixture) {
 			t.Helper()
+			ownScript(t, bin(f))
 			require.NoError(t, os.Chmod(bin(f), 0o600))
 		}, "is missing from .bin or is not a plain executable file"},
 	}
@@ -752,8 +753,8 @@ func secretScripts() []secretScript {
 // cat, env or touch that ran `cat` or `env` through a PATH starting at .bin would fork without end).
 func plant(t *testing.T, f *fixture, name string) {
 	t.Helper()
-	writeFile(t, filepath.Join(f.root, ".bin", name),
-		"#!/bin/sh\nset > '"+f.rec+"/planted-env-"+name+"'\n: > '"+f.rec+"/planted-ran-"+name+"'\nexit 0\n", 0o700)
+	f.writeStub(t, filepath.Join(f.root, ".bin", name),
+		"set > \"$REC/planted-env-"+name+"\"\n: > \"$REC/planted-ran-"+name+"\"\nexit 0\n")
 }
 
 func (f *fixture) plantedRuns(t *testing.T) []string {
