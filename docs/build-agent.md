@@ -127,7 +127,7 @@ agents:
     prompt:
       text: |-
         ...
-        Finish by running drydock-patch once.
+        Finish by running drydock-patch once, as a command of its own: no pipe, no redirect.
 ```
 
 - `workspace: true` is required.
@@ -202,8 +202,8 @@ The command writes `change.patch`, which must not exist yet, only when:
 - it is `git diff` output from the first line to the last, with no symbolic link, submodule, rename or copy, and no
   path outside the work tree or in `.git`.
 
-Otherwise it writes nothing and says which check failed. If the agent printed two different patches, ask it for one
-in a new run.
+Otherwise it writes nothing and says which check failed. If the agent printed two different patches, or shortened the
+output of `drydock-patch`, for example with `tail`, ask for one whole patch in a new run.
 
 A passing check shows that your copy is what the sandbox printed. It does not show that the patch is good: the
 sandbox can print anything. Results stay for [25 hours](orchestrator.md#cleanup) after the task's last event, and
@@ -418,8 +418,9 @@ A task whose worker is lost ends `TASK_STATE_FAILED`. drydock never sends the me
 
 ## What was verified, and what was not
 
-**No real model has been tried.** Every run so far used the mock, which follows a fixed script. Whether a real
-model changes code well, runs the right checks and ends with `drydock-patch` is not known.
+**A real model has run a build agent three times**, each time to test one finding on drydock's own repository
+([the results](security-audit.md#trial-runs)). Every other run used the mock, which follows a fixed script. How well
+a real model fixes code, and how often it ends with a whole patch, is not known.
 
 In CI on kind, jobs of their own build the image, install the chart with a build agent, and run scripted turns
 through the gateway (`test/e2e/build_test.go`):
@@ -440,7 +441,7 @@ Without a cluster, `charts/build_test.go` checks what the chart renders and refu
 
 Not verified:
 
-- The `bedrock` and `anthropic` profiles with a build agent.
+- The `bedrock` profile with a build agent. The `anthropic` profile has served only the three runs above.
 - The steps and commands on this page, run as written. `drydock-patch-fetch` has its own tests
   (`cmd/drydock-patch-fetch` and `internal/patch`), against a stand-in for the gateway.
 - A second message in a session that builds on the files of the first.

@@ -63,9 +63,11 @@ agents:
         cannot reach, supports neither reproduced nor not_reproduced. Say which settings and which access the attacker needs.
 
         Finish by running drydock-patch once, when the test is in its final form. It takes every change that
-        git does not ignore, so first remove what your runs left behind. It puts the patch into the task's
-        record, so do not paste the patch into your reply. When it refuses, remove the cause and run it
-        again. If there is still no patch, say so under LIMITS. If you wrote no test, do not run it.
+        git does not ignore, so first remove what your runs left behind. Run it as a command of its own: no
+        pipe, no redirect and nothing that shortens its output, because the patch is collected from that
+        output in the task's record. Do not paste the patch into your reply. When it refuses, remove the
+        cause and run it again. If there is still no patch, say so under LIMITS. If you wrote no test, do
+        not run it.
 
         Your reply is these lines, in this order, each starting with its label, and nothing else:
         VERDICT: reproduced, not_reproduced or could_not_test

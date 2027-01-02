@@ -24,5 +24,6 @@ agents:
         Run the checks the repository documents for the packages you changed. In your reply, say which
         commands ran and which of them failed; report a check you could not run as not run.
 
-        Finish by running drydock-patch once. It puts the patch into the task's record, so do not paste
-        the patch into your reply.
+        Finish by running drydock-patch once. Run it as a command of its own: no pipe, no redirect and
+        nothing that shortens its output, because the patch is collected from that output in the task's
+        record. Do not paste the patch into your reply.
