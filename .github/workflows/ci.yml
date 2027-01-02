@@ -511,16 +511,16 @@ jobs:
             exit 1
           fi
 
-  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt) and of
-  # the upstream images of the platform, in a job of their own: the database alone is over 4 GB and takes minutes
-  # to set up. It is no part of `check`, so no pull request, push or manual run waits for it. The job's limit is
-  # above both scan steps' limits together, so that a hung scan fails and nightly-report sees it: GitHub cancels a job
-  # at its limit.
+  # The nightly's scans for known vulnerabilities, of the released images (install/published-images.txt), of the
+  # snapshot store image that main builds and of the upstream images of the platform, in a job of their own: the
+  # database alone is over 4 GB and takes minutes to set up. It is no part of `check`, so no pull request, push or
+  # manual run waits for it. The job's limit is above the three scan steps' limits together, so that a hung scan
+  # fails and nightly-report sees it: GitHub cancels a job at its limit.
   image-scan:
     name: scan the images
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 95
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -552,6 +552,15 @@ jobs:
       - name: Scan the published images
         timeout-minutes: 25
         run: make scan-published
+
+      # The published scan tells what people run now, this one whether a release would fix it: it builds the
+      # snapshot store as main has it, whose git and libraries are copied from kagent's image. The other two of
+      # ours, a Go program on a distroless base, are scanned only as published. It runs also when the step before
+      # it failed.
+      - name: Scan the image that main builds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: make scan-built
 
       # A finding in an upstream image is reported in the job summary and fails nothing: no bump of ours closes
       # it. The step fails when a scan did not complete or the list is not usable. It runs also when the step

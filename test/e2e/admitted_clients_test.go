@@ -34,9 +34,9 @@ const (
 done
 exit 1`
 
-	// connectProfile gives the ephemeral container a user: the restricted profile refuses root and the database
-	// image names no other.
-	connectProfile = `{"securityContext":{"runAsUser":65532,"runAsGroup":65532}}`
+	// ephemeralProfile gives an ephemeral container a user: the restricted profile refuses root and the database
+	// image names no other. 65532 is also the snapshot store's user, which runInStorePod relies on.
+	ephemeralProfile = `{"securityContext":{"runAsUser":65532,"runAsGroup":65532}}`
 )
 
 // substrateDatabaseSecrets hold Substrate's connection strings to the database.
@@ -58,18 +58,19 @@ func serviceIP(t testing.TB, namespace, service string) string {
 	return ip
 }
 
-// assertNewConnection adds an ephemeral container to the pod and requires that it connects to host:port. The
-// container cannot be removed; it stays, ended, until the pod goes.
-func assertNewConnection(t *testing.T, namespace, pod, image, host string, port int) {
+// runEphemeral adds to the pod an ephemeral container, named after purpose, that runs command as uid and gid
+// 65532, waits until it ends and returns its exit code and what kubectl logs reads of it. The container cannot
+// be removed; it stays, ended, until the pod goes, so each has a name of its own.
+func runEphemeral(t *testing.T, namespace, pod, image, purpose string, command ...string) (code int, logs cmdResult) {
 	t.Helper()
 	profile := filepath.Join(t.TempDir(), "profile.json")
-	require.NoError(t, os.WriteFile(profile, []byte(connectProfile), 0o600))
-	container := "drydock-e2e-connect-" + randHex(t, 4)
-	kubectl(t, "-n", namespace, "debug", "pod/"+pod, "--quiet", "--container="+container, "--image="+image,
-		"--image-pull-policy=IfNotPresent", "--profile=restricted", "--custom="+profile,
-		"--", "bash", "-c", connectScript, "_", host, strconv.Itoa(port))
+	require.NoError(t, os.WriteFile(profile, []byte(ephemeralProfile), 0o600))
+	container := "drydock-e2e-" + purpose + "-" + randHex(t, 4)
+	kubectl(t, append([]string{
+		"-n", namespace, "debug", "pod/" + pod, "--quiet", "--container=" + container, "--image=" + image,
+		"--image-pull-policy=IfNotPresent", "--profile=restricted", "--custom=" + profile, "--",
+	}, command...)...)
 
-	var code int
 	eventually(t, 3*time.Minute, 2*time.Second, "the container "+container+" in "+namespace+"/"+pod+" ends", func() (bool, string) {
 		res := run(t, time.Minute, "kubectl", "-n", namespace, "get", "pod/"+pod, "-o", "json")
 		if res.code != 0 {
@@ -82,7 +83,14 @@ func assertNewConnection(t *testing.T, namespace, pod, image, host string, port 
 		code = *exit
 		return true, ""
 	})
-	logs := run(t, time.Minute, "kubectl", "-n", namespace, "logs", "pod/"+pod, "-c", container)
+	return code, run(t, time.Minute, "kubectl", "-n", namespace, "logs", "pod/"+pod, "-c", container)
+}
+
+// assertNewConnection adds an ephemeral container to the pod and requires that it connects to host:port.
+func assertNewConnection(t *testing.T, namespace, pod, image, host string, port int) {
+	t.Helper()
+	code, logs := runEphemeral(t, namespace, pod, image, "connect",
+		"bash", "-c", connectScript, "_", host, strconv.Itoa(port))
 	assert.Zero(t, code, "a new connection from %s/%s to %s:%d must succeed\n%s", namespace, pod, host, port, logs.combined())
 }
 

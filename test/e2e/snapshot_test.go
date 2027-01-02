@@ -338,7 +338,44 @@ func storePod(t *testing.T) storePodView {
 	return live[0]
 }
 
-// TestSnapshotStorePod reads the running pod and, from inside its container, tries what it must not do.
+// runInStorePod runs a bash script in a container of its own beside the store, whose image has no shell, and
+// returns what it printed. The container has the pod's network and, as the pod shares one, its process
+// namespace, and it runs as the store's uid and gid.
+func runInStorePod(t *testing.T, pod, image, script string, args ...string) string {
+	t.Helper()
+	code, logs := runEphemeral(t, nsKagent, pod, image, "store", append([]string{"bash", "-c", script, "_"}, args...)...)
+	require.Zero(t, logs.code, "read what the script beside the store printed\n%s", logs.combined())
+	require.Zero(t, code, "the script beside the store failed\n%s", logs.stdout)
+	return logs.stdout
+}
+
+// storeProbeScript reads the store through its process in /proc, which gives the file system and the mounts
+// that the store itself sees, not those of the container the script runs in. "$1" names the file of each write.
+// The token is looked for in the mount table too, which no symlink leads out of; the snapshots volume's line
+// shows that the table was read.
+const storeProbeScript = `store=
+for p in /proc/[0-9]*; do
+  if [ "$(readlink "$p/exe" 2>/dev/null)" = /snapshot-store ]; then store=$p; fi
+done
+if [ -z "$store" ]; then echo "no process runs /snapshot-store"; exit 1; fi
+ls "$store/root/" >/dev/null || exit 1
+for d in / /usr/bin /tmp /var/tmp /var/lib/drydock-snapshots; do
+  dir="$store/root$d"
+  if [ ! -d "$dir" ]; then echo "absent $d"
+  elif e=$(touch "$dir/$1" 2>&1); then rm "$dir/$1" && echo "wrote $d"
+  else echo "refused $d: $e"
+  fi
+done
+mounts=$(cat "$store/mountinfo") || exit 1
+case $mounts in
+*secrets/kubernetes.io/serviceaccount*) echo "token mounted" ;;
+*" /var/lib/drydock-snapshots "*)
+  if [ -e "$store/root/var/run/secrets/kubernetes.io/serviceaccount" ]; then echo "token mounted"; else echo "no token"; fi ;;
+*) echo "the mount table has no snapshots volume"; exit 1 ;;
+esac
+grep '^Uid:' "$store/status"`
+
+// TestSnapshotStorePod reads the running pod and, on the store's own file system, tries what it must not do.
 func TestSnapshotStorePod(t *testing.T) {
 	requireSnapshotStore(t)
 	pod := storePod(t)
@@ -369,19 +406,24 @@ func TestSnapshotStorePod(t *testing.T) {
 	assert.Contains(t, volumes["tls"], `"podCertificate":`)
 	assert.NotContains(t, volumes["tls"], "serviceAccountToken")
 
-	out := kubectl(t, "-n", nsKagent, "exec", pod.Metadata.Name, "--", "sh", "-c",
-		`for d in /tmp /var/tmp /var/lib/drydock-snapshots; do `+
-			`if e=$(touch "$d/.drydock-e2e" 2>&1); then echo "wrote $d"; rm -f "$d/.drydock-e2e"; else echo "refused $d: $e"; fi; done; `+
-			`if [ -e /var/run/secrets/kubernetes.io/serviceaccount ]; then echo "token mounted"; else echo "no token"; fi; id -u`)
+	out := runInStorePod(t, pod.Metadata.Name, databaseImage(t), storeProbeScript, ".drydock-e2e-"+randHex(t, 4))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	require.Len(t, lines, 5, "the probe's output:\n%s", out)
-	for i, dir := range []string{"/tmp", "/var/tmp"} {
-		assert.True(t, strings.HasPrefix(lines[i], "refused "+dir+": ") && strings.Contains(lines[i], "Read-only file system"),
-			"%s is on the read-only root:\n%s", dir, out)
+	require.Len(t, lines, 7, "the probe's output:\n%s", out)
+	// A writable root would answer "Permission denied" in these, which root owns; only a read-only one answers so.
+	readOnly := func(line, dir string) bool {
+		return strings.HasPrefix(line, "refused "+dir+": ") && strings.Contains(line, "Read-only file system")
 	}
-	assert.Equal(t, "wrote /var/lib/drydock-snapshots", lines[2], "control: the emptyDir takes a write\n%s", out)
-	assert.Equal(t, "no token", lines[3], out)
-	assert.Equal(t, "65532", lines[4], out)
+	for i, dir := range []string{"/", "/usr/bin"} {
+		assert.True(t, readOnly(lines[i], dir), "%s is on the read-only root:\n%s", dir, out)
+	}
+	// The image need not have a temporary directory; one that it has is on that root too.
+	for i, dir := range []string{"/tmp", "/var/tmp"} {
+		assert.True(t, readOnly(lines[2+i], dir) || lines[2+i] == "absent "+dir, "%s takes no write:\n%s", dir, out)
+	}
+	assert.Equal(t, "wrote /var/lib/drydock-snapshots", lines[4], "control: the emptyDir takes a write\n%s", out)
+	assert.Equal(t, "no token", lines[5], out)
+	assert.Equal(t, []string{"Uid:", "65532", "65532", "65532", "65532"}, strings.Fields(lines[6]),
+		"the store process's real, effective, saved and file system uid:\n%s", out)
 }
 
 // TestSnapshotStoreNetwork connects to the store's two ports from pods that must not reach them. A pod with
@@ -401,10 +443,9 @@ func TestSnapshotStoreNetwork(t *testing.T) {
 	podIP := pod.Status.PodIP
 	require.NotNil(t, net.ParseIP(podIP), "the store's pod address: %q", podIP)
 
-	// Not probeBatchScript: it writes its results to a temporary file, and the store's root is read-only.
-	listening := kubectl(t, "-n", nsKagent, "exec", pod.Metadata.Name, "--", "bash", "-c",
+	listening := runInStorePod(t, pod.Metadata.Name, image,
 		`for p in "$@"; do if timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/"$1"' _ "$p"; then echo "$p open"; fi; done`,
-		"_", strconv.Itoa(storeHTTPSPort), strconv.Itoa(storeWritePort))
+		strconv.Itoa(storeHTTPSPort), strconv.Itoa(storeWritePort))
 	require.Equal(t, fmt.Sprintf("%d open\n%d open\n", storeHTTPSPort, storeWritePort), listening,
 		"control: the store listens on both ports")
 
