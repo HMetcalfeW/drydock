@@ -300,6 +300,24 @@ func TestRewritingAScriptLeavesTheOthers(t *testing.T) {
 			assert.Equal(t, tc.wantMode, info.Mode().Perm())
 		})
 	}
+	// A file that is no shared script keeps its mode too, whatever the umask and the mode asked for.
+	for _, had := range []os.FileMode{0o600, 0o666} {
+		t.Run(fmt.Sprintf("a script over data of mode %o", had), func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "s")
+			writeFile(t, path, "data\n", 0o600)
+			require.NoError(t, os.Chmod(path, had))
+
+			writeFile(t, path, script, 0o700)
+
+			data, err := os.ReadFile(path) //nolint:gosec // the test's own file
+			require.NoError(t, err)
+			assert.Equal(t, script, string(data))
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, had, info.Mode().Perm())
+		})
+	}
 }
 
 func TestOwnScriptCanBeChanged(t *testing.T) {
@@ -378,6 +396,60 @@ func TestScriptStoreCheck(t *testing.T) {
 		require.NoError(t, store.close())
 		assert.Empty(t, store.dir)
 	})
+}
+
+// TestHelperSharedScripts is no test of its own: TestRunFailsWhenSharingWentWrong runs it in a test binary of
+// its own. It passes, and DRYDOCK_TEST_SCRIPTS says what it leaves for TestMain to find.
+func TestHelperSharedScripts(t *testing.T) {
+	left := os.Getenv("DRYDOCK_TEST_SCRIPTS")
+	if left == "" {
+		t.Skip("helper process for TestRunFailsWhenSharingWentWrong")
+	}
+	path := filepath.Join(t.TempDir(), "s")
+	writeFile(t, path, "#!/bin/sh\nexit 0\n", 0o700)
+	switch left {
+	case "a changed script":
+		require.NoError(t, os.Chmod(path, 0o600))
+	case "a stray stub":
+		writeFile(t, sharedScripts.strays(t), "/somewhere/kind\n", 0o600)
+	}
+}
+
+// TestRunFailsWhenSharingWentWrong: TestMain turns what the store finds at the end into a failed run, although
+// every test passed.
+func TestRunFailsWhenSharingWentWrong(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	tests := []struct {
+		left string
+		want string // in the output of a run that must fail
+	}{
+		{"nothing wrong", ""},
+		{"a changed script", "shared script "},
+		{"a stray stub", "/somewhere/kind"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.left, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestHelperSharedScripts$", "-test.v")
+			cmd.Env = append(os.Environ(), "DRYDOCK_TEST_SCRIPTS="+tc.left, "TMPDIR="+tmp)
+			out, err := cmd.CombinedOutput()
+			assert.Contains(t, string(out), "--- PASS: TestHelperSharedScripts")
+			left, globErr := filepath.Glob(filepath.Join(tmp, "drydock-scripts-*"))
+			require.NoError(t, globErr)
+			assert.Empty(t, left, "the store is removed")
+			if tc.want == "" {
+				require.NoError(t, err, "%s", out)
+				return
+			}
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, "%s", out)
+			assert.Equal(t, 1, exit.ExitCode())
+			assert.Contains(t, string(out), tc.want)
+		})
+	}
 }
 
 func TestStubReadsTheFileBesideIt(t *testing.T) {
