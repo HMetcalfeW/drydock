@@ -86,13 +86,13 @@ local run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws, grype (twelve tools); a tool already in `.bin/` is kept when its sha256 is the one tracked in `install/binaries.sha256`; a bump changes `install/versions.env`, `install/checksums.txt` and then `install/binaries.sha256` (`hack/tools.sh --verify-all`, then `--update-binaries`) before `make tools` installs the new version; `make tools` stops when `install/checksums.txt` names an asset digest the tracked line was not made from
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock` and `infra/aws/eks`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources and `install/core-schemas` for the core kinds, with no network), gitleaks (working tree and commit history); its parts lint-{pins,go,shell,tofu,cloud,chart,secrets} each run alone too, and make lint runs LINT_JOBS (default 4) of them at once, lets all finish and names the failed ones
 make test     # the mocked `tofu test` of `infra/aws/bedrock` and `infra/aws/eks` (`hack/aws.sh test`), run beside go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make test-unit # `make test` without ./hack: the tofu and Python tests beside the race run, then the 85.0% coverage gate
 make test-hack # the ./hack tests of `make test`, without the race detector
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64; it and `make image-load` stop before docker when the mock image's sources hold a file git does not track, ignored or not
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs and install/core-schemas the pinned schema commit (hack/crd-schemas.sh); images/claude-subscription and images/build-agent are based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs `static`, `unit`, `hack`, `check` and `image-scan`: never `e2e`, never a live
@@ -293,9 +293,10 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   helm on `PATH`, as `make test` does). Review the golden diff line by line as part of the change.
 - Add no labels or annotations to templated objects; Helm records ownership at install.
 - A change to a template or to values needs the golden diff, the schema tests and `make lint` green.
-- A new rendered custom resource kind needs its JSON schema: add `group/Kind` to `KINDS` in
-  `hack/crd-schemas.sh` and run `hack/crd-schemas.sh --update`. Without it `hack/lint-chart.sh` fails
-  with "could not find schema".
+- A new rendered resource kind needs its JSON schema: in `hack/crd-schemas.sh` add a custom resource's
+  `group/Kind` to `KINDS`, or a core kind's file name (such as `job-batch-v1`) to `CORE_KINDS` and to
+  `coreKinds` in `hack/crd_schemas_test.go`, and run `hack/crd-schemas.sh --update`. Without it
+  `hack/lint-chart.sh` fails with "could not find schema".
 - Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
   `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
   write `RoleBinding` there. It also needs a peer in the agentgateway controller's NetworkPolicy
@@ -504,9 +505,10 @@ To bump:
    Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together (on a new minor,
    `KUBERNETES_PATCHED_VERSION` and the `kubernetes_version` default in `infra/aws/eks/variables.tf` too), and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
-   `v$KUBERNETES_VERSION` directory; then `make lint`. On an `AGENTGATEWAY_VERSION` bump, also check whether
-   the pinned catalog now has a name in `$untagged` of `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`),
-   and drop it there.
+   `v$KUBERNETES_VERSION` directory; then run `hack/crd-schemas.sh --update`, review the diff of
+   `install/core-schemas/`, then `make lint` and `make drift`. A change of the ref alone needs the same. On an
+   `AGENTGATEWAY_VERSION` bump, also check whether the pinned catalog now has a name in `$untagged` of
+   `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it there.
 5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
    `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
    file with
