@@ -144,8 +144,9 @@ func TestSecurityTestPromptContract(t *testing.T) {
 		{"the patch goes out once", []string{
 			"Finish by running drydock-patch once",
 			"It takes every change that git does not ignore, so first remove what your runs left behind",
+			"Run it as a command of its own: no pipe, no redirect and nothing that shortens its output, because the patch is collected from that output in the task's record",
 			"When it refuses, remove the cause and run it again. If there is still no patch, say so under LIMITS",
-			"do not paste the patch into your reply",
+			"Do not paste the patch into your reply",
 			"If you wrote no test, do not run it",
 		}},
 		{"the reply", []string{

@@ -21,7 +21,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline b
 - **Not there by default:** isolation between callers. All clients that drydock ships share one identity, so
   everyone who uses them can read everyone else's work.
 - **Off by default, and wider when on:** a [build agent](build-agent.md) has a shell, runs the repository's
-  code and can connect to more places (A13). No real model has run one.
+  code and can connect to more places (A13). A real model has run one three times, on one repository.
 - **Not tested in CI:** how often a real model follows instructions that someone planted in a repository. The
   model in our tests is a mock that follows a script. We measured it once by hand: none of 20 runs followed them.
   That is a small sample, with one model and a weakness that is easy to find

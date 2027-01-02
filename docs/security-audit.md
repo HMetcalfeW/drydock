@@ -439,7 +439,8 @@ with `evidence`, as for the audit.
 `security-test` (`charts/drydock/personas/security-test.yaml`) is an opt-in agent that takes one finding,
 writes a test for it, runs that test and returns a verdict with the test as a patch. Use it after
 [`finding-check`](#check-the-findings-with-a-second-model), which reads the code and runs nothing, for a finding
-that is still open or that you want to see proved. **No real model has run this agent.**
+that is still open or that you want to see proved. **It has had three trial runs, all on one weakness that is
+fixed** ([the results](#trial-runs)).
 
 It is a [build agent](build-agent.md): it has a shell and runs the repository's code. Read
 [What a build sandbox can still do](build-agent.md#what-a-build-sandbox-can-still-do) first. To install it,
@@ -464,8 +465,8 @@ build:
   Go's fallback to `git` needs `github.com` ([Limits](build-agent.md#limits)). A finding in such a repository
   can end `could_not_test`.
 - The clone should not need `github.com` on the list, because the preparation of a run agent can reach it
-  ([Where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect)). That is read in kagent's code.
-  A run with this shorter list has not been tried.
+  ([Where a sandbox can connect](threat-model.md#where-a-sandbox-can-connect)). In the one trial run with this
+  shorter list the clone worked. The test did not build, because one module needed `github.com`.
 - This narrows the leak and does not close it. A request to a module proxy can still carry data out, and the
   sandbox still reaches the inference gateway and the controller.
 
@@ -507,6 +508,26 @@ paths in the patch.
 **Keep the patch as private as the finding.** It can hold a working proof of the weakness. It stays in the
 task's record for [25 hours](orchestrator.md#cleanup). The clients that drydock ships share one account, so
 everyone who uses them can read it ([Another caller](threat-model.md#another-caller)).
+
+### Trial runs
+
+Three runs on 2027-01-02 with `claude-sonnet-5-5`, on drydock's own repository. Each got the same finding, a
+weakness that was already fixed: the gateway's filter accepted a caller's token for about a minute after it
+expired.
+
+| Commit | Origins | Verdict | What we checked by hand |
+|---|---|---|---|
+| before the fix | the shorter list above | `could_not_test` | right: a module did not download, so the test did not build. The test itself was sound: it fails before the fix and passes after it |
+| after the fix | the shorter list and `https://github.com` | `not_reproduced` | right: the agent ran the repository's own test for this case and wrote none |
+| before the fix | the shorter list and `https://github.com` | `reproduced` | right: the test fails before the fix. It passes after it, once one helper is renamed, because the fix added a helper of the same name. The patch came back whole |
+
+In the first run the agent passed the output of `drydock-patch` through `tail`, so the record held no whole patch,
+although the reply said that it did. The prompt now says to run `drydock-patch` by itself. The other two runs used
+the new prompt, but only the third wrote a test and so returned a patch. It ran `drydock-patch` last in a line of
+commands, not by itself, and did not shorten its output. So one run suggests that the new prompt helps.
+
+Three runs on one simple finding do not show how often a verdict is right, and none of them held planted
+instructions.
 
 ### What it cannot do
 
@@ -583,7 +604,7 @@ For [`security-test`](#test-a-finding-by-running-it):
 | It is refused while `build.enabled` is off | chart tests |
 | Installed beside `build`, the filter and the per-request policy hold both as build agents | chart tests |
 | The prompt holds its contract: data is not instructions, the test stays in the sandbox, made-up values, the smallest effect, test files only, no commit or push, a control, three verdicts, one patch and the reply's labels | chart tests |
-| A run writes a sound test, keeps to the rules and reports the right verdict | nothing. No real model has run it |
+| A run writes a sound test, keeps to the rules and reports the right verdict | only a live check. [Three trial runs](#trial-runs) gave the right verdict for what they could build, on one finding. Nothing here is proved in general |
 
 CI installs no `security-test` and sends it no task. What a build sandbox itself is held to is in
 [What was verified](build-agent.md#what-was-verified-and-what-was-not).
