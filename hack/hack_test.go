@@ -1399,10 +1399,26 @@ func TestCheckVersions(t *testing.T) {
 		dockerfile string
 		tf         string
 		aws        string // infra/aws/bedrock/versions.tf; empty means a consistent one
+		locale     string // LANG; empty leaves it unset
+		tofuPin    string // when set, versions.env holds no OPENTOFU_VERSION and the environment gives this one
 		wantCode   int
 		wantStderr []string
 	}{
 		{name: "all consistent", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK, wantStderr: []string{"versions consistent"}},
+		{name: "CRLF line ends", goMod: goModOK, dockerfile: dockerfileOK, tf: strings.ReplaceAll(versionsTFOK, "\n", "\r\n")},
+		{
+			name: "a NUL after the pins", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK + "\x00",
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf holds a byte other than printable ASCII, tab, LF and CR", "1 version mismatch"},
+		},
+		{
+			name: "a letter outside ASCII", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK + "# \u00e9\n", locale: "en_US.UTF-8",
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf holds a byte other than printable ASCII, tab, LF and CR", "1 version mismatch"},
+		},
+		{
+			// versions.env cannot hold a pattern character (lib.sh refuses it), so the environment does.
+			name: "the opentofu version is not a pattern", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK, tofuPin: "1.13.*",
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks '~> 1.13.*'", "3 version mismatch"},
+		},
 		{name: "plain tag form", goMod: goModOK, dockerfile: "FROM golang:1.27.5 AS b\n", tf: versionsTFOK},
 		{
 			name: "go.mod differs", goMod: "module m\n\ngo 1.26.0\n", dockerfile: dockerfileOK, tf: versionsTFOK,
@@ -1475,7 +1491,22 @@ func TestCheckVersions(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
-			res := f.run(t, "check-versions.sh", nil)
+			var env []string
+			if tc.locale != "" {
+				env = append(env, "LANG="+tc.locale)
+			}
+			if tc.tofuPin != "" {
+				data := readFileString(t, filepath.Join(f.root, "install", "versions.env"))
+				var kept []string
+				for _, line := range strings.Split(data, "\n") {
+					if !strings.HasPrefix(line, "OPENTOFU_VERSION=") {
+						kept = append(kept, line)
+					}
+				}
+				f.write(t, "install/versions.env", strings.Join(kept, "\n"))
+				env = append(env, "OPENTOFU_VERSION="+tc.tofuPin)
+			}
+			res := f.run(t, "check-versions.sh", nil, env...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			for _, s := range tc.wantStderr {
 				assert.Contains(t, res.stderr, s)
@@ -1710,6 +1741,10 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 		{
 			name: "KIND_NODE_IMAGE has no version tag", override: "KIND_NODE_IMAGE=kindest/node@sha256:abc\n",
 			wantCode: 1, wantStderr: "KIND_NODE_IMAGE 'kindest/node@sha256:abc' has no tag vX.Y.Z",
+		},
+		{
+			name: "a node tag with a suffix", override: "KIND_NODE_IMAGE=kindest/node:v1.40.2-rc1\nKUBERNETES_VERSION=1.40.2\nKUBERNETES_PATCHED_VERSION=1.40.2\n",
+			eksDefault: "1.40", wantCode: 1, wantStderr: "KIND_NODE_IMAGE 'kindest/node:v1.40.2-rc1' has no tag vX.Y.Z",
 		},
 		{
 			name: "KIND_NODE_IMAGE is unset", override: "unset KIND_NODE_IMAGE\n",
