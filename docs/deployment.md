@@ -58,7 +58,7 @@ from the mock, beside the models of your file. The gateway answers any other mod
 ```sh
 hack/secret.sh set ANTHROPIC_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
 make up                                    # skip if the cluster is already up
-make profile INFERENCE_PROFILE=anthropic   # reads the key once: one keychain prompt, click Allow
+make profile INFERENCE_PROFILE=anthropic   # first apply: one keychain prompt, click Allow
 make task TASK="Say hello"                 # billed; no prompt, the token comes from kubectl create token
 ```
 
@@ -67,12 +67,60 @@ make task TASK="Say hello"                 # billed; no prompt, the token comes 
   limit with Anthropic first.
 - On macOS the key is stored with no trusted application, so every read shows a keychain prompt. Click Allow,
   never Always Allow. Deny a prompt that appears when you did not just apply a profile.
-- With no key stored, `make profile` exits 2 and prints the store command. A key exported in your shell is
-  ignored, with a warning.
+- Off CI the key is read only while the cluster has no Secret `anthropic-api-key`. A later apply keeps the
+  Secret, prints one line that names it and reads nothing. The same holds for `openrouter-api-key`.
+- To replace a key, run `hack/secret.sh set ANTHROPIC_API_KEY`, then `hack/profile.sh --rotate-keys anthropic`
+  with your usual selection and `DRYDOCK_VALUES`. `make profile` has no such flag, so it does not pick up a key
+  that changed only in the keyring. Revoking a key at the provider and changing it in the keyring does not
+  change the copy in the cluster; the rotate command does.
+- With no key stored and no Secret in the cluster, `make profile` exits 2 and prints the store command. A key
+  exported in your shell is ignored, with a warning.
 - Claude Opus 5.6 needs 30-day data retention. If your organization cannot use it,
   [keep `claude-opus-5-5`](#keep-claude-opus-5-5).
 - `make profile INFERENCE_PROFILE=mock` goes back to the mock.
 - This check is manual. CI never calls Anthropic.
+
+## A server that nobody sits at
+
+On a server that you reach only over SSH, the first key cannot come from the keyring, because nobody can
+answer the prompt. Make the Secret by hand, once. Later applies keep it and do not read the keyring for it.
+This block has not been run on a live server.
+
+If the cluster is not up yet, run `make up` first. It installs the mock, needs no key and creates the namespace
+`drydock-inference`. Then run this in an interactive SSH session, in the root of the checkout. For OpenRouter,
+set `S=openrouter-api-key`:
+
+```sh
+/bin/bash -p -c '
+  S=anthropic-api-key
+  unset T
+  pinned_kubectl() { .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n drydock-inference "$@"; }
+  [ -x .bin/kubectl ] || { echo "Run this in the root of the drydock checkout. Nothing was stored." >&2; exit 1; }
+  pinned_kubectl get namespace drydock-inference >/dev/null ||
+    { echo "The cluster does not answer, or has no namespace drydock-inference. Nothing was stored." >&2; exit 1; }
+  printf "API key (hidden): " >&2
+  IFS= read -rs T; echo >&2
+  [[ -n $T && $T != *[[:space:]]* ]] || { echo "Paste the key alone, with no Bearer prefix. Nothing was stored." >&2; exit 1; }
+  set -o pipefail
+  printf "%s" "$T" |
+    pinned_kubectl create secret generic "$S" --from-file=Authorization=/dev/stdin --dry-run=client -o yaml |
+    pinned_kubectl apply --server-side -f - >/dev/null || { echo "Storing it failed." >&2; exit 1; }
+  echo "Stored $S."
+'
+```
+
+The key is in no argument, exported variable, shell history or file. On a cluster that is not drydock's kind
+cluster, use your own kubeconfig and context in `pinned_kubectl`. Then apply as usual, for example
+`make profile INFERENCE_PROFILE=anthropic`, with your `DRYDOCK_VALUES` if you have a deployment file.
+
+The block writes the same Secret as `profiles/secrets/k8s/put-secret.sh`: one entry, `Authorization`, whose
+value is the raw key with no `Bearer ` prefix, written by a server-side apply under kubectl's default field
+manager. So the script can replace the value later (`hack/profile.sh --rotate-keys`), and so can the block, run
+again. A Secret made with `kubectl create` or `kubectl replace` belongs to another field manager, and a
+server-side apply of a new value is refused as a conflict: delete that Secret, then run the block.
+
+To replace the key on the server, run the block with the new key, then revoke the old one. `make down` deletes
+the cluster and the Secret with it, so make it again after the next `make up`.
 
 ## Write your file
 
