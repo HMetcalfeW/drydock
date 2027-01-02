@@ -548,7 +548,7 @@ func TestExistingAdminEKS(t *testing.T) {
 		dir := filepath.Join(f.kr, "aws bin")
 		stub, err := os.ReadFile(filepath.Join(f.awsDir(), "aws"))
 		require.NoError(t, err)
-		writeFile(t, filepath.Join(dir, "aws"), string(stub), 0o700)
+		f.writeStub(t, filepath.Join(dir, "aws"), strings.TrimPrefix(string(stub), stubHead(sharedScripts.strays(t))))
 		libPath := filepath.Join(f.root, "hack", "lib.sh")
 		lib, err := os.ReadFile(libPath) //nolint:gosec // the fixture's own copy
 		require.NoError(t, err)

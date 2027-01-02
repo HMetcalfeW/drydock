@@ -78,7 +78,7 @@ func wsCredsWith(field string, value any) map[string]any {
 // unless AWS_CLI_HISTORY_FILE names another, and only warns when it cannot open it.
 func (f *fixture) awsStub(t *testing.T) {
 	t.Helper()
-	writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\nREC='"+f.rec+"'\nKR='"+f.kr+"'\n"+
+	f.writeStub(t, filepath.Join(f.awsDir(), "aws"),
 		`if [ "$1" = --version ]; then
   v=2.15.30; [ ! -f "$KR/aws-version" ] || v="$(/bin/cat "$KR/aws-version")"
   case "$v" in 1.*) echo "aws-cli/$v Python/3.9.6 Darwin/23.0.0 botocore/1.29.0" >&2 ;; *) echo "aws-cli/$v Python/3.11.8 Darwin/23.3.0 exe/arm64 prompt/off" ;; esac
@@ -96,7 +96,7 @@ fi
 [ ! -f "$KR/aws-response" ] || /bin/cat "$KR/aws-response"
 rc=0; [ ! -f "$KR/aws-rc" ] || rc="$(/bin/cat "$KR/aws-rc")"
 exit "$rc"
-`, 0o700)
+`)
 }
 
 // awsAnswers sets what the stub aws prints on stdout, and awsFails what it prints on stderr and exits with.
