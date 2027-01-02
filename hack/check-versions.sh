@@ -323,6 +323,164 @@ check_gateway_template() {
   done <<<"$pins"
 }
 
+# custom_gcl_pins FILE emits `<key>\t=<val>=` lines for the top-level `version:` and the
+# `github.com/HMetcalfeW/nilguard` plugin entry under `plugins:`.
+custom_gcl_pins() {
+  local file="$1"
+  awk -v q="'" '
+    function strip_val(raw,   val, c, i, tail) {
+      val = raw
+      sub(/^[[:space:]]+/, "", val)
+      c = substr(val, 1, 1)
+      if (c == "\"" || c == q) {
+        val = substr(val, 2)
+        i = index(val, c)
+        if (i > 0) {
+          tail = substr(val, i + 1)
+          if (tail ~ /^[[:space:]]*(#.*)?$/) {
+            return substr(val, 1, i - 1)
+          }
+        }
+        sub(/[[:space:]]+$/, "", raw)
+        return raw
+      }
+      sub(/[[:space:]]+#.*$/, "", val)
+      sub(/[[:space:]]+$/, "", val)
+      return val
+    }
+    function append_val(cur, cnt, val) {
+      return cnt == 1 ? val : cur "," val
+    }
+    function flush_item() {
+      if (in_item && item_mod == "github.com/HMetcalfeW/nilguard") {
+        ng_count++
+        ng_ver = (item_ver_n == 0 ? "<none>" : item_ver)
+        ng_imp = (item_imp_n == 0 ? "<none>" : item_imp)
+      }
+      in_item = 0
+      dash_indent = -1
+      item_indent = -1
+      item_mod = ""
+      item_mod_n = 0
+      item_ver = ""
+      item_ver_n = 0
+      item_imp = ""
+      item_imp_n = 0
+    }
+    function handle_item_kv(kv,   v) {
+      if (kv ~ /^module:[[:space:]]*/) {
+        v = kv
+        sub(/^module:[[:space:]]*/, "", v)
+        item_mod_n++
+        item_mod = append_val(item_mod, item_mod_n, strip_val(v))
+      } else if (kv ~ /^version:[[:space:]]*/) {
+        v = kv
+        sub(/^version:[[:space:]]*/, "", v)
+        item_ver_n++
+        item_ver = append_val(item_ver, item_ver_n, strip_val(v))
+      } else if (kv ~ /^import:[[:space:]]*/) {
+        v = kv
+        sub(/^import:[[:space:]]*/, "", v)
+        item_imp_n++
+        item_imp = append_val(item_imp, item_imp_n, strip_val(v))
+      }
+    }
+    { sub(/\r$/, "") }
+    /^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+    /^version:[[:space:]]*/ {
+      flush_item()
+      in_plugins = 0
+      v = $0
+      sub(/^version:[[:space:]]*/, "", v)
+      gcl_ver_n++
+      gcl_ver = append_val(gcl_ver, gcl_ver_n, strip_val(v))
+      next
+    }
+    /^plugins:[[:space:]]*(#.*)?$/ {
+      flush_item()
+      in_plugins = 1
+      next
+    }
+    /^[^[:space:]#-]/ {
+      flush_item()
+      in_plugins = 0
+      next
+    }
+    in_plugins {
+      match($0, /^[ ]*/)
+      ind = RLENGTH
+      rest = substr($0, ind + 1)
+      if (rest ~ /^-[[:space:]]+/ || rest ~ /^-$/) {
+        if (!in_item || ind == dash_indent) {
+          flush_item()
+          in_item = 1
+          dash_indent = ind
+          after = rest
+          sub(/^-[[:space:]]*/, "", after)
+          if (after != "" && after !~ /^#/) {
+            match(rest, /^-[[:space:]]*/)
+            item_indent = ind + RLENGTH
+            handle_item_kv(after)
+          }
+          next
+        }
+      }
+      if (in_item) {
+        if (ind <= dash_indent) {
+          flush_item()
+          in_plugins = 0
+          next
+        }
+        if (item_indent < 0) {
+          item_indent = ind
+        }
+        if (ind == item_indent) {
+          handle_item_kv(rest)
+        }
+      }
+    }
+    END {
+      flush_item()
+      print "gcl_version\t=" (gcl_ver_n == 0 ? "<none>" : gcl_ver) "="
+      print "nilguard_count\t=" (ng_count + 0) "="
+      print "nilguard_version\t=" (ng_count == 1 ? ng_ver : "<none>") "="
+      print "nilguard_import\t=" (ng_count == 1 ? ng_imp : "<none>") "="
+    }
+  ' "$file"
+}
+
+check_custom_gcl() {
+  local file="$ROOT/.custom-gcl.yml" pins key val
+  local gcl_ver="<none>" ng_count=0 ng_ver="<none>" ng_imp="<none>"
+  local want_gcl="v${GOLANGCI_LINT_VERSION:-}" want_ng="v${NILGUARD_VERSION:-}"
+  local want_imp="github.com/HMetcalfeW/nilguard/golangci"
+  [ -f "$file" ] || {
+    fail ".custom-gcl.yml is missing"
+    return 0
+  }
+  pins="$(custom_gcl_pins "$file")"
+  while IFS=$'\t' read -r key val; do
+    val="${val#=}"
+    val="${val%=}"
+    case "$key" in
+      gcl_version) gcl_ver="$val" ;;
+      nilguard_count) ng_count="$val" ;;
+      nilguard_version) ng_ver="$val" ;;
+      nilguard_import) ng_imp="$val" ;;
+    esac
+  done <<<"$pins"
+  [ -n "${GOLANGCI_LINT_VERSION:-}" ] && [ "$gcl_ver" = "$want_gcl" ] ||
+    fail ".custom-gcl.yml has version '$gcl_ver', versions.env GOLANGCI_LINT_VERSION is '${GOLANGCI_LINT_VERSION:-<unset>}' (want '$want_gcl')"
+  if [ "$ng_count" -ne 1 ]; then
+    fail ".custom-gcl.yml has $ng_count plugin entries for github.com/HMetcalfeW/nilguard, need 1"
+    return 0
+  fi
+  [ -n "${NILGUARD_VERSION:-}" ] && [ "$ng_ver" = "$want_ng" ] ||
+    fail ".custom-gcl.yml has nilguard plugin version '$ng_ver', versions.env NILGUARD_VERSION is '${NILGUARD_VERSION:-<unset>}' (want '$want_ng')"
+  [ "$ng_imp" = "$want_imp" ] ||
+    fail ".custom-gcl.yml has nilguard plugin import '$ng_imp', want '$want_imp'"
+}
+
 # The lint tools come from .bin/ (hack/tools.sh, verified by checksum). A .bin/ left over from an
 # older pin would lint with the wrong version, so a present but stale tool fails here; an absent one
 # is reported by `make lint-prereqs`.
@@ -365,6 +523,7 @@ check_oci_digests
 check_metrics_server_pins
 check_gateway_template charts/drydock/templates/inference/gateway.yaml
 check_gateway_template charts/drydock/templates/orchestration/gateway.yaml
+check_custom_gcl
 check_bin_tool tofu OPENTOFU_VERSION "$OPENTOFU_VERSION"
 check_bin_tool tflint TFLINT_VERSION "$TFLINT_VERSION"
 check_bin_tool golangci-lint GOLANGCI_LINT_VERSION "$GOLANGCI_LINT_VERSION"

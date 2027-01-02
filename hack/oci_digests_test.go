@@ -808,6 +808,7 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.writeGatewayTemplates(t)
 			f.writeEKSModule(t)
+			f.writeCustomGCL(t)
 			if tc.mutate != nil {
 				tc.mutate(t, f)
 			}
@@ -835,6 +836,7 @@ func TestCheckVersionsOCIDigestsOrder(t *testing.T) {
 	f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 	f.writeGatewayTemplates(t)
 	f.writeEKSModule(t)
+	f.writeCustomGCL(t)
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	chart := "ghcr.io/kagent-dev/substrate/helm/substrate:" + pins["SUBSTRATE_VERSION"]
 	f.editRecord(t, chart, "unused:1 latest")
