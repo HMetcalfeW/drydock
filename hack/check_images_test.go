@@ -149,6 +149,10 @@ func TestCheckImagesSnapshotStore(t *testing.T) {
 	const notScratch = "images/snapshot-store/Dockerfile does not end in a 'FROM scratch' stage"
 	const noStage = "images/snapshot-store/Dockerfile has no single 'FROM <kagent golang-adk>@sha256:<digest> AS kagent' stage"
 	own := readRepoFile(t, "images", "snapshot-store", "Dockerfile")
+	const otherSource = ", which is not one of its stages kagent, tree and build"
+	allStages := strings.Replace(matching, "FROM scratch\n", "FROM golang@sha256:"+digestB+" AS tree\n"+
+		"RUN --mount=type=bind,from=kagent,target=/k true\nFROM scratch\nCOPY --from=tree /a /a\nCOPY --from=build /b /b\n"+
+		"# COPY --from=alpine would bring another git\n", 1)
 	ownDigest := regexp.MustCompile(regexp.QuoteMeta(adkRepo) + `[a-f0-9]{64}`).FindString(own)
 	require.NotEmpty(t, ownDigest)
 	for _, tc := range []struct {
@@ -161,6 +165,17 @@ func TestCheckImagesSnapshotStore(t *testing.T) {
 		{name: "base matches", dockerfile: matching, configMap: good, wantStderr: "snapshot-store base image matches kagent"},
 		{name: "the repository's own Dockerfile", dockerfile: own, configMap: configMapOf(harnessRepo+digestA, ownDigest),
 			wantStderr: "snapshot-store base image matches kagent"},
+		{name: "every source is a stage of its own", dockerfile: allStages, configMap: good, wantStderr: "snapshot-store base image matches kagent"},
+		{name: "a copy from another image", dockerfile: matching + "COPY --from=docker.io/library/alpine:3.24 /usr/bin/git /usr/bin/git\n",
+			configMap: good, wantCode: 1, wantStderr: "copies from 'docker.io/library/alpine:3.24'" + otherSource},
+		{name: "a copy from a stage by number", dockerfile: matching + "COPY --from=0 /usr/bin/git /usr/bin/git\n",
+			configMap: good, wantCode: 1, wantStderr: "copies from '0'" + otherSource},
+		{name: "a copy from another image in upper case", dockerfile: matching + "copy --FROM=alpine /usr/bin/git /usr/bin/git\n",
+			configMap: good, wantCode: 1, wantStderr: "copies from 'alpine'" + otherSource},
+		{name: "a mount from another image", dockerfile: matching + "RUN --mount=type=bind,From=alpine,target=/a cp /a/usr/bin/git /usr/bin/git\n",
+			configMap: good, wantCode: 1, wantStderr: "copies from 'alpine'" + otherSource},
+		{name: "a copy from a stage that the file does not declare", dockerfile: matching + "COPY --from=tree /a /a\n",
+			configMap: good, wantCode: 1, wantStderr: "copies from 'tree'" + otherSource},
 		{name: "base is stale", dockerfile: matching, configMap: configMapOf(harnessRepo+digestA, adkRepo+digestB),
 			wantCode: 1, wantStderr: "images/snapshot-store/Dockerfile takes git from " + adkRepo + digestA},
 		{name: "base is a tag", dockerfile: strings.Replace(matching, adkRepo+digestA, "ghcr.io/kagent-dev/kagent/golang-adk:1.1.0", 1), configMap: good,

@@ -3,12 +3,12 @@
 #
 # Checks the snapshot store image that this checkout builds (images/snapshot-store/Dockerfile): that it stays
 # minimal, that the store and git run in it and that a vulnerability scanner can see what is in it. `make image`
-# runs it. For linux/amd64 and linux/arm64 it fails unless the image holds exactly the files of want_files; the
-# store, git, the loader and the libraries are ELF files of the platform's machine; others may execute the store,
-# git and the loader; its package record names git, musl, pcre2 and zlib and nothing else; and os-release says
-# alpine. On the Docker server's own platform it also fails unless the user is 65532:65532, the store, started
-# with no configuration, exits saying that DRYDOCK_SNAPSHOT_ROOT must be set, git is the version of the record
-# and the git commands of internal/snapshotstore work. Both run with no network, a read-only root and no
+# and `image-scan.sh --built` run it. For linux/amd64 and linux/arm64 it fails unless the image holds exactly the
+# files of want_files; the store, git, the loader and the libraries are ELF files of the platform's machine; others
+# may execute the store, git and the loader; its package record names git, musl, pcre2 and zlib and nothing else;
+# and os-release says alpine. On the Docker server's own platform it also fails unless the user is 65532:65532, the
+# store, started with no configuration, exits saying that DRYDOCK_SNAPSHOT_ROOT must be set, git is the version of
+# the record and the git commands of internal/snapshotstore work. Both run with no network, a read-only root and no
 # capabilities. Nothing of the other platform is run.
 #
 # The build context holds tracked files only (check_snapshot_files). It makes no cluster call and reads no secret,
@@ -50,7 +50,7 @@ trap cleanup EXIT
 build() {
   local platform="$1"
   shift
-  docker build --provenance=false --sbom=false -q --platform "$platform" -f "$ROOT/$DOCKERFILE" "$@" "$ROOT" >/dev/null ||
+  docker build --provenance=false --sbom=false --platform "$platform" -f "$ROOT/$DOCKERFILE" "$@" "$ROOT" >/dev/null ||
     die "docker build of the snapshot store for $platform failed; fix the error above"
 }
 
@@ -144,12 +144,12 @@ said="$(docker logs "$STORE" 2>&1)" || die "docker cannot read the log of the st
   die "the store in the linux/$server image did not fail on its missing DRYDOCK_SNAPSHOT_ROOT (exit status ${state#exited }, log: ${said:-none}); fix $DOCKERFILE or cmd/snapshot-store"
 
 # The container keeps a tmpfs while git runs in it, as the store's volume keeps its repositories: its own git
-# waits for input that never comes, and the commands run beside it, in the store's environment (git.go).
+# waits for input that never comes, and the commands run beside it, with the variables the store sets for git
+# (git.go). PATH stays the image's, on which the store looks git up.
 docker run -d -i --name "$NAME" --network none --read-only --cap-drop ALL \
   --tmpfs /w:rw,uid=65532,gid=65532,mode=0700 \
   -e HOME=/w -e LANG=C -e GIT_CONFIG_GLOBAL=/dev/null -e GIT_CONFIG_NOSYSTEM=1 -e GIT_TERMINAL_PROMPT=0 \
-  -e GIT_ALLOC_LIMIT=64m -e GIT_AUTHOR_NAME=check -e GIT_AUTHOR_EMAIL=check@example.com \
-  -e GIT_COMMITTER_NAME=check -e GIT_COMMITTER_EMAIL=check@example.com \
+  -e GIT_ALLOC_LIMIT=64m \
   --entrypoint git "$IMAGE" hash-object --stdin >/dev/null ||
   die "git does not start in the linux/$server image; fix $DOCKERFILE"
 
@@ -166,7 +166,7 @@ git_in init --quiet --bare --template= --initial-branch=main /w/source.git </dev
 git_in init --quiet --bare --template= --initial-branch=main /w/store.git </dev/null
 blob="$(git_in --git-dir=/w/source.git hash-object -w --stdin <<<check)"
 tree="$(printf '100644 blob %s\tfile\n' "$blob" | git_in --git-dir=/w/source.git mktree)"
-commit="$(git_in --git-dir=/w/source.git commit-tree "$tree" -m check </dev/null)"
+commit="$(git_in -c user.name=check -c user.email=check@example.com --git-dir=/w/source.git commit-tree "$tree" -m check </dev/null)"
 git_in --git-dir=/w/source.git pack-objects --quiet --revs --stdout <<<"$commit" >"$SCRATCH_HOME/pack"
 git_in --git-dir=/w/store.git index-pack --fsck-objects --stdin <"$SCRATCH_HOME/pack" >/dev/null
 git_in --git-dir=/w/store.git update-ref refs/heads/main "$commit" </dev/null

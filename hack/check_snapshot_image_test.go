@@ -3,6 +3,7 @@ package hack_test
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -92,6 +93,13 @@ func csiFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "check-snapshot-image.sh")
 	f.gitInit(t)
+	csiImage(t, f)
+	return f
+}
+
+// csiImage gives f the docker stand-in and the file trees that it builds.
+func csiImage(t *testing.T, f *fixture) {
+	t.Helper()
 	f.stub(t, "docker", csiDocker)
 	for arch, of := range map[string]struct {
 		loader  string
@@ -114,7 +122,6 @@ func csiFixture(t *testing.T) *fixture {
 			csiChmod(t, filepath.Join(tree, program), 0o755)
 		}
 	}
-	return f
 }
 
 // gitCalls are the git commands the script ran in the image, their arguments joined by spaces.
@@ -151,14 +158,15 @@ func TestCheckSnapshotImagePasses(t *testing.T) {
 			assert.Contains(t, res.stderr, "git 2.54.1 works on linux/"+tc.platform)
 
 			calls := strings.Join(f.callsTo(t, "docker"), "\n")
-			build := "docker\tbuild\t--provenance=false\t--sbom=false\t-q\t--platform\t"
+			build := "docker\tbuild\t--provenance=false\t--sbom=false\t--platform\t"
 			dockerfile := "\t-f\t" + filepath.Join(f.root, "images", "snapshot-store", "Dockerfile")
 			for _, arch := range []string{"amd64", "arm64"} {
 				assert.Contains(t, calls, build+"linux/"+arch+dockerfile+"\t--output\ttype=tar,dest=")
 			}
 			assert.Regexp(t, regexp.QuoteMeta(build+"linux/"+tc.platform+dockerfile+"\t-t\t")+`drydock/snapshot-store:check-\d+\t`, calls)
 			assert.Regexp(t, `docker\trun\t-d\t-i\t--name\tdrydock-snapshot-check-\d+\t--network\tnone\t--read-only\t--cap-drop\tALL\t`, calls)
-			assert.Contains(t, calls, "\t-e\tGIT_CONFIG_NOSYSTEM=1\t")
+			assert.Contains(t, calls, "\t-e\tHOME=/w\t-e\tLANG=C\t-e\tGIT_CONFIG_GLOBAL=/dev/null\t-e\tGIT_CONFIG_NOSYSTEM=1"+
+				"\t-e\tGIT_TERMINAL_PROMPT=0\t-e\tGIT_ALLOC_LIMIT=64m\t--entrypoint\tgit\t", "git gets the store's variables and no identity")
 			assert.Regexp(t, `(?m)^docker\trun\t-d\t--name\tdrydock-snapshot-check-\d+-store\t--network\tnone\t--read-only\t--cap-drop\tALL\tdrydock/snapshot-store:check-\d+$`,
 				calls, "the store is started with its own entrypoint, as locked down as git")
 			assert.Regexp(t, `docker\trm\t-f\tdrydock-snapshot-check-\d+\tdrydock-snapshot-check-\d+-store`, calls, "the containers are removed")
@@ -170,7 +178,7 @@ func TestCheckSnapshotImagePasses(t *testing.T) {
 				"init --quiet --bare --template= --initial-branch=main /w/store.git",
 				"--git-dir=/w/source.git hash-object -w --stdin",
 				"--git-dir=/w/source.git mktree",
-				"--git-dir=/w/source.git commit-tree " + csiTree + " -m check",
+				"-c user.name=check -c user.email=check@example.com --git-dir=/w/source.git commit-tree " + csiTree + " -m check",
 				"--git-dir=/w/source.git pack-objects --quiet --revs --stdout",
 				"--git-dir=/w/store.git index-pack --fsck-objects --stdin",
 				"--git-dir=/w/store.git update-ref refs/heads/main " + csiCommit,
@@ -354,5 +362,41 @@ func TestCheckSnapshotImageStopsBeforeDocker(t *testing.T) {
 		assert.Equal(t, 2, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "usage: check-snapshot-image.sh")
 		assert.Empty(t, f.callsTo(t, "docker"))
+	})
+}
+
+// TestCheckSnapshotImageScriptEnvironment: nothing of the caller's environment or of .bin steers the script.
+func TestCheckSnapshotImageScriptEnvironment(t *testing.T) {
+	t.Parallel()
+	t.Run("a planted .bin and a hostile environment have no effect", func(t *testing.T) {
+		t.Parallel()
+		f := csiFixture(t)
+		for _, tool := range []string{"docker", "git", "tar", "od"} {
+			plant(t, f, tool)
+		}
+		env, markers := hostileEnv(t, f)
+		res := f.runRelative(t, "check-snapshot-image.sh", nil, env...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Empty(t, f.plantedRuns(t))
+		for _, marker := range markers {
+			assert.NoFileExists(t, marker)
+		}
+		assert.NotEmpty(t, f.callsTo(t, "docker"), "the system's docker, here the stub, built the image")
+	})
+	t.Run("docker gets the fixed socket and no default platform of the caller", func(t *testing.T) {
+		t.Parallel()
+		f := csiFixture(t)
+		// Not f.run: its test seam would export the variable again after the script dropped it.
+		cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "check-snapshot-image.sh")) //nolint:gosec // fixture script
+		cmd.Env = f.env("DOCKER_DEFAULT_PLATFORM=linux/386", "DOCKER_HOST=tcp://example.test:2375")
+		res := f.finish(t, "check-snapshot-image.sh", cmd)
+		require.Equal(t, 0, res.code, res.stderr)
+		envs := f.childEnvs(t, "docker")
+		require.NotEmpty(t, envs)
+		for _, env := range envs {
+			assert.NotContains(t, env, "DOCKER_DEFAULT_PLATFORM")
+			assert.Equal(t, "unix://"+f.sock, env["DOCKER_HOST"])
+			assert.NotEqual(t, f.rec, env["HOME"], "a scratch home")
+		}
 	})
 }

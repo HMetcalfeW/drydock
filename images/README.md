@@ -222,9 +222,10 @@ chart runs it as the store for uploaded folders, Deployment `drydock-snapshots`,
 - **Vulnerability scan.** The nightly runs `make scan-built` on the image that `main` builds, and
   `make scan-published` on the released one.
 - **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the `kagent` stage differs from
-  `harnessImages.kagent` in the pinned kagent chart, or when the final stage is not `FROM scratch`. It needs
-  network access to ghcr.io. `make lint` (`hack/check-versions.sh`) checks the Go tag. The build scripts refuse
-  to build from files that git does not track.
+  `harnessImages.kagent` in the pinned kagent chart, when the final stage is not `FROM scratch`, or when a
+  `from=` names anything but the stages `kagent`, `tree` and `build`. It needs network access to ghcr.io.
+  `make lint` (`hack/check-versions.sh`) checks the Go tag. The build scripts refuse to build from files that git
+  does not track.
 - **Looking inside.** `kubectl exec` has no shell to start here. Add a debug container that has one. The Pod
   shares its process namespace and the debug container runs as the store's user, so it can read the store's
   files under `/proc`. Those files include users' source.

@@ -9,11 +9,12 @@
 #        hack/image-scan.sh --built      build the snapshot store as this checkout has it and scan that
 #        hack/image-scan.sh --platform   report on every upstream image that the platform runs (renders four charts)
 #
-# --built needs Docker and no registry: it builds the store's image for both platforms from tracked files, saves each
-# to a file in the scratch directory for Grype and removes the tags it made. The acceptances that count are those of
+# --built needs Docker: it runs hack/check-snapshot-image.sh, then builds the store's image for both platforms from
+# tracked files, saves each to a file in the scratch directory for Grype and removes the tags it made. Grype reads
+# no image from a registry, but a cold build pulls the base images. The acceptances that count are those of
 # snapshot-store. --published tells what the released images hold, this mode whether a release would hold it too.
-# With --built a report that does not name alpine as the image's distribution is a scan that did not complete:
-# Grype matches no package of a distribution it does not recognise, so such a report would look clean.
+# An image that fails the check is not scanned: Grype reports no match for one with no package record, so such an
+# image would look clean.
 #
 # IMAGE is a name such as snapshot-store. REF is that image pinned by digest on localhost:5000 (read over HTTP) or
 # ghcr.io. The only variable of the caller it keeps is GITHUB_STEP_SUMMARY (see clean_env in lib.sh), so Grype
@@ -41,10 +42,10 @@
 # day, UTC) and reason (10 to 200 characters). An expired entry fails every scan of drydock's own images.
 #
 # Exit status: 0 passed (with --platform, every scan completed, whatever it found); 1 a scan that did not
-# complete, too little room or an unverified tool, with --built a failed build or a source file that git does not
-# track, with --platform a chart that could not be rendered or a GITHUB_STEP_SUMMARY that cannot be written, and
-# without --platform an unaccepted finding, an expired acceptance or a published list with no image; 2 a usage
-# error, or a reference, a name or a file that breaks the rules above
+# complete, too little room or an unverified tool, with --built a failed image check, a failed build or a source
+# file that git does not track, with --platform a chart that could not be rendered or a GITHUB_STEP_SUMMARY that
+# cannot be written, and without --platform an unaccepted finding, an expired acceptance or a published list with
+# no image; 2 a usage error, or a reference, a name or a file that breaks the rules above
 # (with --platform, a list that is malformed or has no image, a missing values file or record of a chart, a chart
 # line that breaks the rules above, a chart that renders no image, or a kagent or substrate chart that pins none by
 # digest).
@@ -229,8 +230,7 @@ use_grype() {
 }
 
 # findings SOURCE PLATFORM INSECURE IDS: scans one platform of SOURCE and prints one line per finding, tagged below,
-# accepted (its id is in the JSON list IDS) or found. It fails when Grype gave no report that can be read and,
-# with --built, when the report does not name alpine as the distribution.
+# accepted (its id is in the JSON list IDS) or found. It fails when Grype gave no report that can be read.
 findings() {
   GRYPE_DB_CACHE_DIR="$SCRATCH_HOME/grype-db" GRYPE_CHECK_FOR_APP_UPDATE=false \
     GRYPE_REGISTRY_INSECURE_USE_HTTP="$3" TMPDIR="$SCRATCH_HOME/tmp" \
@@ -254,12 +254,7 @@ findings() {
       | unique[]
     else error("not a report with a list of matches, each with an id without spaces and a severity that Grype defines")
     end
-  ' "$SCRATCH_HOME/report.json" || return 1
-  # Only --built knows its image: the others scan distroless images too, and some with no distribution.
-  [ "$mode" != built ] || "$jq" -e '.distro.name? == "alpine"' "$SCRATCH_HOME/report.json" >/dev/null || {
-    log "error: the scanner did not recognise the image as Alpine, so it matched none of its packages"
-    return 1
-  }
+  ' "$SCRATCH_HOME/report.json"
 }
 
 # The tags that build_snapshot_store makes.
@@ -278,11 +273,15 @@ build_snapshot_store() {
   require_cmd docker "install Docker"
   use_docker_host
   use_docker_buildx
+  # Grype calls an image with no package record clean. The check refuses such an image, and what is scanned here is
+  # built from the same Dockerfile and context.
+  "$ROOT/hack/check-snapshot-image.sh" ||
+    die "the snapshot store image failed hack/check-snapshot-image.sh (error above), so a scan would prove nothing about such an image"
   trap remove_built EXIT
   for arch in amd64 arm64; do
     tag="drydock/snapshot-store:scan-$$-$arch"
     built+=("$tag")
-    docker build --provenance=false --sbom=false -q --platform "linux/$arch" \
+    docker build --provenance=false --sbom=false --platform "linux/$arch" \
       -f "$ROOT/images/snapshot-store/Dockerfile" -t "$tag" "$ROOT" >/dev/null ||
       die "docker build of the snapshot store for linux/$arch failed; fix the error above"
     docker save -o "$SCRATCH_HOME/built-$arch.tar" "$tag" ||
