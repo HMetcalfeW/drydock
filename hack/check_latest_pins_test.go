@@ -521,6 +521,16 @@ func TestCheckLatestPinsRemovesOnlyItsOwnScratchDirectory(t *testing.T) {
 	}
 }
 
+// Status 1 says that a pin is behind, so a directory that cannot be removed must not become the script's status.
+func TestCheckLatestPinsKeepsItsStatusWhenTheCleanupFails(t *testing.T) {
+	t.Parallel()
+	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+	f.stub(t, "rm", "exit 1")
+	res := f.run(t, "check-latest-pins.sh", nil)
+	assert.Equal(t, 0, res.code, res.stderr)
+	assert.NotEmpty(t, f.callsTo(t, "rm"), "the cleanup ran")
+}
+
 // This test counts real time, so it is not parallel.
 func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
 	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))

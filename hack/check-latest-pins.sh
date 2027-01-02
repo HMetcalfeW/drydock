@@ -39,7 +39,7 @@ on_signal() {
 }
 trap 'on_signal 2' INT
 trap 'on_signal 15' TERM
-trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; [ -z "$SCRATCH" ] || rm -rf "$SCRATCH"; exit "$rc"' EXIT
+trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; [ -z "$SCRATCH" ] || rm -rf "$SCRATCH" || true; exit "$rc"' EXIT
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
