@@ -26,6 +26,8 @@
 STARTED=0
 # The process group of the fetch in progress, empty when none is running (see fetch_tags).
 FETCH_PID=""
+# The directory the EXIT trap removes. Empty until mktemp makes it, so that one the caller exports is never removed.
+SCRATCH=""
 # on_signal NUMBER: the fetch has its own process group, so a signal sent to this script does not reach it; kill
 # the group (already gone is fine), then exit with the usual status for the signal. The EXIT trap still runs.
 on_signal() {
@@ -37,7 +39,7 @@ on_signal() {
 }
 trap 'on_signal 2' INT
 trap 'on_signal 15' TERM
-trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; rm -rf "${SCRATCH:-}"; exit "$rc"' EXIT
+trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; [ -z "$SCRATCH" ] || rm -rf "$SCRATCH" || true; exit "$rc"' EXIT
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
