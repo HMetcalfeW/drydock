@@ -77,6 +77,14 @@ unless the agent is rebound. It is another billed run, so the approval check in 
 again. Pass `finding-check` as `agent`. It sends the findings and the files it reads to its model's provider. A
 `not_proven` from it does not refute. Read a `refuted` finding before you drop it.
 
+Optional: `security-test` writes a test for one finding and runs it
+([Test a finding by running it](../../../docs/security-audit.md#test-a-finding-by-running-it)). Use it after
+`finding-check`, for a finding that is still open or that the person wants proved. It is a build agent that runs
+the repository's code, so the person turns it on. It is another billed run, so the approval check in section 1,
+step 3, applies again. It takes a public repository only. Pass `security-test` as `agent`. Its verdict is its
+own report: read the test before you run it. `not_reproduced` does not refute by itself. The patch can hold a
+working proof, so keep it as confidential as the finding.
+
 ## 3. Before any upstream report
 
 Do all of these, in order, for a Confirmed finding:
