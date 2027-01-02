@@ -561,10 +561,10 @@ jobs:
         timeout-minutes: 25
         run: make scan-published
 
-      # The published scan tells what people run now, this one whether a release would fix it: it builds the
-      # snapshot store as main has it, whose git and libraries are copied from kagent's image. The other two of
-      # ours, a Go program on a distroless base, are scanned only as published. It runs also when the step before
-      # it failed.
+      # The published scan covers the released images on its list, this one tells whether a release would fix what
+      # it finds: it builds the snapshot store as main has it, whose git and libraries are copied from kagent's
+      # image. The other two of ours, a Go program on a distroless base, are scanned only as published. It runs
+      # also when the step before it failed.
       - name: Scan the image that main builds
         if: ${{ !cancelled() }}
         timeout-minutes: 20
