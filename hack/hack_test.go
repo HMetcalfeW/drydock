@@ -65,6 +65,8 @@ type fixture struct {
 	t      *testing.T
 	kr     string // the fixture's keyring tools (security, secret-tool) and their store
 	runDir string // the fixture's RUN_USER_DIR, holding <uid>/bus
+
+	stubVars string // assignments a test's stubs read beside the fixture's own (writeStub)
 }
 
 // hostTools are the project tools the scripts look for. They never reach a test through the host
@@ -87,6 +89,10 @@ func TestMain(m *testing.M) {
 	if sharedSystemBin != "" {
 		_ = os.Chmod(sharedSystemBin, 0o700) //nolint:gosec // restore write bit to remove temp directory
 		_ = os.RemoveAll(sharedSystemBin)
+	}
+	if err := sharedScripts.close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = max(code, 1)
 	}
 	os.Exit(code)
 }
@@ -176,10 +182,32 @@ func repoRoot(t *testing.T) string {
 	return filepath.Dir(wd)
 }
 
+// writeFile writes content to path. An executable script is a link to the copy that every test with the same
+// one shares (sharedScripts).
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
+	sharedScripts.writeFile(t, path, content, mode)
+}
+
+func (s *scriptStore) writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	// A file at path may be a shared script, so it is replaced and never written into. It keeps the mode it
+	// had, as a write into it would; a shared script gets its owner's write bit back.
+	var kept os.FileMode
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		kept = info.Mode().Perm() | 0o200
+		mode = kept
+		require.NoError(t, os.Remove(path))
+	}
+	// A link can fail (another file system, too many links); the file is then written as any other.
+	if mode&0o111 != 0 && strings.HasPrefix(content, "#!") && s.link(path, content, mode) == nil {
+		return
+	}
 	require.NoError(t, os.WriteFile(path, []byte(content), mode)) //nolint:gosec,nolintlint // test fixture, scripts must be executable; gosec reports this only in some runs
+	if kept != 0 {
+		require.NoError(t, os.Chmod(path, kept)) // whatever the umask
+	}
 }
 
 func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
@@ -297,9 +325,9 @@ func (f *fixture) goStub(t *testing.T, dir, version, body string) {
 	if _, err := os.Stat(filepath.Join(f.root, "go.mod")); err != nil {
 		f.write(t, "go.mod", fixtureGoMod)
 	}
-	writeFile(t, filepath.Join(dir, "go"), "#!/bin/sh\n"+
+	f.writeStub(t, filepath.Join(dir, "go"),
 		"if [ \"$1\" = version ]; then echo 'go version go"+version+" linux/arm64'; exit 0; fi\n"+
-		"REC='"+f.rec+"'\nFIXTURE_ROOT='"+f.root+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
+			". \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n")
 }
 
 // gitInit makes the fixture root a git work tree with nothing tracked, for the scripts that refuse files
@@ -311,8 +339,7 @@ func (f *fixture) gitInit(t *testing.T) {
 	// The scripts' git is a stub in front of the real one, so a test sees the environment git is given.
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
-	writeFile(t, filepath.Join(f.stubs, "git"),
-		"#!/bin/sh\n/usr/bin/env > '"+f.rec+"/childenv-git-'$$\nexec '"+realGit+"' \"$@\"\n", 0o700)
+	f.writeStub(t, filepath.Join(f.stubs, "git"), "/usr/bin/env > \"$REC/childenv-git-$$\"\nexec '"+realGit+"' \"$@\"\n")
 }
 
 // trusted writes the recording stub NAME into .bin and registers its sha256 for this platform in the
@@ -320,9 +347,8 @@ func (f *fixture) gitInit(t *testing.T) {
 // in lib.sh accepts. A later call for the same name replaces the stub and its entry.
 func (f *fixture) trusted(t *testing.T, name, body string) {
 	t.Helper()
-	// REC is set in the script itself: some callers run it under env -i.
-	content := "#!/bin/sh\nREC='" + f.rec + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump + body + "\n"
-	writeFile(t, filepath.Join(f.root, ".bin", name), content, 0o700)
+	// REC is read by the script itself: some callers run it under env -i.
+	content := f.writeStub(t, filepath.Join(f.root, ".bin", name), ". \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n")
 	f.registerBinary(t, name, sha(content))
 }
 
@@ -347,8 +373,7 @@ func (f *fixture) registerBinary(t *testing.T, name, digest string) {
 // stub writes an executable that first records its argv to calls.log, then runs body.
 func (f *fixture) stub(t *testing.T, name, body string) {
 	t.Helper()
-	writeFile(t, filepath.Join(f.stubs, name),
-		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
+	f.writeStub(t, filepath.Join(f.stubs, name), ". \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n")
 }
 
 // childEnvDump makes a stub write the environment it received to childenv-NAME-PID in the recorder
@@ -368,8 +393,7 @@ func (f *fixture) spy(t *testing.T, names ...string) {
 		if err != nil {
 			continue // the host has no such tool
 		}
-		writeFile(t, filepath.Join(f.stubs, name),
-			"#!/bin/sh\n/usr/bin/env > '"+f.rec+"/childenv-"+name+"-'$$\nexec '"+tool+"' \"$@\"\n", 0o700)
+		f.writeStub(t, filepath.Join(f.stubs, name), "/usr/bin/env > \"$REC/childenv-"+name+"-$$\"\nexec '"+tool+"' \"$@\"\n")
 	}
 }
 
@@ -415,8 +439,8 @@ users:
 // calls.log, so a test's list of calls holds only the tools it is about.
 func (f *fixture) kind(t *testing.T, config string) {
 	t.Helper()
-	content := "#!/bin/sh\n/usr/bin/env > '" + f.rec + "/childenv-kind-'$$\ncat <<'KUBECONFIG_EOF'\n" + config + "KUBECONFIG_EOF\n"
-	writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+	content := f.writeStub(t, filepath.Join(f.root, ".bin", "kind"),
+		"/usr/bin/env > \"$REC/childenv-kind-$$\"\ncat <<'KUBECONFIG_EOF'\n"+config+"KUBECONFIG_EOF\n")
 	f.registerBinary(t, "kind", sha(content))
 }
 
@@ -4504,10 +4528,10 @@ func (f *fixture) keyring(t *testing.T, platform string, secrets map[string]stri
 	for name, value := range secrets {
 		writeFile(t, filepath.Join(store, name), value, 0o600)
 	}
-	head := "#!/bin/sh\nREC='" + f.rec + "'\nKR='" + f.kr + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump
+	head := ". \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump
 	// find-generic-password prints the value only with -w (without it a real security prints the attributes, which
 	// never makes the keychain ask); -i reads add-generic-password from standard input, where the value is hex.
-	writeFile(t, filepath.Join(f.kr, "security"), head+`case "$1" in
+	f.writeStub(t, filepath.Join(f.kr, "security"), head+`case "$1" in
   find-generic-password)
     shift; want=""
     while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; [ "$1" != -w ] || want=1; shift; done
@@ -4526,15 +4550,15 @@ func (f *fixture) keyring(t *testing.T, platform string, secrets map[string]stri
     while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; shift; done
     /bin/rm -f "$KR/store/$name" ;;
 esac
-`, 0o700)
-	writeFile(t, filepath.Join(f.kr, "secret-tool"), head+`op="$1"; shift
+`)
+	f.writeStub(t, filepath.Join(f.kr, "secret-tool"), head+`op="$1"; shift
 while [ $# -gt 0 ]; do [ "$1" != account ] || name="$2"; shift; done
 case "$op" in
   lookup) [ -f "$KR/store/$name" ] || exit 1; /bin/cat "$KR/store/$name" ;;
   store) /bin/cat > "$KR/store/$name" ;;
   clear) /bin/rm -f "$KR/store/$name" ;;
 esac
-`, 0o700)
+`)
 	if platform == "macos" {
 		writeFile(t, f.loginKeychain(), "keychain", 0o600)
 	}

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -565,6 +566,284 @@ func TestToolsLooksNothingUpInBin(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(bin, "kind")) //nolint:gosec // fixture file
 			require.NoError(t, err)
 			assert.Equal(t, tf.binaries[tf.plat+"/kind"], sha(string(data)), "the other kind is replaced")
+		})
+	}
+}
+
+// mainCheckout is a directory that stands for a main checkout: its .cache holds the host platform's assets
+// of TOOLS, and the fixture's .git names it as a linked worktree's does.
+func (tf *toolsFixture) mainCheckout(t *testing.T, tools ...string) string {
+	t.Helper()
+	main := filepath.Join(t.TempDir(), "main checkout")
+	require.NoError(t, os.MkdirAll(filepath.Join(main, ".cache"), 0o750))
+	for _, tool := range tools {
+		asset := expectedAsset(tf.pins, tool, tf.plat)
+		writeFile(t, filepath.Join(main, ".cache", asset), tf.served[asset], 0o600)
+	}
+	tf.write(t, ".git", "gitdir: "+main+"/.git/worktrees/wt\n")
+	return main
+}
+
+// stubCopy makes cp write other bytes and then run end when it copies out of the directory of src. The curl
+// stub runs cp too, and that copy works.
+func (tf *toolsFixture) stubCopy(t *testing.T, src, end string) {
+	t.Helper()
+	tf.stub(t, "cp", `case "$1" in
+  '`+filepath.Dir(src)+`'/*) echo partial >"$2"; `+end+` ;;
+esac
+exec '`+filepath.Join(tf.sys, "cp")+`' "$@"`)
+}
+
+// hostURLs are the downloads of a full install.
+func (tf *toolsFixture) hostURLs() []string {
+	var out []string
+	for _, tool := range allTools {
+		out = append(out, expectedURL(tf.pins, tool, tf.plat))
+	}
+	return out
+}
+
+// requireCacheHoldsOnlyAssets fails when .cache holds anything but the host platform's assets, each a plain
+// file with the served content: no temporary file and nothing rejected.
+func (tf *toolsFixture) requireCacheHoldsOnlyAssets(t *testing.T) {
+	t.Helper()
+	var want []string
+	for _, tool := range allTools {
+		want = append(want, expectedAsset(tf.pins, tool, tf.plat))
+	}
+	entries, err := os.ReadDir(filepath.Join(tf.root, ".cache"))
+	require.NoError(t, err)
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+		require.True(t, e.Type().IsRegular(), "%s is %s", e.Name(), e.Type())
+		assert.Equal(t, tf.served[e.Name()], readFileString(t, filepath.Join(tf.root, ".cache", e.Name())), e.Name())
+	}
+	assert.ElementsMatch(t, want, got)
+}
+
+// TestToolsCopiesFromMainCheckout: in a linked worktree an asset the main checkout's .cache holds is copied,
+// not downloaded, and only a copy with the pinned digest is used.
+func TestToolsCopiesFromMainCheckout(t *testing.T) {
+	t.Parallel()
+	t.Run("the right assets are copied and the sources stay", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		main := tf.mainCheckout(t, allTools...)
+		before := map[string]os.FileInfo{}
+		for _, tool := range allTools {
+			asset := expectedAsset(tf.pins, tool, tf.plat)
+			info, err := os.Lstat(filepath.Join(main, ".cache", asset))
+			require.NoError(t, err)
+			before[asset] = info
+		}
+
+		res := tf.run(t, "tools.sh", nil)
+
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Empty(t, tf.urls(t), "no download")
+		tf.requireCacheHoldsOnlyAssets(t)
+		for asset, was := range before {
+			assert.Contains(t, res.stderr, "copied "+asset+" from the main checkout")
+			source := filepath.Join(main, ".cache", asset)
+			info, err := os.Lstat(source)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(was, info), "the source is not replaced")
+			assert.Equal(t, was.Mode(), info.Mode())
+			assert.Equal(t, was.ModTime(), info.ModTime())
+			assert.Equal(t, tf.served[asset], readFileString(t, source))
+			copied, err := os.Lstat(filepath.Join(tf.root, ".cache", asset))
+			require.NoError(t, err)
+			assert.False(t, os.SameFile(info, copied), "a copy, not a hard link")
+		}
+		entries, err := os.ReadDir(filepath.Join(main, ".cache"))
+		require.NoError(t, err)
+		assert.Len(t, entries, len(allTools), "nothing is added to the main checkout")
+		for _, tool := range allTools {
+			assert.Equal(t, tf.binaries[tf.plat+"/"+tool], sha(readFileString(t, filepath.Join(tf.root, ".bin", tool))), tool)
+		}
+	})
+
+	// A source that cannot be used costs the download of that asset and nothing else.
+	rejected := []struct {
+		name string
+		// arrange changes the main checkout's copy of kind at src, whose right content is content.
+		arrange func(t *testing.T, tf *toolsFixture, src, content string)
+		skip    bool
+	}{
+		{name: "a wrong digest", arrange: func(t *testing.T, _ *toolsFixture, src, content string) {
+			t.Helper()
+			writeFile(t, src, content+"more", 0o600)
+		}},
+		{name: "a truncated file", arrange: func(t *testing.T, _ *toolsFixture, src, content string) {
+			t.Helper()
+			writeFile(t, src, content[:len(content)/2], 0o600)
+		}},
+		{name: "a link to the right file", arrange: func(t *testing.T, tf *toolsFixture, src, content string) {
+			t.Helper()
+			elsewhere := filepath.Join(tf.rec, "elsewhere")
+			writeFile(t, elsewhere, content, 0o600)
+			require.NoError(t, os.Remove(src))
+			require.NoError(t, os.Symlink(elsewhere, src))
+		}},
+		{name: "a directory", arrange: func(t *testing.T, _ *toolsFixture, src, _ string) {
+			t.Helper()
+			require.NoError(t, os.Remove(src))
+			require.NoError(t, os.Mkdir(src, 0o750))
+		}},
+		{name: "a named pipe", arrange: func(t *testing.T, _ *toolsFixture, src, content string) {
+			t.Helper()
+			require.NoError(t, os.Remove(src))
+			require.NoError(t, syscall.Mkfifo(src, 0o600))
+			// The right content waits for a reader, so a script that opens the pipe uses it and does not hang.
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if w, err := os.OpenFile(src, os.O_WRONLY, 0); err == nil { //nolint:gosec // the test's own pipe
+					_, _ = w.WriteString(content)
+					_ = w.Close()
+				}
+			}()
+			t.Cleanup(func() {
+				// With a reader the writer's open returns.
+				r, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // the same
+				if assert.NoError(t, err) {
+					<-done
+					_ = r.Close()
+				}
+			})
+		}},
+		{name: "an unreadable file", arrange: func(t *testing.T, _ *toolsFixture, src, _ string) {
+			t.Helper()
+			require.NoError(t, os.Chmod(src, 0))
+		}, skip: os.Geteuid() == 0},
+		{name: "a copy that fails part of the way", arrange: func(t *testing.T, tf *toolsFixture, src, _ string) {
+			t.Helper()
+			tf.stubCopy(t, src, `echo "cp: no space left on device" >&2; exit 1`)
+		}},
+		{name: "a wrong copy of the right file", arrange: func(t *testing.T, tf *toolsFixture, src, _ string) {
+			t.Helper()
+			tf.stubCopy(t, src, "exit 0")
+		}},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name+" is downloaded instead", func(t *testing.T) {
+			t.Parallel()
+			if tc.skip {
+				t.Skip("root reads every file")
+			}
+			tf := newToolsFixture(t)
+			main := tf.mainCheckout(t, "kind")
+			asset := expectedAsset(tf.pins, "kind", tf.plat)
+			tc.arrange(t, tf, filepath.Join(main, ".cache", asset), tf.served[asset])
+
+			res := tf.run(t, "tools.sh", nil)
+
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, tf.hostURLs(), tf.urls(t))
+			assert.Contains(t, res.stderr, "downloading "+asset)
+			assert.NotContains(t, res.stderr, "copied ")
+			tf.requireCacheHoldsOnlyAssets(t)
+		})
+	}
+
+	t.Run("the local cache wins", func(t *testing.T) {
+		t.Parallel()
+		tf := newToolsFixture(t)
+		tf.mainCheckout(t, allTools...)
+		asset := expectedAsset(tf.pins, "kind", tf.plat)
+		writeFile(t, filepath.Join(tf.root, ".cache", asset), tf.served[asset], 0o600)
+
+		res := tf.run(t, "tools.sh", nil)
+
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "cached "+asset)
+		assert.NotContains(t, res.stderr, "copied "+asset)
+		assert.Empty(t, tf.urls(t), "no download")
+	})
+
+	// A copy of the old version would hide a bump that forgot install/checksums.txt.
+	for mode, code := range map[string]int{
+		"--verify-all":      0,
+		"--update-binaries": 0,
+		"--verify-binaries": 1, // the fixture tracks the binaries of the host's platform only
+	} {
+		t.Run(mode+" downloads all the same", func(t *testing.T) {
+			t.Parallel()
+			tf := newToolsFixture(t)
+			tf.mainCheckout(t, allTools...)
+
+			res := tf.run(t, "tools.sh", []string{mode})
+
+			require.Equal(t, code, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, "copied ")
+			assert.Len(t, tf.urls(t), 36)
+		})
+	}
+}
+
+// TestToolsLooksOnlyFromALinkedWorktree: only a .git file of the one form names a main checkout. Each case
+// here leads to a main checkout that holds every asset, for a reader that is looser than that.
+func TestToolsLooksOnlyFromALinkedWorktree(t *testing.T) {
+	t.Parallel()
+	gitFile := func(content func(main string) string) func(*testing.T, *toolsFixture, string) {
+		return func(t *testing.T, tf *toolsFixture, main string) {
+			t.Helper()
+			tf.write(t, ".git", content(main))
+		}
+	}
+	cases := []struct {
+		name    string
+		arrange func(t *testing.T, tf *toolsFixture, main string)
+	}{
+		{"no .git", func(t *testing.T, tf *toolsFixture, _ string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(tf.root, ".git")))
+		}},
+		{"the main checkout itself", func(t *testing.T, tf *toolsFixture, _ string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(tf.root, ".git")))
+			require.NoError(t, os.MkdirAll(filepath.Join(tf.root, ".git", "worktrees", "wt"), 0o750))
+		}},
+		{"a link to a well-formed file", func(t *testing.T, tf *toolsFixture, _ string) {
+			t.Helper()
+			git := filepath.Join(tf.root, ".git")
+			elsewhere := filepath.Join(tf.rec, "gitfile")
+			require.NoError(t, os.Rename(git, elsewhere))
+			require.NoError(t, os.Symlink(elsewhere, git))
+		}},
+		{"a relative path", func(t *testing.T, tf *toolsFixture, main string) {
+			t.Helper()
+			// The script runs in the test's working directory, so this path does lead there.
+			wd, err := os.Getwd()
+			require.NoError(t, err)
+			rel, err := filepath.Rel(wd, main)
+			require.NoError(t, err)
+			tf.write(t, ".git", "gitdir: "+rel+"/.git/worktrees/wt\n")
+		}},
+		{"a submodule", gitFile(func(main string) string { return "gitdir: " + main + "/.git/modules/wt\n" })},
+		{"a worktree of a bare repository", gitFile(func(main string) string { return "gitdir: " + main + "/worktrees/wt\n" })},
+		{"no /worktrees/", gitFile(func(main string) string { return "gitdir: " + main + "/.git\n" })},
+		{"no worktree name", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/\n" })},
+		{"more after the worktree name", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt/x\n" })},
+		{"no gitdir: prefix", gitFile(func(main string) string { return main + "/.git/worktrees/wt\n" })},
+		{"an empty file", gitFile(func(string) string { return "" })},
+		{"a NUL and more", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt\x00more\n" })},
+		{"several lines", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt\nmore\n" })},
+		{"a blank second line", gitFile(func(main string) string { return "gitdir: " + main + "/.git/worktrees/wt\n\n" })},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tf := newToolsFixture(t)
+			main := tf.mainCheckout(t, allTools...)
+			tc.arrange(t, tf, main)
+
+			res := tf.run(t, "tools.sh", nil)
+
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, "copied ")
+			assert.Equal(t, tf.hostURLs(), tf.urls(t))
 		})
 	}
 }
