@@ -110,6 +110,10 @@ them.
 
 ### Add your own build agent
 
+A second build agent ships too: `security-test`
+[tests one security finding](security-audit.md#test-a-finding-by-running-it) and returns a verdict with the test
+as a patch.
+
 Declare it like [any agent](deployment.md#define-your-own-persona), with `harness: build`:
 
 ```yaml
@@ -329,8 +333,8 @@ gives it nothing to do that with. It cannot protect a secret that you put in the
 
 1. Fetch the patches that you want, and wait for running tasks to end. What happens to a task that is running at
    that moment was not tried.
-2. Take the build persona file (and your own build agents) out of your deployment files, and remove the `build`
-   block or set `enabled: false`.
+2. Take the build persona files (`build.yaml`, `security-test.yaml`) and your own build agents out of your
+   deployment files, and remove the `build` block or set `enabled: false`.
 3. Run `make profile` with the remaining files in `DRYDOCK_VALUES`.
 
 The chart then removes the Harness, the egress list and the build agents' rules. The image stays in the local

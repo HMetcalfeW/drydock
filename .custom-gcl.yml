@@ -1,0 +1,7 @@
+version: v2.15.0
+name: custom-gcl
+destination: ./.bin
+plugins:
+  - module: github.com/HMetcalfeW/nilguard
+    import: github.com/HMetcalfeW/nilguard/golangci
+    version: v0.2.0

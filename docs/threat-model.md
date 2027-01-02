@@ -190,7 +190,7 @@ administrator rights can merge a change whose checks have not passed.
 **From** names the project whose code enforces the claim. "drydock config" means that drydock turns on, and
 checks, a control that another project built.
 
-Cluster tests run on pull requests that change more than documentation, and on every push to `main` except
+Cluster tests run on pull requests that change a file the cluster tests use, and on every push to `main` except
 where GitHub's records show that the same tests really ran, and passed, on the same tree in the merged pull
 request's CI run. The nightly run does not include them.
 
@@ -198,12 +198,12 @@ request's CI run. The nightly run does not include them.
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| R1 | A shipped agent other than `build` is offered no shell | kagent, drydock config | Proven in CI | Cluster: `TestPersonaModelRequestHasNoShell` (`test/e2e/builtin_tools_test.go`) reads the tool list that the model receives, for two agents, and checks that no earlier model request on that cluster offered a shell. The other agents rest on the same cluster-wide setting. The opt-in `build` agent and the opt-in subscription agent are not covered and do have a shell |
+| R1 | A shipped agent other than `build` and `security-test` is offered no shell | kagent, drydock config | Proven in CI | Cluster: `TestPersonaModelRequestHasNoShell` (`test/e2e/builtin_tools_test.go`) reads the tool list that the model receives, for two agents, and checks that no earlier model request on that cluster offered a shell. The other agents rest on the same cluster-wide setting. The opt-in `build` and `security-test` agents and the opt-in subscription agent are not covered and do have a shell |
 | R2 | A run agent is offered no shell either, unless it is a build agent's | kagent, drydock config | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the tool list of one: file tools and a tool to ask the user, and nothing else. The list stays the same after the agent has read and written files. It runs one agent, `sample`. `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that the cluster refuses a run agent with another harness while build agents are off. With them on, its rule also admits the `drydock-build` harness (A16) |
 | R3 | Agents have no memory, so one run cannot teach the next | kagent, drydock config | Proven in CI | Cluster: `TestNoHarnessHasMemory` (`test/e2e/builtin_tools_test.go`). Render: `TestNoRenderedHarnessHasMemory` (`charts/no_memory_test.go`) |
 | R4 | A file that an agent writes does not reach another session | Substrate and kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) writes one file in the checkout and one in the directory for skills. The next session of the same agent finds neither. The part about skills counts only if the agent could write there: it could in the CI run for this commit, but the test would also pass if it could not. Other places are not tried |
 | R5 | An agent reads the commit that was approved | kagent and drydock | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the commit ID and a marker file from the checkout. That commit is not the newest one, so a checkout of the default branch would fail the test. It does not compare every file. GitHub can also serve a commit that exists only in a fork, under the address of the parent repository. The check and the clone then both succeed for code that the parent does not contain. For a listed private repository the gateway does not ask GitHub about the commit: a wrong one shows only as a run that does not start |
-| R6 | Each of the fifteen shipped agents is told to treat what it reads as untrusted | drydock | Proven in CI | Render, for the words in the prompt: `TestSamplePromptContract` (`charts/general_purpose_test.go`), `TestSecurityAuditPromptContract` (`charts/security_audit_test.go`), `TestSecurityAuditMaxSharesThePrompt` (`charts/security_audit_test.go`), `TestSecurityAuditFlashSharesThePrompt` (`charts/security_audit_test.go`), `TestPersonaPromptContract` (`charts/personas_test.go`) for `security-review` and `security-verify`, `TestGeneralPersonaOverlays` (`charts/general_purpose_test.go`) for `general-fast` and `general-deep`, `TestReviewOverlay` (`charts/charts_test.go`), `TestTriageOverlay` (`charts/triage_test.go`), and `TestReportPersonaPromptContract` (`charts/report_personas_test.go`) for `test-gaps`, `docs-check`, `finding-check` and `threat-model`, and `TestBuildPersonaPromptContract` (`charts/build_test.go`) for `build`, which is also told never to commit or push. No test shows that a model obeys ([one measurement](#one-measurement-with-a-real-model)). Your own agents have only the words that you write. The opt-in subscription agent has no such warning |
+| R6 | Each of the sixteen shipped agents is told to treat what it reads as untrusted | drydock | Proven in CI | Render, for the words in the prompt: `TestSamplePromptContract` (`charts/general_purpose_test.go`), `TestSecurityAuditPromptContract` (`charts/security_audit_test.go`), `TestSecurityAuditMaxSharesThePrompt` (`charts/security_audit_test.go`), `TestSecurityAuditFlashSharesThePrompt` (`charts/security_audit_test.go`), `TestPersonaPromptContract` (`charts/personas_test.go`) for `security-review` and `security-verify`, `TestGeneralPersonaOverlays` (`charts/general_purpose_test.go`) for `general-fast` and `general-deep`, `TestReviewOverlay` (`charts/charts_test.go`), `TestTriageOverlay` (`charts/triage_test.go`), and `TestReportPersonaPromptContract` (`charts/report_personas_test.go`) for `test-gaps`, `docs-check`, `finding-check` and `threat-model`, and `TestBuildPersonaPromptContract` (`charts/build_test.go`) for `build`, and `TestSecurityTestPromptContract` (`charts/security_test_persona_test.go`) for `security-test`. The last two are also told never to commit or push. No test shows that a model obeys ([one measurement](#one-measurement-with-a-real-model)). Your own agents have only the words that you write. The opt-in subscription agent has no such warning |
 | R7 | The PR review client refuses a malformed result, or one that points outside the diff | drydock | Proven in CI | Unit: `TestValidateRejectsMalformedAndUnanchoredResults` (`internal/prreview/result_test.go`). This is only for `hack/pr-review.sh`. Nothing validates the replies of other agents |
 | R8 | Instruction files in a repository (`AGENTS.md`, `CLAUDE.md`, skills and the like) do not become the agent's own instructions | kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`). No planted text is in the first model request, the repository adds no tool, and its `.claude/settings.json` has no effect. The text reaches the model only when the agent reads the file. Whether a model then follows it is another question, and no test answers it ([one measurement](#one-measurement-with-a-real-model)). This was tried with the `kagent-default` harness only. For a build agent, which runs Claude Code, nobody has checked whether a repository's instruction files or `.claude/` settings take effect |
 | R9 | A strange file name does not break the task's answer | kagent and drydock | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) lists names that hold an instruction, quotes, a line break and a terminal code. The answer that the caller gets is still valid JSON. The test also looks for those names in the filter's log, but the filter logged nothing during the test, so that shows little |
@@ -213,12 +213,13 @@ request's CI run. The nightly run does not include them.
 
 ### Which agents get a repository
 
-An agent needs `workspace: true` in its configuration. Of the fifteen shipped agents, nine have it: `sample`,
-`security-audit`, `security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check`, `finding-check` and `build`.
+An agent needs `workspace: true` in its configuration. Of the sixteen shipped agents, ten have it: `sample`,
+`security-audit`, `security-audit-flash`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check`,
+`finding-check`, `build` and `security-test`.
 The other six read only your message, and a run that gives them a repository is refused: `review`, `triage`,
 `security-review`, `security-verify`, `test-gaps` and `threat-model`. An uploaded folder goes by the same rule,
-except for `build`: a build agent takes a public `github.com` repository only, no folder and no listed private
-one (A15). For your own agents you decide. An agent that gets a repository may still read little of it.
+except for `build` and `security-test`: a build agent takes a public `github.com` repository only, no folder and
+no listed private one (A15). For your own agents you decide. An agent that gets a repository may still read little of it.
 
 ### The size limit
 
@@ -252,8 +253,8 @@ inference gateway, so A6, D3 and P1 do not apply to it. The gateway serves it on
 `orchestration.allowedAgents`. Every admitted caller can then have it run commands in its sandbox and spend
 your Claude plan.
 
-**The opt-in [build agent](build-agent.md) is different too.** It runs Claude Code with a shell, and it runs code
-from the repository, so assume that a hostile repository controls the sandbox. A3 does not hold for it: its
+**An opt-in [build agent](build-agent.md), such as `build` or `security-test`, is different too.** It runs Claude
+Code with a shell, and it runs code from the repository, so assume that a hostile repository controls the sandbox. A3 does not hold for it: its
 sandbox can also reach the origins in `build.egressOrigins`, and can send them what it holds (A13). It can call
 every chat model of the inference gateway (A6). The list of tools that it is offered is not a boundary. It holds
 no credential that can push (A14, A15). Every admitted caller can use it (C13). A4 and A5 were not tested with its
