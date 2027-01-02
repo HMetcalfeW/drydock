@@ -127,7 +127,7 @@ lacks its values file or its line in the record or cannot be rendered, when a li
 above, when a chart renders no image, or when `kagent` or `substrate` pins none by digest. After
 `make drift`, `static` runs `make vulncheck` on the nightly (`go tool govulncheck ./...`, a `tool` directive of
 `go.mod`), which fails when the Go code reaches a vulnerability that the Go vulnerability database lists (needs
-network). Pull requests, pushes and manual runs run neither the two scans nor this check.
+network). Pull requests, pushes and manual runs run neither this check nor any of the three scans.
 The last step of `static` on the nightly, `make check-latest-pins` (`hack/check-latest-pins.sh`),
 fails when one of ten pins in `install/versions.env` is behind the highest stable `vX.Y.Z` tag of its upstream
 repository: `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
